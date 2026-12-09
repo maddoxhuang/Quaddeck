@@ -112,6 +112,38 @@ inline int barTimelinePane(const PaneOrigins& origins) {
     return -1;
 }
 
+// Whether a pane holds the one video of a shared deck, opened as part of it.
+// That video is the timeline: the clock's time is its own, less its offset.
+inline bool paneIsTheTimeline(const PaneOrigins& origins, std::size_t pane) {
+    return pane < origins.size() && origins[pane] == PaneOrigin::Manual &&
+           deckTimeline(origins) == DeckTimeline::Shared && loadedPaneCount(origins) == 1;
+}
+
+// How a pane goes on showing sourceSeconds once what maps the clock to it has
+// changed: its speed, or a pause of its own ending after the clock ran on
+// under it. The timeline's own video keeps its offset, and the clock goes to
+// where that offset shows the frame. Until 2026-12-05 the difference was
+// written into its offset instead, and the video then waited that long,
+// black and silent, at every later start: Home, Repeat one, a drag to the
+// bar's start. Any other pane leaves the clock, which other videos share,
+// where it is and takes the difference in its adjustment; so does the
+// timeline's video where its offset puts the frame before anything the clock
+// can show (linkedTimelineCanReachSourceTime).
+struct HeldPlacement {
+    double timeline{};
+    double adjustment{};
+    bool clockMoved{};
+};
+
+inline HeldPlacement placeHeldSourceTime(
+    bool paneIsTimeline, double sourceSeconds, double timeline,
+    double startDelay, double adjustment, double rate) {
+    if (paneIsTimeline && linkedTimelineCanReachSourceTime(sourceSeconds, adjustment)) {
+        return {timelineForSourceTime(sourceSeconds, startDelay, adjustment, rate), adjustment, true};
+    }
+    return {timeline, adjustmentForSourceTime(sourceSeconds, timeline, startDelay, rate), false};
+}
+
 // State of one audio seek generation. Primed means that at least one buffer
 // for the destination generation has been accepted by the audio sink. Ended
 // means the stream reached EOF before producing destination audio. Error,

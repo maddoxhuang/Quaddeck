@@ -894,11 +894,120 @@ inline float paneMarkAlpha(bool marked, int activePaneCount, float chromeAlpha) 
 }
 
 // ---------------------------------------------------------------------------
+// The progress line
+
+// While the controls are hidden, how far a rail has played stays along the
+// bottom edge as a thin line: the bar's across the video area, an
+// Independent video's across its own cell. It is not a control, and nothing
+// hits it. `thickness` high, never taller than the area.
+inline OverlayRect progressLineRect(const OverlayRect& area, float thickness) {
+    if (!area.visible() || !(thickness > 0.0F)) return {};
+    const float height = std::min(thickness, area.height);
+    return {area.x, area.bottom() - height, area.width, height};
+}
+
+// A keyboard seek's flash of the line: whole until `until`, fading over its
+// last `fadeMs`, nothing once that has passed.
+inline float flashStrength(unsigned long long now, unsigned long long until, unsigned long long fadeMs) {
+    if (now >= until) return 0.0F;
+    if (fadeMs == 0) return 1.0F;
+    return std::min(1.0F, static_cast<float>(until - now) / static_cast<float>(fadeMs));
+}
+
+// How thick the line is and how clearly it shows. `kept` is the viewer's
+// switch, `flash` a keyboard seek's (flashStrength), `hidden` how far the
+// controls it stands in for have gone, 0 up to 1. Kept, it is 2 DIP and
+// swells to 4 as it flashes; otherwise it shows only while it flashes, at
+// 4. It comes in as the controls go, so the two never stand together.
+struct ProgressLineLook {
+    float thickness{};
+    float alpha{};
+};
+
+inline ProgressLineLook progressLineLook(bool kept, float flash, float hidden, float scale) {
+    flash = std::clamp(flash, 0.0F, 1.0F);
+    hidden = std::clamp(hidden, 0.0F, 1.0F);
+    const float strength = std::max(kept ? 1.0F : 0.0F, flash);
+    if (strength <= 0.0F || hidden <= 0.0F) return {};
+    return {(kept ? 2.0F + 2.0F * flash : 4.0F) * scale, strength * hidden};
+}
+
+// ---------------------------------------------------------------------------
+// Seek previews
+
+// The pictures over a rail under the pointer, one for each video a seek
+// there shows, side by side in their order: each in its own shape on screen
+// (`aspects`, width over height; 16:9 for an unknown one), as wide as
+// `width` and as high as `maxHeight` at most, `gap` apart. The row's
+// bottoms stand on `bottom`, its middle on `centerX`, kept between `left`
+// and `right`; a row too wide for that, or too tall to stay below `top`,
+// is drawn smaller as a whole. Nothing for a row that would then be lower
+// than `minHeight`: a picture that small shows nothing.
+struct SeekPreviewMetrics {
+    float width{160.0F};
+    float maxHeight{120.0F};
+    float gap{6.0F};
+    float minHeight{24.0F};
+};
+
+inline PaneArray<OverlayRect> seekPreviewRects(const PaneArray<float>& aspects, std::size_t count, float centerX,
+                                               float bottom, float left, float right, float top, float scale,
+                                               const SeekPreviewMetrics& metrics = {}) {
+    PaneArray<OverlayRect> pictures{};
+    count = std::min(count, pictures.size());
+    if (count == 0 || right <= left || bottom <= top) return pictures;
+    const float s = scale;
+    PaneArray<float> widths{};
+    PaneArray<float> heights{};
+    float total = metrics.gap * s * static_cast<float>(count - 1);
+    float tallest = 0.0F;
+    for (std::size_t index = 0; index < count; ++index) {
+        const float aspect = std::isfinite(aspects[index]) && aspects[index] > 0.0F ? aspects[index] : 16.0F / 9.0F;
+        widths[index] = metrics.width * s;
+        heights[index] = widths[index] / aspect;
+        if (heights[index] > metrics.maxHeight * s) {
+            heights[index] = metrics.maxHeight * s;
+            widths[index] = heights[index] * aspect;
+        }
+        total += widths[index];
+        tallest = std::max(tallest, heights[index]);
+    }
+    const float factor = std::min({1.0F, (right - left) / total, (bottom - top) / tallest});
+    if (!(factor > 0.0F) || tallest * factor < metrics.minHeight * s) return pictures;
+    total *= factor;
+    float x = std::clamp(centerX - total * 0.5F, left, std::max(left, right - total));
+    for (std::size_t index = 0; index < count; ++index) {
+        const float width = widths[index] * factor;
+        const float height = heights[index] * factor;
+        pictures[index] = {x, bottom - height, width, height};
+        x += width + metrics.gap * s * factor;
+    }
+    return pictures;
+}
+
+// ---------------------------------------------------------------------------
 // Hit testing
 
 enum class OverlayHitKind {
-    None, Video, BarItem, PanePill, PaneChip, PaneVolume, PaneTimeline, CaptionItem, EmptyEmby, EmptyOpen
+    None, Video, BarItem, PanePill, PaneChip, PaneVolume, PaneTimeline, CaptionItem, EmptyEmby, EmptyOpen,
+    // A strip's time, which a click turns to the time left and back.
+    PaneTime,
+    // A pane's Skip button, over its picture while there is an opening or
+    // credits to skip.
+    PaneSkip
 };
+
+// A pane's Skip button: a capsule round its caption at the pane's bottom
+// right, standing clear of what the strip and the bar cover of the pane's
+// bottom (`clearance`). None in a pane too small for it.
+inline OverlayRect paneSkipButtonRect(const OverlayRect& cell, float textWidth, float clearance, float scale) {
+    const float margin = 14.0F * scale;
+    const float height = 32.0F * scale;
+    const float width = textWidth + 30.0F * scale;
+    const float y = cell.bottom() - std::max(0.0F, clearance) - margin - height;
+    if (!cell.visible() || width > cell.width - 2.0F * margin || y < cell.y + margin) return {};
+    return {cell.right() - margin - width, y, width, height};
+}
 
 struct OverlayHit {
     OverlayHitKind kind{OverlayHitKind::None};
@@ -949,6 +1058,7 @@ inline OverlayHit overlayHitTest(
                 }
             }
             if (chrome[pane].volume.contains(px, py)) return {OverlayHitKind::PaneVolume, index, -1};
+            if (chrome[pane].time.contains(px, py)) return {OverlayHitKind::PaneTime, index, -1};
         }
         if ((chromeActive[pane] || strip) && chrome[pane].pill.contains(px, py)) {
             return {OverlayHitKind::PanePill, index, -1};

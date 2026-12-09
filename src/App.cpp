@@ -56,6 +56,10 @@ int App::run(HINSTANCE instance, int showCommand, const std::vector<std::wstring
     // something goes silent.
     hangWatchdog_.start(GetCurrentThreadId(), [](const std::string& report) { appendDiagnostic(report); });
     loadAppSettings();
+    // Before the sign-in is read: signing in opens the server's folder.
+    if (const auto settings = settingsPath(); !settings.empty()) {
+        embyImageCacheRoot_ = settings.parent_path() / L"cache" / L"emby-images";
+    }
     embyLoadAuth();
     loadVideoSets();
     if (!initialFiles.empty()) {
@@ -582,19 +586,34 @@ void App::onDrop(HDROP drop, int targetPane, int pointerPane) {
     // A subtitle file is not another video: dropped on a video it becomes
     // that video's subtitles.
     std::wstring subtitle;
+    // Nor is a list of video sets: it is added to the sets, as one given to
+    // a launch is. Until 2026-12-05 it was opened as a video, which failed
+    // in a new cell or, the five full, in place of the one under the pointer.
+    std::vector<std::wstring> setLists;
     for (UINT index = 0; index < count; ++index) {
         const UINT length = DragQueryFileW(drop, index, nullptr, 0);
         std::wstring path(length + 1, L'\0');
         DragQueryFileW(drop, index, path.data(), length + 1);
         path.resize(length);
-        if (isSubtitleFile(path)) {
+        if (isSessionFile(path)) {
+            setLists.push_back(std::move(path));
+        } else if (isSubtitleFile(path)) {
             if (subtitle.empty()) subtitle = std::move(path);
         } else {
             files.push_back(std::move(path));
         }
     }
     DragFinish(drop);
-    if (!files.empty()) {
+    for (const auto& list : setLists) importVideoSets(list);
+    if (!files.empty() && !anyPaneLoaded()) {
+        // Nothing is open, so these are the deck and its time starts with
+        // them, as with Open: the clock may have run on since the last video
+        // was closed, and they opened where it was, past their own ends.
+        // And as with Open they start playing (the human, 2026-12-05):
+        // loadFiles leaves the deck paused at zero; this is Space's start.
+        loadFiles(files);
+        togglePlayback();
+    } else if (!files.empty()) {
         // Dropped with its video, a subtitle of the same name is found
         // beside it as any other would be.
         addFiles(files, targetPane);
@@ -1100,8 +1119,7 @@ void App::tick() {
     auto positionSampled = std::chrono::steady_clock::now();
     bool playing = clock_.isPlaying();
     const double masterLoopEnd = loopEnd(masterLoopA_, masterLoopB_, duration_);
-    if (playing && masterLoopEnabled_ && loopArmed(masterLoopA_, masterLoopB_, duration_) &&
-        position >= masterLoopEnd) {
+    if (playing && masterLoopRuns() && position >= masterLoopEnd) {
         seekAbsolute(loopedTime(position, masterLoopA_, masterLoopEnd, true));
         position = clock_.position();
         positionSampled = std::chrono::steady_clock::now();

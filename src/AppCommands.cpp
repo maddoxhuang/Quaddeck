@@ -137,12 +137,19 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
         PanelMenu subtitles;
         appendSubtitleMenu(subtitles, index);
         menu.submenu(L"Subtitles", std::move(subtitles));
+        // Only for a video whose server names chapters.
+        PanelMenu chapters;
+        if (appendChapterMenu(chapters, index)) menu.submenu(L"Chapters", std::move(chapters));
 
         PanelMenu paneLoop;
         const double paneDuration = sources_[index] ? sources_[index]->duration() : 0.0;
-        paneLoop.option(CmdPaneLoopSetA, L"Set A at current video time  (loops to the end until B is set)")
-            .option(CmdPaneLoopSetB, L"Set B at current video time")
-            .check(CmdPaneLoopToggle, L"Enable A-B loop", sourceLoopEnabled_[index], {},
+        // Among F6 and Emby videos the loop keys are the selected video's.
+        const bool keyed = perPaneTimelines() && commandPane() == pane;
+        const auto key = [&](KeyAction action) { return keyed ? shortcut(action) : std::wstring(); };
+        paneLoop.option(CmdPaneLoopSetA, L"Set A at current video time  (loops to the end until B is set)", false,
+                        key(KeyAction::LoopA))
+            .option(CmdPaneLoopSetB, L"Set B at current video time", false, key(KeyAction::LoopB))
+            .check(CmdPaneLoopToggle, L"Enable A-B loop", sourceLoopEnabled_[index], key(KeyAction::LoopToggle),
                    loopArmed(sourceLoopA_[index], sourceLoopB_[index], paneDuration))
             .option(CmdPaneLoopClear, L"Clear A-B loop");
         menu.submenu(L"This video A-B loop", std::move(paneLoop));
@@ -161,19 +168,23 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
     appendVideoMenu(video);
     menu.submenu(L"Video", std::move(video));
     PanelMenu order;
-    for (int i = 0; i < kPlayOrderCount; ++i) {
-        const PlayOrder value = clampPlayOrder(i);
-        order.option(CmdPlayOrderFirst + static_cast<unsigned>(i), playOrderName(value), playOrder_ == value);
+    for (const PlayOrder value : kEndOrders) {
+        order.option(CmdPlayOrderFirst + static_cast<unsigned>(value), playOrderName(value), playOrder_ == value);
     }
+    order.separator().check(CmdLoopList, L"Loop the list", loopList_);
     menu.submenu(L"When a video ends", std::move(order));
+    // The loop over the time the videos share: none among F6 and Emby
+    // videos, where each has its own above and the keys are its.
+    const bool sharedTime = !perPaneTimelines();
+    const auto loopKey = [&](KeyAction action) { return sharedTime ? shortcut(action) : std::wstring(); };
     PanelMenu masterLoop;
     masterLoop.option(CmdMasterLoopSetA, L"Set A at master time  (loops to the end until B is set)", false,
-                      shortcut(KeyAction::LoopA))
-        .option(CmdMasterLoopSetB, L"Set B at master time", false, shortcut(KeyAction::LoopB))
-        .check(CmdMasterLoopToggle, L"Enable master A-B loop", masterLoopEnabled_, shortcut(KeyAction::LoopToggle),
+                      loopKey(KeyAction::LoopA))
+        .option(CmdMasterLoopSetB, L"Set B at master time", false, loopKey(KeyAction::LoopB))
+        .check(CmdMasterLoopToggle, L"Enable master A-B loop", masterLoopEnabled_, loopKey(KeyAction::LoopToggle),
                loopArmed(masterLoopA_, masterLoopB_, duration_))
         .option(CmdMasterLoopClear, L"Clear master loop");
-    menu.submenu(L"Master A-B loop", std::move(masterLoop));
+    menu.submenu(L"Master A-B loop", std::move(masterLoop), sharedTime);
     if (severalPanesLoaded()) {
         // The two states changed while watching several videos. The other
         // states -- decoder, shader, presets -- stay in the sheet.
@@ -208,7 +219,9 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
 App::PaneMenuSnapshot App::takePaneMenuSnapshot() {
     PaneMenuSnapshot snapshot{std::move(subtitleMenuOptions_), subtitleMenuPane_, subtitleMenuSerial_,
                               std::move(audioMenuTracks_), audioMenuPane_, audioMenuSerial_,
-                              std::move(embyFavoriteMenuOffer_), std::move(embyDeleteMenuOffer_)};
+                              std::move(embyFavoriteMenuOffer_), std::move(embyDeleteMenuOffer_),
+                              std::move(chapterMenuStarts_), chapterMenuPane_, chapterMenuSerial_,
+                              std::move(audioMenuOutputs_)};
     clearPaneMenuSnapshot();
     return snapshot;
 }
@@ -222,6 +235,10 @@ void App::clearPaneMenuSnapshot() {
     audioMenuSerial_ = 0;
     embyFavoriteMenuOffer_.reset();
     embyDeleteMenuOffer_.reset();
+    chapterMenuStarts_.clear();
+    chapterMenuPane_ = -1;
+    chapterMenuSerial_ = 0;
+    audioMenuOutputs_.clear();
 }
 
 void App::runPaneMenuCommand(const PaneMenuSnapshot& snapshot, unsigned command, int pane) {
@@ -233,6 +250,10 @@ void App::runPaneMenuCommand(const PaneMenuSnapshot& snapshot, unsigned command,
     audioMenuSerial_ = snapshot.audioSerial;
     embyFavoriteMenuOffer_ = snapshot.favorite;
     embyDeleteMenuOffer_ = snapshot.deletion;
+    chapterMenuStarts_ = snapshot.chapterStarts;
+    chapterMenuPane_ = snapshot.chapterPane;
+    chapterMenuSerial_ = snapshot.chapterSerial;
+    audioMenuOutputs_ = snapshot.audioOutputs;
     handleContextCommand(command, pane);
     clearPaneMenuSnapshot();
 }
@@ -251,6 +272,30 @@ std::size_t App::appendAudioTrackMenu(PanelMenu& menu, std::size_t pane) {
         audioMenuTracks_.push_back(tracks[track].streamIndex);
     }
     return tracks.size();
+}
+
+bool App::appendChapterMenu(PanelMenu& menu, std::size_t pane) {
+    chapterMenuStarts_.clear();
+    chapterMenuPane_ = static_cast<int>(pane);
+    chapterMenuSerial_ = subtitleSerial_[pane];
+    const auto& chapters = paneChapters(pane);
+    if (chapters.empty()) return false;
+    // The one playing, where the video is ready to say where it is.
+    const bool ready = sources_[pane] && sources_[pane]->ready();
+    const int playing = ready ? emby::chapterAt(chapters, emby::ticksFromSeconds(currentSourceTime(pane))) : -1;
+    const std::size_t listed = std::min<std::size_t>(chapters.size(), CmdChapterLast - CmdChapterFirst + 1);
+    for (std::size_t chapter = 0; chapter < listed; ++chapter) {
+        const double start = emby::secondsFromTicks(chapters[chapter].startTicks);
+        // One line: a tab in a name, which would be stretched to its next
+        // stop, is a space.
+        std::wstring text = formatTime(start) + L"   " +
+                            utf8ToWideText(emby::chapterTitle(chapters[chapter], chapter));
+        std::replace(text.begin(), text.end(), L'\t', L' ');
+        menu.option(CmdChapterFirst + static_cast<unsigned>(chapter), text,
+                    static_cast<int>(chapter) == playing, {}, ready);
+        chapterMenuStarts_.push_back(start);
+    }
+    return true;
 }
 
 std::optional<std::size_t> App::menuCommandPane(int menuPane, std::uint64_t menuSerial, int pane) {
@@ -356,6 +401,16 @@ void App::handleContextCommand(unsigned command, int pane) {
             if (track < tracks.size()) selectAudioTrack(index, tracks[track].streamIndex);
         }
     }
+    else if (validPane && command >= CmdChapterFirst && command <= CmdChapterLast) {
+        // The chapter the menu listed, of the video it was listed for; as a
+        // drag of that video's rail to its start.
+        const std::size_t chapter = command - CmdChapterFirst;
+        if (chapterMenuPane_ == pane && chapter < chapterMenuStarts_.size()) {
+            if (const auto target = menuCommandPane(chapterMenuPane_, chapterMenuSerial_, pane)) {
+                seekFromSourceBar(*target, chapterMenuStarts_[chapter]);
+            }
+        }
+    }
     else if (command == CmdClosePane && validPane) closePane(index);
     else if (command == CmdSelectAudio && validPane) toggleAudioPane(index);
     else if (command == CmdPaneMute && validPane) togglePaneMute(index);
@@ -370,13 +425,28 @@ void App::handleContextCommand(unsigned command, int pane) {
         const double rate = rates[command - CmdSpeed025];
         if (rate == playbackRates_[index]) return;
         const double held = currentSourceTime(index);
-        // A paused pane resumes from its held time, which rebuilds the
-        // adjustment then; a running one keeps its time or, still waiting,
-        // the master time it starts at.
-        syncAdjustments_[index] = sourcePaused_[index]
-            ? held - (clock_.position() - startDelays_[index]) * rate
-            : rateChangeAdjustment(clock_.position(), startDelays_[index],
-                                   syncAdjustments_[index], playbackRates_[index], rate, held);
+        const double timeline = clock_.position();
+        const bool running = !sourcePaused_[index] &&
+            sourceIsActive(timeline, startDelays_[index], syncAdjustments_[index], playbackRates_[index]);
+        if (paneIsTheTimeline(paneOrigins(), index) && (sourcePaused_[index] || running)) {
+            // The only video is the timeline: its offset stays and the
+            // clock goes to where the new speed shows the same frame. Paused
+            // on its own it is put there as it resumes (toggleSourcePause).
+            if (running) {
+                const auto placed = placeHeldSourceTime(true, held, timeline, startDelays_[index],
+                                                        syncAdjustments_[index], rate);
+                syncAdjustments_[index] = placed.adjustment;
+                if (placed.clockMoved) moveClockUnderTimelineVideo(index, placed.timeline, rate);
+            }
+        } else {
+            // A paused pane resumes from its held time, which rebuilds the
+            // adjustment then; a running one keeps its time or, still
+            // waiting, the master time it starts at.
+            syncAdjustments_[index] = sourcePaused_[index]
+                ? held - (timeline - startDelays_[index]) * rate
+                : rateChangeAdjustment(timeline, startDelays_[index],
+                                       syncAdjustments_[index], playbackRates_[index], rate, held);
+        }
         playbackRates_[index] = rate;
         // The seek below starts the sound's next generation at the new tempo.
         syncPaneAudioTempo(index);
@@ -446,15 +516,16 @@ void App::handleContextCommand(unsigned command, int pane) {
             sourceLoopEnabled_[index] = false;
             sourceLoopA_[index] = sourceLoopB_[index] = 0.0;
         });
-    } else if (command == CmdMasterLoopSetA) {
+    } else if (command == CmdMasterLoopSetA && !perPaneTimelines()) {
         setMasterLoopA(clock_.position());
-    } else if (command == CmdMasterLoopSetB) {
+    } else if (command == CmdMasterLoopSetB && !perPaneTimelines()) {
         setMasterLoopB(clock_.position());
-    } else if (command == CmdMasterLoopToggle && loopArmed(masterLoopA_, masterLoopB_, duration_)) {
+    } else if (command == CmdMasterLoopToggle && !perPaneTimelines() &&
+               loopArmed(masterLoopA_, masterLoopB_, duration_)) {
         masterLoopEnabled_ = !masterLoopEnabled_;
         showNotice(masterLoopEnabled_ ? L"Master A-B loop on" : L"Master A-B loop off");
     } else if (command == CmdMasterLoopClear) {
-        masterLoopEnabled_ = false; masterLoopA_ = masterLoopB_ = 0.0;
+        clearMasterLoop();
         showNotice(L"Master A-B loop cleared");
     } else if (command == CmdPlayPause) togglePlayback();
     else if (command == CmdStop) stopPlayback();
@@ -485,6 +556,8 @@ void App::handleContextCommand(unsigned command, int pane) {
     else if (command == CmdSettings) toggleSettingsPanel();
     else if (command >= CmdPlayOrderFirst && command <= CmdPlayOrderLast) {
         setPlayOrder(clampPlayOrder(static_cast<int>(command - CmdPlayOrderFirst)));
+    } else if (command == CmdLoopList) {
+        setLoopList(!loopList_);
     }
     updateHoverControls();
     updateControls();
@@ -658,8 +731,12 @@ void App::openAdjacentFile(int step, int pane) {
         const auto queue = localPanes_[index]->queue;
         if (queue.size() < 2) return;
         const int position = localEntryIndex(queue, paths_[index]);
-        const int next = stepFileIndex(position, static_cast<int>(queue.size()), step);
-        if (next < 0) return;
+        if (position < 0) return;
+        const int next = stepFileIndex(position, static_cast<int>(queue.size()), step, loopList_);
+        if (next < 0) {
+            showNotice(step > 0 ? L"Last video in the list" : L"First video in the list");
+            return;
+        }
         localPlayItem(queue[static_cast<std::size_t>(next)].path, queue, index);
         return;
     }
@@ -676,8 +753,12 @@ void App::openAdjacentFile(int step, int pane) {
 void App::stepToSiblingFile(std::size_t index, const std::vector<std::wstring>& files, int position, int step) {
     if (files.size() < 2) return;
     const int pane = static_cast<int>(index);
-    const int next = stepFileIndex(position, static_cast<int>(files.size()), step);
-    if (next < 0) return;
+    if (position < 0) return;
+    const int next = stepFileIndex(position, static_cast<int>(files.size()), step, loopList_);
+    if (next < 0) {
+        showNotice(step > 0 ? L"Last video in the list" : L"First video in the list");
+        return;
+    }
     if (perPaneTimelines()) {
         std::vector<LocalEntry> queue;
         for (const auto& file : files) queue.push_back(LocalEntry{file});
@@ -731,7 +812,8 @@ bool App::siblingFiles(const std::wstring& path, std::vector<std::wstring>& file
             });
         if (found == siblingFolders_.end()) return false;
         entries = found->entries;
-        orderLocalEntries(entries, emby::sortKeyFromIndex(embyBrowser_.sort), embyBrowser_.descending,
+        const auto sort = localFolderSort(directory);
+        orderLocalEntries(entries, emby::sortKeyFromIndex(sort.sort), sort.descending,
                           sessionSeed_ ^ std::hash<std::wstring>{}(directory));
     }
     // File names rather than whole paths: the stored path came from a dialog
@@ -1086,6 +1168,23 @@ void App::embyFinishPane(std::size_t pane) {
     updateTitle();
 }
 
+bool App::embyEndStillAdvances(std::size_t pane) const {
+    // Home, an arrow or a rail (seekPaneTo), Play on the pane
+    // (toggleSourcePause), Stop and the linked alignment each let go of
+    // the pane held at its end.
+    if (pane >= embyPanes_.size() || !embyPanes_[pane] || !sourcePaused_[pane]) return false;
+    const auto& state = *embyPanes_[pane];
+    // Sent to its very end it is still held there, though that end is no
+    // longer marked (seekPaneTo): where it is held says so.
+    const double known = sources_[pane] ? sources_[pane]->duration() : 0.0;
+    const double length = known > 0.0 ? known : emby::secondsFromTicks(state.runTimeTicks);
+    if (!state.endHandled && !(length > 0.0 && sourcePausedTimes_[pane] + kSourceEndEpsilon >= length)) return false;
+    // As embyFinishPane branches: these wait, repeat or stop instead.
+    if (linkedBrowserSeekBars() && repeatsWithLinkedVideos(pane)) return false;
+    if (videoSetPane(pane)) return false;
+    return playOrder_ != PlayOrder::RepeatOne && playOrder_ != PlayOrder::PlayOne;
+}
+
 void App::finishLocalPanes() {
     if (!clock_.isPlaying()) return;
     const double timeline = clock_.position();
@@ -1153,11 +1252,12 @@ void App::advanceAtEnd(std::size_t pane) {
         const int index = embyPlaylistIndex(current, pane);
         if (index < 0) {
             // Not chosen from a list: the server's next episode or file.
-            embyOpenAdjacent(pane, 1, false);
+            embyOpenAdjacent(pane, 1, false, true);
             return;
         }
         const int next = playOrderNextIndex(playOrder_, index,
-                                           static_cast<int>(embyPanes_[pane]->queue.items.size()), random);
+                                           static_cast<int>(embyPanes_[pane]->queue.items.size()), random,
+                                           loopList_);
         if (next < 0) {
             showNotice(L"End of the list");
             return;
@@ -1168,7 +1268,7 @@ void App::advanceAtEnd(std::size_t pane) {
     if (localPanes_[pane]) {
         const auto queue = localPanes_[pane]->queue;
         const int position = localEntryIndex(queue, paths_[pane]);
-        const int next = playOrderNextIndex(playOrder_, position, static_cast<int>(queue.size()), random);
+        const int next = playOrderNextIndex(playOrder_, position, static_cast<int>(queue.size()), random, loopList_);
         if (next < 0) { showNotice(L"End of the folder"); return; }
         localPlayItem(queue[static_cast<std::size_t>(next)].path, queue, pane, false, false);
         return;
@@ -1185,7 +1285,7 @@ void App::advanceAtEnd(std::size_t pane) {
 
 void App::advanceToSiblingFile(std::size_t pane, const std::vector<std::wstring>& files, int position) {
     const auto random = static_cast<unsigned>(shuffleRandom_());
-    const int next = playOrderNextIndex(playOrder_, position, static_cast<int>(files.size()), random);
+    const int next = playOrderNextIndex(playOrder_, position, static_cast<int>(files.size()), random, loopList_);
     if (next < 0) {
         showNotice(L"End of the folder");
         return;
@@ -1214,9 +1314,61 @@ void App::restartReplacedOnlyVideo(bool resume) {
 }
 
 void App::setPlayOrder(PlayOrder order) {
+    // Nothing offers "Repeat the list" any more; it is the next one with
+    // the list looping, as a settings file from before the switch reads.
+    if (order == PlayOrder::RepeatList) {
+        order = PlayOrder::InOrder;
+        loopList_ = true;
+    }
     playOrder_ = order;
     showNotice(std::wstring(L"Each browser video / only other video: ") + playOrderName(order));
     scheduleAppSettingsSave();
+}
+
+void App::setLoopList(bool loop) {
+    loopList_ = loop;
+    showNotice(loop ? L"Loop the list: on" : L"Loop the list: off");
+    scheduleAppSettingsSave();
+}
+
+void App::clearMasterLoop() {
+    masterLoopEnabled_ = false;
+    masterLoopA_ = masterLoopB_ = 0.0;
+}
+
+// The clock is the videos' shared time or it is none of theirs: among F6 and
+// Emby videos it wraps nothing (runLoopKey).
+bool App::masterLoopRuns() const {
+    return masterLoopEnabled_ && !perPaneTimelines() && loopArmed(masterLoopA_, masterLoopB_, duration_);
+}
+
+// Videos that share the deck's time loop over it together. Among F6 and
+// Emby videos none is shared: the clock ran on through whatever each pane
+// played before, and sent back from B to A it left a video opened since
+// before its own start, black and silent, never to end. There the keys are
+// the selected video's own loop, in its own time, as "This video A-B loop"
+// in its menu is.
+void App::runLoopKey(KeyAction action) {
+    if (!perPaneTimelines()) {
+        if (action == KeyAction::LoopA) setMasterLoopA(clock_.position());
+        else if (action == KeyAction::LoopB) setMasterLoopB(clock_.position());
+        else toggleMasterLoop();
+        return;
+    }
+    const int pane = commandPane();
+    if (pane < 0 || pane >= static_cast<int>(kMaxPanes) || !sources_[static_cast<std::size_t>(pane)]) return;
+    const auto index = static_cast<std::size_t>(pane);
+    if (action == KeyAction::LoopA) {
+        handleContextCommand(CmdPaneLoopSetA, pane);
+    } else if (action == KeyAction::LoopB) {
+        handleContextCommand(CmdPaneLoopSetB, pane);
+    } else if (loopArmed(sourceLoopA_[index], sourceLoopB_[index], sources_[index]->duration())) {
+        handleContextCommand(CmdPaneLoopToggle, pane);
+        showNotice(paneLabel(index) + (sourceLoopEnabled_[index] ? L"  A-B loop on" : L"  A-B loop off"));
+    } else {
+        showNotice(L"Set A first  ( " + shortcut(KeyAction::LoopA) + L" )");
+    }
+    updateTitle();
 }
 
 void App::toggleMasterLoop() {

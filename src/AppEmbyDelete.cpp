@@ -264,32 +264,65 @@ void App::embyDeleteFailed(std::uint64_t serial, const std::wstring& reason, con
 }
 
 // The server no longer has it: every copy QuadDeck holds goes -- the list
-// and its count, Continue watching, the information page (closed when it
-// was its own), each pane's queue and a pending replacement.
+// and its count, the lists kept for Back, Continue watching, the
+// information page (its own gives way to the page it was opened from, or
+// to the list), the pages Back returns to, each pane's queue and a pending
+// replacement.
 void App::embyRemoveDeleted(const std::string& itemId) {
     const auto drop = [&](std::vector<emby::Item>& items) {
         return std::erase_if(items, [&](const emby::Item& entry) { return entry.id == itemId; });
     };
-    const auto listed = drop(embyItems_);
-    embyTotal_ = std::max(0, embyTotal_ - static_cast<int>(listed));
-    drop(embyResume_);
-    if (embyDetails_) {
-        if (embyDetails_->item.id == itemId) {
-            embyCloseDetails();
+    // An information page of the title deleted is not one Back returns to:
+    // whatever held one holds the page that was behind it instead. A
+    // person's page left holding none goes back to the page beneath, as
+    // one opened from a list does.
+    const auto skip = [&](std::shared_ptr<EmbyDetails>& link) {
+        while (link && link->item.id == itemId) link = link->from;
+    };
+    const auto splice = [&](std::shared_ptr<EmbyDetails>& head) {
+        skip(head);
+        for (auto* link = head.get(); link; link = link->from.get()) skip(link->from);
+    };
+    for (auto& page : embyPages_) splice(page.fromDetails);
+    if (embyDetails_) splice(embyDetails_->from);
+    embyForEachHeldCopy([&](std::vector<emby::Item>& items, int* total) {
+        const auto listed = drop(items);
+        if (total) *total = std::max(0, *total - static_cast<int>(listed));
+    }, [&](EmbyDetails& details) {
+        // The title the page was chosen as keeps its place in the list it
+        // was chosen from.
+        const auto chosen = std::min(static_cast<std::size_t>(std::max(details.sourceChosen, 0)),
+                                     details.sourceItems.size());
+        details.sourceChosen -= static_cast<int>(std::count_if(
+            details.sourceItems.begin(), details.sourceItems.begin() + static_cast<std::ptrdiff_t>(chosen),
+            [&](const emby::Item& entry) { return entry.id == itemId; }));
+        drop(details.sourceItems);
+        drop(details.seasons);
+        drop(details.episodes);
+        for (auto& list : details.lists) drop(list);
+    });
+    // The chooser before the page beneath it: one for the title deleted
+    // closes, and what it covered is then the sheet's again.
+    if (embyPendingPlay_) {
+        if (embyPendingPlay_->item.id == itemId) embyCancelReplacement();
+        else emby::removeFromQueue(embyPendingPlay_->queue, itemId);
+    }
+    if (embyDetails_ && embyDetails_->item.id == itemId) {
+        // The page of the title deleted has nothing left to show: the page
+        // it was opened from shows again, as Back would show it -- or the
+        // list, going on with what the page dropped of it, when it was
+        // opened from the list.
+        if (const auto back = embyDetails_->from) {
+            embyRestoreDetails(*back);
         } else {
-            drop(embyDetails_->sourceItems);
-            drop(embyDetails_->seasons);
-            drop(embyDetails_->episodes);
+            embyCloseDetails();
+            embyResumeList();
         }
     }
     for (std::size_t pane = 0; pane < kMaxPanes; ++pane) {
         if (!embyPanes_[pane]) continue;
         if (embyPaneAccountMatches(pane) && embyPanes_[pane]->itemId == itemId) closePane(pane);
         else emby::removeFromQueue(embyPanes_[pane]->queue, itemId);
-    }
-    if (embyPendingPlay_) {
-        if (embyPendingPlay_->item.id == itemId) embyCancelReplacement();
-        else emby::removeFromQueue(embyPendingPlay_->queue, itemId);
     }
     // The browser's rows moved under a press that was waiting for its
     // release.

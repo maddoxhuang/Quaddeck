@@ -280,6 +280,10 @@ public:
     std::uint64_t videoCapacityWaits() const { return videoCapacityWaits_.load(); }
     std::uint64_t audioChunksDecoded() const { return audioChunksDecoded_.load(); }
     const std::wstring& path() const { return path_; }
+    // The HTTP headers it was opened with, an Emby stream's credential: what
+    // another input of the same video (SeekThumbnailer) is opened with too.
+    // Both are set by open, on the thread that opens it.
+    const std::string& httpHeaders() const { return options_.httpHeaders; }
     std::string error() const;
     CacheStats cacheStats() const { return cache_ ? cache_->stats() : CacheStats{}; }
     // The container's audio streams, known once the video input is open.

@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/maddoxhuang/Quaddeck/actions/workflows/windows-build.yml"><img src="https://github.com/maddoxhuang/Quaddeck/actions/workflows/windows-build.yml/badge.svg?branch=main" alt="Windows Build status"></a>
-  <a href="CHANGELOG.md#170-2026-11-26"><img src="https://img.shields.io/badge/version-1.7.0-0891b2" alt="Version 1.7.0"></a>
+  <a href="CHANGELOG.md#180-2026-12-09"><img src="https://img.shields.io/badge/version-1.8.0-0891b2" alt="Version 1.8.0"></a>
   <a href="#upgrading-and-building"><img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4" alt="Windows 10 / 11"></a>
   <a href="CMakeLists.txt"><img src="https://img.shields.io/badge/C%2B%2B-20-00599c" alt="C++20"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-16a34a" alt="GPL-3.0 licence"></a>
@@ -41,16 +41,16 @@
 | **Styled subtitles** | Display ASS / SSA subtitles with their styling and attached fonts, load SRT / WebVTT files, or show the PGS, VobSub and DVB picture subtitles inside a video. |
 | **GPU decoding and shaders** | Use hardware decoding, adjust Vibrance+ and enable RTX Video features on supported systems. HDR10 and HLG video is shown as HDR on an HDR display and tone-mapped on an SDR one. |
 
-**New in v1.7.0:** HDR10 and HLG video is shown as HDR on an HDR display and tone-mapped on an SDR one, the picture subtitles of Blu-ray and DVD rips are shown, interlaced video plays field by field, Play after Pause continues without decoding again, and Emby videos open again on Emby 4.11.0.18. See the [changelog](CHANGELOG.md#170-2026-11-26) for all changes.
+**New in v1.8.0:** Emby gains played marks, Next up and each library's latest on the home page, chapters, Skip intro and Skip credits, filters, and trailers, extras and similar titles; its pictures are kept on disk and Back returns to a page as it was left. The seek bar shows a picture of the point under the pointer, the list can loop, each folder can keep its own sort and All videos, and the settings window has a search box. See the [changelog](CHANGELOG.md#180-2026-12-09) for all changes.
 
 <details>
 <summary><strong>More features</strong></summary>
 
-- **Playback controls:** shared and independent timelines, per-video offsets, playback speed, repeat and A-B loops. Exact synchronised seeking is used when starting or restarting a group.
+- **Playback controls:** shared and independent timelines, per-video offsets, playback speed, repeat, a looping list and A-B loops. Exact synchronised seeking is used when starting or restarting a group. Point at a seek bar to see a picture of that moment, click the time to show the time left, and optionally keep a thin progress line while the controls are hidden.
 - **Layouts:** six arrangements adapt to the videos you open. Focus on one pane with Solo, choose a larger main pane, and adjust each video's zoom or Fit / Fill / Stretch mode; a video shown alone keeps its own.
 - **Audio:** play audio from several panes at once, switch tracks and adjust each pane's level and delay. Choose the output device, stereo or every speaker, a volume limit up to 200%, a preferred audio language and effects: a 10-band equalizer, loudness normalisation, night mode, channel options, voice emphasis, crossfeed and widening. Sound keeps its pitch at other speeds. When the selected audio source ends, QuadDeck can switch to the next pane automatically.
-- **Folder browsing:** press `F6` for thumbnails, duration and file size. Open subfolders and go back with **↑ Up**, or choose **All videos** to list every video under the folder and its subfolders in one list. Sort by name, size, date or duration, or shuffle the list. Click an item to replace the current pane; use `+Add` to open it muted in an empty pane. Each pane keeps its own queue. The folders a playing video is in are marked in its colour, and the list stays on the video you step to.
-- **Emby:** press `Ctrl+E` to browse libraries, folders, series, playlists, favorites and search results. Search across libraries, or within the folder you are in, with `Ctrl+F`, choose list, poster or thumbnail views, and open movie details or season and episode lists. Lists load in full without scrolling. Local and Emby videos can play side by side, with separate queues and progress reporting. Optionally, delete a video from the server after a confirmation; favorites are never deleted.
+- **Folder browsing:** press `F6` for thumbnails, duration and file size. Open subfolders and go back with **↑**, or choose **All videos** to list every video under the folder and its subfolders in one list. Sort by name, size, date or duration, or shuffle the list; optionally each folder keeps its own sort and **All videos**. Click an item to replace the current pane; use `+Add` to open it muted in an empty pane. Each pane keeps its own queue. The folders a playing video is in are marked in its colour, and the list stays on the video you step to.
+- **Emby:** press `Ctrl+E` to browse libraries, folders, series, playlists, favorites and search results. Search across libraries, or within the folder you are in, with `Ctrl+F`, choose list, poster or thumbnail views, filter a library by genre, year, tag or studio, and open movie details with trailers, extras and similar titles, or a series' episodes as thumbnails. The home page lists Continue watching, Next up and each library's latest. Mark titles played, jump to a video's chapters, and skip intros and credits the server has marked. Lists load in full without scrolling, Back returns to a page as it was left, and pictures are kept on disk between runs. Local and Emby videos can play side by side, with separate queues and progress reporting. Optionally, delete a video from the server after a confirmation; favorites are never deleted.
 - **Subtitles:** choose embedded or external text subtitles, or the picture subtitles (PGS, VobSub, DVB) inside a video, with automatic language selection that prefers text, and show or hide them for each video separately. ASS / SSA rendering uses libass and supports styling, animation, karaoke and fonts attached to the video. Subtitle files that are not Unicode are read in the code page of their language suffix, or of the preferred subtitle languages. A blue `Sub` badge identifies videos with available text subtitles.
 - **Network playback:** a background buffer reads ahead on Windows shares and mapped network drives to help absorb short interruptions. Local files do not use this cache. A read that fails is retried for up to 30 seconds, and playback continues where it stopped.
 - **HDR video:** on a display with Windows HDR turned on, HDR10 and HLG video switches the output to 10-bit PQ on any graphics card; on an SDR display it is tone-mapped to SDR. Interlaced video is shown field by field.
@@ -65,11 +65,11 @@
 
 ## Get started
 
-1. **Download QuadDeck.** Get `QuadDeck-<version>-win-x64.zip` from the [latest release](https://github.com/maddoxhuang/Quaddeck/releases/latest); for this version it is [QuadDeck-1.7.0-win-x64.zip](https://github.com/maddoxhuang/Quaddeck/releases/download/v1.7.0/QuadDeck-1.7.0-win-x64.zip). You can also [build from source](#build-from-source).
+1. **Download QuadDeck.** Get `QuadDeck-<version>-win-x64.zip` from the [latest release](https://github.com/maddoxhuang/Quaddeck/releases/latest); for this version it is [QuadDeck-1.8.0-win-x64.zip](https://github.com/maddoxhuang/Quaddeck/releases/download/v1.8.0/QuadDeck-1.8.0-win-x64.zip). You can also [build from source](#build-from-source).
 2. **Extract and run.** Extract the ZIP, then open `QuadDeck\QuadDeck.exe`. Keep the accompanying files together. QuadDeck requires Windows 10/11 x64 and the [Microsoft Visual C++ v14 x64 runtime](https://aka.ms/vc14/vc_redist.x64.exe).
 3. **Open some videos.** Press `O` or drop files into the window. Use `F6` to browse local files, `Ctrl+E` for Emby and `F5` for settings.
 
-See the [1.6.0 release notes](CHANGELOG.md#160-2026-11-17) and [settings and compatibility](#settings-and-compatibility) before replacing an existing installation. The latest published download may be older than this source version; check its release number.
+See the [1.8.0 release notes](CHANGELOG.md#180-2026-12-09) and [settings and compatibility](#settings-and-compatibility) before replacing an existing installation. The latest published download may be older than this source version; check its release number.
 
 For a development build, sign in to GitHub and download **QuadDeck-win-x64** from a successful [Windows Build](https://github.com/maddoxhuang/Quaddeck/actions/workflows/windows-build.yml) run for `main`. Extract the downloaded artifact, then the ZIP inside it.
 
@@ -92,12 +92,14 @@ Press `F5` to open settings in a window of their own. It stays above the player 
 | **Subtitles** | Subtitle appearance, timing and position |
 | **Picture** | Layout, zoom, shaders, Vibrance+ and RTX Video |
 | **Video** | Renderer, graphics card, decoder, full-screen display, output depth, deinterlacing, scaler, levels and colour |
-| **General** | Control bar, network cache, file associations, presets, video sets and deleting from the Emby server |
+| **General** | Control bar, seek bar pictures and progress line, each folder's own sort, network cache, file associations, presets, video sets, Emby pictures on disk and deleting from the Emby server |
 | **Keys** | The keyboard shortcuts, up to two keys for each action |
 
 On the **Keys** tab, click a key box and press the new key, with `Ctrl`, `Alt` or `Shift` if wanted. A key does one thing: taking it from another action says which one lost it. **Clear this key**, **Default keys** and **Reset all keys to the defaults** undo changes. Windows' own combinations such as `Alt+F4`, lone modifiers, lock keys, input-method keys and media keys cannot be assigned.
 
-The settings window remembers the last tab and returns where it was left for the rest of the run. The Emby browser and the F6 list keep the sheet on the right of the picture.
+Type in **Find a setting** above the tabs to list every setting whose name, description, options or keys match, with its place, such as `Audio › Sound › Night mode`; click a result to go to its row. The Audio and Subtitles tabs show one video at a time: with several videos, choose it with **V1**, **V2**… beside the **Videos** header. A setting's description is under its name, and its keys follow the name as key caps.
+
+The settings window remembers the last tab and returns where it was left for the rest of the run. The Emby browser and the F6 list keep the sheet on the right of the picture. While it is docked beside a playing video, drag its left edge to make it wider, up to two thirds of the window, or double-click the edge to return to a quarter; the width is saved.
 
 Move the pointer to the top edge to reveal the title and window buttons. Drag the title area to move the window, or double-click it to maximise or restore. In a window the title strip stays while the pointer rests on it. Dragging a single picture, or a video in Solo, does not move the window; with several videos it swaps panes.
 
@@ -113,11 +115,13 @@ In a narrow window, some controls are hidden to leave room for the seek bar. The
 
 When signed out, `Ctrl+E` opens **Server**, **User name** and **Password** fields inside the sheet. Use `Tab` / `Shift+Tab` to move between them and `Enter` or **Sign in** to connect. The password is masked, cannot be copied or cut, and uses direct keyboard input. A failed sign-in keeps the form open and highlights the field to correct; success clears the password.
 
-Movie and series information pages show **Cast & Crew** portraits. Select a person to see their biography and titles across your libraries, then use **Back** to return to the information page. The **Info pages** button on a person's page is that page's own switch: lit, a title opens its information page first where its library shows them; turned off, a movie plays at once and a series lists its seasons. It does not change any library's own **Info pages**. Play and Add use compact split buttons; expand **More details** for technical information.
+Movie and series information pages show **Cast & Crew** portraits. Select a person to see their biography and titles across your libraries, then use **Back** to return to the information page. The **Info pages** button on a person's page is that page's own switch: lit, a title opens its information page first where its library shows them; turned off, a movie plays at once and a series lists its seasons. It does not change any library's own **Info pages**. Play and Add use compact split buttons; expand **More details** for technical information. Below the cast, **Trailers**, **Special features** and **More like this** list the title's trailer files, its extras and up to 12 similar titles. A series shows a season's episodes as thumbnails: click one to play or resume it, use **+ Add** for another pane, or right-click for **Play from beginning**.
 
-Browse using the View and Sort menus and the filter buttons on the toolbar: **Unplayed**, **♥ Favorites** (the current page's favorites, including those in subfolders), **All videos** and, in movie and series libraries, **Info pages**. A lit button is on. Choose the checked sort order again to reverse it. F6 local folders switch between list and thumbnails with the **Thumbnails** button; Emby also offers Posters, except in home video and photo libraries. Emby lists load in full in the background after their first 300 items, so shuffle and repeat reach the whole list. Failed lists have a separate error and **Retry** action. Adding a sixth video opens a compact replacement list with thumbnails; Cancel preserves the current videos.
+The home page lists **Continue watching**, **Next up**, your libraries and the latest items in each library, each shelf in the shape of its pictures, with the signed-in account beside the title. Right-click a video, series or season for **Mark played** / **Mark unplayed**, or use the **✓** button on its information page. When the server knows a video's chapters, they are marked on its seek bar, named when you point at the bar, and listed in the pane menu's **Chapters**; when it has marked an intro or credits, **Skip intro** or **Skip credits** appears on the picture while they play. The browser's pictures are kept in `%LOCALAPPDATA%\QuadDeck\cache\emby-images`, up to 2 GB; **Emby pictures on disk** in `F5 → General` shows their size and clears them.
 
-In the F6 list, subfolders appear before videos; click one to open it and use **↑ Up** to return, up to the top of a drive or network share. Change **Folders** to **All videos** to list the videos in the folder and all its subfolders together (up to 5,000), each marked with the subfolder it is in. This choice is shared with the Emby browser's **All videos** button.
+Browse using the View and Sort menus and the filter buttons on the toolbar: **Unplayed**, **♥** (the current page's favorites, including those in subfolders), **All videos** and, in movie and series libraries, **Info pages**. A lit button is on. A library also has **Filter**, whose Genre, Year, Tag and Studio submenus list the values it has; the filter is not saved. Choose the checked sort order again to reverse it. F6 local folders switch between list and thumbnails with the **Thumbnails** button; Emby also offers Posters, except in home video and photo libraries. Emby lists load in full in the background after their first 300 items, so shuffle and repeat reach the whole list. Failed lists have a separate error and **Retry** action; a later page that fails says so under the list, where **Retry** asks for that page alone. **Back** returns to a page as it was left, with its order and place. Adding a sixth video opens a compact replacement list with thumbnails; Cancel preserves the current videos.
+
+In the F6 list, subfolders appear before videos; click one to open it and use **↑** to return, up to the top of a drive or network share. Change **Folders** to **All videos** to list the videos in the folder and all its subfolders together (up to 5,000), each marked with the subfolder it is in. This choice is shared with the Emby browser's **All videos** button. Turn on **Each folder keeps its own sort and All videos** in `F5 → General` for each local folder and Emby library or folder to keep its own sort and its own **All videos**.
 
 The list marks every playing video, and the folders it is in at every level, in its pane's colour, with a mark on the scrollbar; click a mark to scroll that row to the middle of the list. While the list is docked beside the picture, stepping to the previous or next video scrolls the new one to the middle; scrolling or clicking the list stops this until the next step.
 
@@ -131,7 +135,7 @@ To delete videos from the server, turn on **Delete videos from the Emby server**
 
 ## Video sets
 
-Press `Ctrl+S` to add the videos playing together to the video sets, with their places, arrangement and enlarged pane; local files and Emby items can be mixed. `Ctrl+O`, the video sets button on the bar or **Video sets** in the right-click menu opens the list beside the picture. **Play** opens a set's videos from their beginning, keeping your other settings. While a set plays, previous and next step to the set before or after it, and the drop-down above the list chooses what follows its end: stop, repeat the set, the next set, repeat the list or shuffle. A set with a video that cannot play is skipped whole, with the reason in the list. Each set's **⋯** menu moves, renames or deletes it, and **Export…** / **Import…** exchange sets as `.qdeck` files.
+Press `Ctrl+S` to add the videos playing together to the video sets, with their places, arrangement and enlarged pane; local files and Emby items can be mixed. `Ctrl+O`, the video sets button on the bar or **Video sets** in the right-click menu opens the list beside the picture. **Play** opens a set's videos from their beginning, keeping your other settings. While a set plays, previous and next step to the set before or after it, and **When a set ends** under the list's title chooses what follows its end: stop, repeat the set, the next set, repeat the list or shuffle. A set with a video that cannot play is skipped whole, with the reason in the list. Each set's **⋯** menu moves, renames or deletes it, and **Export…** / **Import…** exchange sets as `.qdeck` files.
 
 The browser's navigation and compact toolbar stay at the top while the list scrolls. In very short windows, the whole page scrolls to leave enough room for the content.
 
@@ -221,7 +225,7 @@ Try [example-warm.hlsl](shaders/example-warm.hlsl) for a simple colour adjustmen
 | :--- | :--- |
 | Add a video (in an empty window the videos start from the beginning) | `O` |
 | Search Emby from any browser page | `Ctrl+F` |
-| Previous / next file in the current pane, or set while a video set plays | `Page Up` / `Page Down`, or the media previous / next track keys |
+| Previous / next file in the current pane, stopping at the list's ends unless **Loop the list** is on, or set while a video set plays | `Page Up` / `Page Down`, or the media previous / next track keys |
 | Show / hide the local folder or Emby list | `F6` |
 | Open the Emby library | `Ctrl+E` |
 | Sort by name / size / date / duration / random | `Ctrl+4` / `Ctrl+6` / `Ctrl+7` / `Ctrl+8` / `Ctrl+9` |
@@ -232,7 +236,7 @@ Try [example-warm.hlsl](shaders/example-warm.hlsl) for a simple colour adjustmen
 | Reset all offsets | `0` |
 | Seek 5 seconds back / forward | `←` / `→` |
 | Seek 30 seconds back / forward | `Ctrl+←` / `Ctrl+→` |
-| Return to the start | `Home` or `R` |
+| Return to the start (Linked F6 and Emby videos return together, each to its offset) | `Home` or `R` |
 | Toggle a pane's audio output | `1` / `2` / `3` / `4` / `5` |
 | Mute | `M` |
 | Next audio track | `Alt+A` |
@@ -240,8 +244,8 @@ Try [example-warm.hlsl](shaders/example-warm.hlsl) for a simple colour adjustmen
 | Equalizer / loudness normalisation / night mode | `Shift+E` / `Shift+N` / `Shift+D` |
 | Swap channels / voice removal / voice emphasis | `Shift+T` / `Shift+V` / `Shift+A` |
 | Next audio output | `Ctrl+Shift+A` |
-| Set the master loop's A / B points | `[` / `]` |
-| Toggle the master A-B loop | `\` or `L` |
+| Set the master loop's A / B points (with F6 or Emby videos, the selected video's own loop) | `[` / `]` |
+| Toggle the master A-B loop (with F6 or Emby videos, the selected video's own loop) | `\` or `L` |
 | Show / hide subtitles of the video last under the pointer | `Alt+H` |
 | Next subtitle track; turn off after the last track | `Alt+L` |
 | Load a subtitle file | `Alt+O`, or drop it onto the video |
@@ -293,6 +297,7 @@ Local builds keep `QuadDeck.pdb` beside the EXE for diagnostic logs and preserve
 
 - Close QuadDeck before replacing a build or switching to another copy.
 - Settings are stored in `%LOCALAPPDATA%\QuadDeck\settings.qconfig`, and the video sets in `videosets.qsets` beside it. Copies running under the same Windows account share these files. Back them up, along with any `.qstyle` presets, before upgrading.
+- Version 1.8.0 uses `QCONFIG 31`, `QSETS 1` and `QSTYLE 4`. It reads settings from 1.7.0 and earlier, but 1.7.0 and earlier cannot read settings 1.8.0 has saved, so back up `settings.qconfig` before moving to 1.8.0. A saved **Repeat the list** order becomes **Next, then stop** with **Loop the list** on.
 - Versions 1.7.0 and 1.6.0 use `QCONFIG 26`, `QSETS 1` and `QSTYLE 4`, so each reads the other's files; version 1.5.0 uses `QCONFIG 23`, `QSETS 1` and `QSTYLE 3`, version 1.4.0 `QCONFIG 22` and `QDECK 6` sessions, version 1.3.0 `QCONFIG 15`, and versions 1.2.0, 1.1.0 and 1.0.0 `QCONFIG 14`. Each version reads earlier settings, but older applications cannot read settings saved by a newer one, so back up `settings.qconfig` before moving to 1.6.0 or 1.7.0 from 1.5.0 or earlier. Settings from 1.5.0 and 1.4.0 keep their values; a video shown alone starts with the first pane's earlier view. Version 1.5.0 no longer opens `.qdeck` sessions saved by earlier versions; its `.qdeck` files are exported video sets. Settings from 1.3.0 keep their values in 1.4.0 and later; the audio, video and key settings added in 1.4.0 start from their defaults. When importing older settings, the single subtitle switch applies to every video and, from files older than `QCONFIG 14`, subtitle height returns to the default position; other valid settings are retained.
 - Versions 1.1.0 and later protect unreadable settings: a newer `QCONFIG` version is left untouched and changes are not saved during that run. Other invalid files are copied to `settings.qconfig.unreadable` before defaults are saved; if the copy fails, nothing is saved. Version 1.0.0 predates this protection, so keep a backup before switching builds.
 - Video sets refer to video paths and Emby items, and visual presets refer to custom shader paths. They do not include the files themselves, so keep those files in place or select them again after moving them.

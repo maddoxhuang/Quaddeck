@@ -63,8 +63,7 @@ void App::loadFiles(const std::vector<std::wstring>& files) {
     sourceLoopA_.fill(0.0);
     sourceLoopB_.fill(0.0);
     lastVideoMappedTimes_.fill(-1.0);
-    masterLoopEnabled_ = false;
-    masterLoopA_ = masterLoopB_ = 0.0;
+    clearMasterLoop();
 
     const std::size_t count = std::min<std::size_t>(kMaxPanes, files.size());
     audioMask_ &= count >= kMaxPanes ? kAllPaneMask : ((1U << count) - 1U);
@@ -115,6 +114,20 @@ void App::openSource(std::size_t pane, const std::wstring& path, bool resetAdjus
         sourceLoopA_[pane] = sourceLoopB_[pane] = 0.0;
     }
     paths_[pane] = path;
+    if (resetAdjustment && !emby::isLocator(path) && perPaneTimelines()) {
+        // Beside F6 and Emby videos every video has a time of its own under
+        // a clock that ran on through whatever played before. A file opened
+        // by hand starts at its beginning too: until 2026-12-05 it opened
+        // where the clock was, past its end or in its middle. F6's own Play
+        // sets its start itself after this, and an Emby item when its
+        // stream is known; one a video set opens again joins the set's time.
+        syncAdjustments_[pane] =
+            adjustmentForSourceTime(0.0, position, startDelays_[pane], playbackRates_[pane]);
+    } else if (resetAdjustment && singleLoadedPane() == static_cast<int>(pane)) {
+        // The only video is the timeline, and another in its place starts a
+        // new one: a loop set over the old one's times is not this one's.
+        clearMasterLoop();
+    }
     // A failed recovery leaves no stable D3D device for a new D3D11VA source
     // to own. Keep the user's latest path and timing choices, but defer actual
     // decoder construction until recoverLostDevice has completed. This also
@@ -481,7 +494,12 @@ void App::seekPaneTo(std::size_t pane, double target, bool forceIndependent) {
 
     const double timelinePosition = clock_.position();
     const double naturalPosition = (timelinePosition - startDelays_[pane]) * playbackRates_[pane];
-    syncAdjustments_[pane] = target - naturalPosition;
+    // The only video paused on its own: its held picture moves and its
+    // offset stays, the clock coming back to it as it resumes
+    // (toggleSourcePause). Any other pane is moved against the clock.
+    if (!(sourcePaused_[pane] && paneIsTheTimeline(paneOrigins(), pane))) {
+        syncAdjustments_[pane] = target - naturalPosition;
+    }
     // A pane held at its end plays on from where it is sent, as the linked
     // bars' alignment lets it; one the viewer paused stays paused, and one
     // sent to its very end stays held rather than finishing again.
@@ -715,9 +733,20 @@ std::size_t App::positionForPane(std::size_t pane) const {
                                 : static_cast<std::size_t>(found - order.begin());
 }
 
+// The clock put where the timeline's own video shows the frame it showed
+// (placeHeldSourceTime), and the deck's length with it: the next tick works
+// it out again, but a seek made before then is held to it.
+void App::moveClockUnderTimelineVideo(std::size_t pane, double timeline, double rate) {
+    if (pane >= sources_.size()) return;
+    clock_.seek(timeline);
+    if (sources_[pane] && sources_[pane]->ready()) {
+        duration_ = timelineDuration(sources_[pane]->duration(), startDelays_[pane], syncAdjustments_[pane], rate);
+    }
+}
+
 void App::toggleSourcePause(std::size_t pane) {
     if (pane >= sources_.size() || !sources_[pane]) return;
-    const double timeline = clock_.position();
+    double timeline = clock_.position();
     const bool restartBarrier = seekBarrier_.active() && !perPaneTimelines();
     if (!restartBarrier) detachPaneSeekBarrier(pane);
     if (!sourcePaused_[pane]) {
@@ -726,9 +755,17 @@ void App::toggleSourcePause(std::size_t pane) {
         sources_[pane]->setAudioEnabled(false);
         if (audioPaneEnabled(pane)) audio_.flush(pane);
     } else {
-        const double held = sourcePausedTimes_[pane];
-        const double natural = (timeline - startDelays_[pane]) * playbackRates_[pane];
-        syncAdjustments_[pane] = held - natural;
+        // It carries on from the frame it held. The clock ran on under the
+        // only video meanwhile, and comes back to it; any other pane takes
+        // the time it was held in its adjustment.
+        const auto placed = placeHeldSourceTime(
+            paneIsTheTimeline(paneOrigins(), pane), sourcePausedTimes_[pane], timeline,
+            startDelays_[pane], syncAdjustments_[pane], playbackRates_[pane]);
+        syncAdjustments_[pane] = placed.adjustment;
+        if (placed.clockMoved) {
+            moveClockUnderTimelineVideo(pane, placed.timeline, playbackRates_[pane]);
+            timeline = placed.timeline;
+        }
         sourcePaused_[pane] = false;
         if (embyPanes_[pane]) embyPanes_[pane]->endHandled = false;
         if (localPanes_[pane]) localPanes_[pane]->endHandled = false;
@@ -780,6 +817,10 @@ void App::closePane(std::size_t pane) {
     sourceInitialAlignmentPending_[pane] = false;
     sourceProvisionalTargets_[pane] = 0.0;
     if (soloPane_ == static_cast<int>(pane)) soloPane_ = -1;
+    // The last video gone, the loop set over the deck's time goes with it:
+    // kept, it sent the clock back under whatever was opened next, which
+    // then never started.
+    if (!anyPaneLoaded()) clearMasterLoop();
     const auto activeAfterClose = activePanes();
     expandedPane_ = retainedExpandedPane(expandedPane_, activeAfterClose);
     unsigned newMask = audioMask_ & ~(1U << pane);
@@ -807,6 +848,43 @@ void App::closePane(std::size_t pane) {
     updateTitle();
 }
 
+template <typename Visit>
+void App::forEachVideoArray(Visit&& visit) {
+    visit(sources_);
+    visit(paths_);
+    visit(startDelays_);
+    visit(syncAdjustments_);
+    visit(browserOffsets_);
+    visit(playbackRates_);
+    visit(sourcePaused_);
+    visit(sourcePausedTimes_);
+    visit(sourceLoopEnabled_);
+    visit(sourceLoopA_);
+    visit(sourceLoopB_);
+    visit(sourceAutoRepeat_);
+    visit(lastVideoMappedTimes_);
+    visit(sourceInitialAlignmentPending_);
+    visit(sourceProvisionalTargets_);
+    visit(deviceRecoverySourceDurations_);
+    visit(paneViews_);
+    // A reply still in flight for either pane finds it again by serial.
+    visit(embyPanes_);
+    visit(localPanes_);
+    visit(videoSetPanePaths_);
+    visit(subtitles_);
+    visit(subtitleSelection_);
+    visit(subtitleFiles_);
+    visit(subtitleFilesFailed_);
+    visit(subtitleCycleAnchor_);
+    visit(subtitleSerial_);
+    visit(subtitleChosenByViewer_);
+    visit(subtitleEmbeddedPending_);
+    visit(subtitleDelay_);
+    visit(assPanes_);
+    visit(audioDelays_);
+    visit(audioTrackChoices_);
+}
+
 void App::swapPanes(std::size_t first, std::size_t second) {
     if (first >= sources_.size() || second >= sources_.size() || first == second ||
         !sources_[first] || !sources_[second]) return;
@@ -825,45 +903,16 @@ void App::swapPanes(std::size_t first, std::size_t second) {
     audio_.flush(second);
     sources_[first]->setAudioOutputPane(second);
     sources_[second]->setAudioOutputPane(first);
-    std::swap(sources_[first], sources_[second]);
-    std::swap(paths_[first], paths_[second]);
-    std::swap(startDelays_[first], startDelays_[second]);
-    std::swap(syncAdjustments_[first], syncAdjustments_[second]);
-    std::swap(playbackRates_[first], playbackRates_[second]);
-    std::swap(sourcePaused_[first], sourcePaused_[second]);
-    std::swap(sourcePausedTimes_[first], sourcePausedTimes_[second]);
-    std::swap(sourceLoopEnabled_[first], sourceLoopEnabled_[second]);
-    std::swap(sourceLoopA_[first], sourceLoopA_[second]);
-    std::swap(sourceLoopB_[first], sourceLoopB_[second]);
-    std::swap(sourceAutoRepeat_[first], sourceAutoRepeat_[second]);
-    std::swap(lastVideoMappedTimes_[first], lastVideoMappedTimes_[second]);
-    std::swap(sourceInitialAlignmentPending_[first], sourceInitialAlignmentPending_[second]);
-    std::swap(sourceProvisionalTargets_[first], sourceProvisionalTargets_[second]);
-    std::swap(paneViews_[first], paneViews_[second]);
-    // The media's own state travels with it; a reply still in flight for
-    // either pane finds it again by serial.
-    std::swap(embyPanes_[first], embyPanes_[second]);
-    std::swap(localPanes_[first], localPanes_[second]);
+    // The media's own state travels with it, every array of it.
+    forEachVideoArray([&](auto& perPane) { std::swap(perPane[first], perPane[second]); });
     if (embyTargetPane_ == static_cast<int>(first)) embyTargetPane_ = static_cast<int>(second);
     else if (embyTargetPane_ == static_cast<int>(second)) embyTargetPane_ = static_cast<int>(first);
-    std::swap(subtitles_[first], subtitles_[second]);
-    std::swap(subtitleSelection_[first], subtitleSelection_[second]);
-    std::swap(subtitleFiles_[first], subtitleFiles_[second]);
-    std::swap(subtitleFilesFailed_[first], subtitleFilesFailed_[second]);
-    std::swap(subtitleCycleAnchor_[first], subtitleCycleAnchor_[second]);
-    std::swap(subtitleSerial_[first], subtitleSerial_[second]);
-    std::swap(subtitleChosenByViewer_[first], subtitleChosenByViewer_[second]);
-    std::swap(subtitleEmbeddedPending_[first], subtitleEmbeddedPending_[second]);
-    std::swap(subtitleDelay_[first], subtitleDelay_[second]);
-    std::swap(audioDelays_[first], audioDelays_[second]);
-    std::swap(audioTrackChoices_[first], audioTrackChoices_[second]);
     {
         // Whether its lines are shown goes with the video too.
         const bool firstShown = subtitlesShownFor(subtitleSettings_, first);
         setSubtitlesShownFor(subtitleSettings_, first, subtitlesShownFor(subtitleSettings_, second));
         setSubtitlesShownFor(subtitleSettings_, second, firstShown);
     }
-    std::swap(assPanes_[first], assPanes_[second]);
     // Laid out for the cell each was in: made again where each is now.
     picturePanes_[first] = {};
     picturePanes_[second] = {};

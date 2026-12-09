@@ -61,13 +61,73 @@ bool App::embyBrowserDocked() const {
 }
 
 float App::embyDockWidth(float clientWidth) const {
-    // A quarter of the window, but never so narrow that a tile does not fit.
-    return std::min(std::max(0.0F, clientWidth), std::max(clientWidth * 0.25F, 320.0F * uiScale_));
+    // A quarter of the window, or as wide as its edge was dragged to; never
+    // so narrow that a tile does not fit (dockedSheetWidth).
+    return dockedSheetWidth(clientWidth, uiScale_, embyBrowser_.dockWidth);
 }
 
 float App::videoAreaWidth(float clientWidth) const {
     if (!settingsOpen_ || !embyBrowserDocked()) return clientWidth;
     return std::max(0.0F, clientWidth - embyDockWidth(clientWidth));
+}
+
+bool App::sheetEdgeAt(POINT local) const {
+    // The sheet shown and docked, nothing over it, and the pointer beside
+    // its edge under the caption's strip.
+    if (!sheetTakesPointer() || !embyBrowserDocked() || panelMenu_ || syncPanel_) return false;
+    const OverlayRect& sheet = panelLayout_.sheet;
+    const float x = static_cast<float>(local.x);
+    const float y = static_cast<float>(local.y);
+    return sheet.visible() && std::abs(x - sheet.x) <= kDockedSheetGrip * uiScale_ &&
+           y >= std::max(sheet.y, captionInset()) && y < sheet.bottom();
+}
+
+void App::setEmbyDockWidth(float width) {
+    RECT client{};
+    if (!videoWindow_ || !GetClientRect(videoWindow_, &client)) return;
+    const float scale = uiScale_ > 0.0F ? uiScale_ : 1.0F;
+    const float clientWidth = static_cast<float>(client.right);
+    const float chosen = width > 0.0F
+        ? dockedSheetWidth(clientWidth, scale, width / scale) / scale : 0.0F;
+    if (chosen == embyBrowser_.dockWidth) return;
+    // The entry at the list's top and how far it is scrolled past it: its
+    // line holds another run of tiles once the width changes. A line whose
+    // bottom only touches the top, as the one above a line scrolled to it
+    // does, is not shown.
+    int anchorRun = -1;
+    std::size_t anchorEntry = 0;
+    float anchorShare = 0.0F;
+    if (!panelRuns_.empty()) {
+        const std::size_t row = panelFirstRowReaching(panelLayout_, panelLayout_.content.y + 1.0F);
+        for (std::size_t run = 0; row < panelLayout_.rows.size() && run < panelRuns_.size(); ++run) {
+            const auto& at = panelRuns_[run];
+            if (row < at.at || row >= at.at + at.rowCount()) continue;
+            const auto& box = panelLayout_.rows[row].row;
+            anchorRun = static_cast<int>(run);
+            anchorEntry = (row - at.at) * static_cast<std::size_t>(std::max(1, at.perLine));
+            anchorShare = box.height > 0.0F ? std::clamp((panelLayout_.content.y - box.y) / box.height, 0.0F, 1.0F) : 0.0F;
+            break;
+        }
+    }
+    embyBrowser_.dockWidth = chosen;
+    refreshPanelGeometry(client);
+    if (anchorRun < 0 || static_cast<std::size_t>(anchorRun) >= panelRuns_.size()) return;
+    const auto& run = panelRuns_[static_cast<std::size_t>(anchorRun)];
+    const std::size_t lines = run.rowCount();
+    if (lines == 0) return;
+    const std::size_t row = run.at + std::min(lines - 1, anchorEntry / static_cast<std::size_t>(std::max(1, run.perLine)));
+    if (row >= panelLayout_.rows.size()) return;
+    const auto& box = panelLayout_.rows[row].row;
+    settingsScroll_ = std::clamp(settingsScroll_ + (box.y - panelLayout_.content.y) + anchorShare * box.height, 0.0F,
+                                 panelLayout_.maxScroll);
+    refreshPanelGeometry(client);
+}
+
+bool App::browserListOnCards() const {
+    // A list of pictures has its tiles side by side, on none.
+    if (!embyBrowserOpen_) return false;
+    if (browserSource_ == BrowserSource::Local) return !localPendingPlay_ && embyBrowser_.view == 0;
+    return emby_.session().signedIn() && !embyPendingPlay_ && !embyDetails_ && !embyPageShowsTiles();
 }
 
 float& App::sheetScrollSlot() {
@@ -106,7 +166,10 @@ void App::showSheetFace(SheetFace face) {
 void App::selectSettingsTab(SettingsTab tab) {
     if (!settingsWindow_.open || tab == settingsTab_) return;
     settingsTab_ = tab;
-    if (tab == SettingsTab::General) refreshFileTypesStatus();
+    if (tab == SettingsTab::General) {
+        refreshFileTypesStatus();
+        embyMeasureImageCache();
+    }
     if (tab == SettingsTab::Video) refreshVideoDevices();
 }
 
@@ -119,7 +182,8 @@ void App::closeSettingsPanel() {
     rememberSheetScroll();
     settingsOpen_ = false;
     listFollow_.reset();
-    if (controlDrag_ == ControlDrag::PanelSlider) endControlDrag(true);
+    if (controlDrag_ == ControlDrag::PanelSlider || controlDrag_ == ControlDrag::SheetEdge) endControlDrag(true);
+    sheetEdgeHot_ = false;
     if (controlDrag_ == ControlDrag::PanelScroll || controlDrag_ == ControlDrag::PanelScrollbar) endControlDrag(false);
     panelPressArmed_ = false;
     pressedPanelKind_ = PanelHitKind::None;
@@ -127,6 +191,7 @@ void App::closeSettingsPanel() {
     // Pictures still queued for the browser are not worth the bandwidth
     // once a video is starting under it.
     embyImages_.clearPending();
+    embyImageCache_.clearPending();
     localThumbnails_.clearPending();
 }
 
@@ -140,7 +205,9 @@ std::vector<PanelRow> App::buildSettingsRows(float clientWidth, std::vector<Pane
     return buildSettingsTabRows();
 }
 
-std::vector<PanelRow> App::buildSettingsTabRows() const {
+std::vector<PanelRow> App::buildSettingsTabRows() const { return buildSettingsTabRows(settingsTab_, settingsVideo_); }
+
+std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) const {
     std::vector<PanelRow> rows;
     PanelRowAppender add(rows);
     const auto positionName = [](std::size_t position) {
@@ -153,7 +220,7 @@ std::vector<PanelRow> App::buildSettingsTabRows() const {
         return key.empty() ? std::wstring(caption) : caption + std::wstring(L"  ") + key;
     };
 
-    switch (settingsTab_) {
+    switch (tab) {
     case SettingsTab::Playback: {
         add.choice(SettingId::SeekMode, L"Seek bars", {L"Linked", L"Independent"},
                    static_cast<int>(perPaneTimelines() ? browserSeekMode_ : seekMode_));
@@ -166,31 +233,39 @@ std::vector<PanelRow> App::buildSettingsTabRows() const {
         add.toggle(SettingId::KeyframeSeek, -1, L"Fast seeking for one video",
                    keyframeSeek_);
         rows.back().hint = L"Land on a nearby keyframe for faster seeking. Turn off for exact positioning.";
-        add.choice(SettingId::PlayOrder, L"When a video ends",
-                   {L"Stop", L"Repeat it", L"Next, then stop", L"Repeat the list", L"Shuffle"},
-                   static_cast<int>(playOrder_));
+        // In kEndOrders' order.
+        add.choice(SettingId::PlayOrder, L"When a video ends", {L"Stop", L"Repeat it", L"Next, then stop", L"Shuffle"},
+                   endOrderIndex(playOrder_), true);
+        add.toggle(SettingId::LoopList, -1, L"Loop the list", loopList_);
+        rows.back().hint = L"After the last video comes the first, and before the first the last. "
+                           L"Repeat it still plays a video again at its end.";
 
         add.header(L"Timing");
         add.note(L"Offset: seconds a video sits ahead of the master timeline; negative keeps it waiting.");
+        // Each video's row says which it is by its tag, as its strip does.
+        const auto tagged = [&](std::size_t position) {
+            rows.back().video = static_cast<int>(position);
+            rows.back().videoTag = true;
+        };
         for (std::size_t position = 0; position < kMaxPanes; ++position) {
             const auto pane = paneForPosition(position);
             const bool loaded = sources_[pane] != nullptr;
             if (!loaded) continue;
             const double offset = paneOffsetSeconds(pane);
             add.buttons(SettingId::PaneOffset, static_cast<int>(position),
-                        positionName(position) + L" offset", {L"−1 s", L"−0.1 s", L"+0.1 s", L"+1 s"},
+                        L"Offset", {L"−1 s", L"−0.1 s", L"+0.1 s", L"+1 s"},
                         seconds(offset), loaded);
-            rows.back().video = static_cast<int>(position);
+            tagged(position);
         }
         add.buttons(SettingId::ResetOffsets, -1, L"", {L"Reset all offsets to zero"}, L"", anyPaneOffset());
         for (std::size_t position = 0; position < kMaxPanes; ++position) {
             const auto pane = paneForPosition(position);
             if (!sources_[pane] || singleLoadedPane() >= 0) continue;
             add.toggle(SettingId::PaneRepeat, static_cast<int>(position),
-                       positionName(position) + L" repeats", sourceAutoRepeat_[pane],
+                       L"Repeats", sourceAutoRepeat_[pane],
                        activeSeekMode() == SeekMode::Independent && sources_[pane] != nullptr &&
                            paneRepeatFlagInForce(paneOrigins(), pane, seekMode_));
-            rows.back().video = static_cast<int>(position);
+            tagged(position);
         }
         add.note(perPaneTimelines()
                 ? L"F6 and Emby videos repeat on their own, or with Linked seek bars all together once the "
@@ -202,7 +277,7 @@ std::vector<PanelRow> App::buildSettingsTabRows() const {
 
     case SettingsTab::Audio:
         // Its rows are AppAudio.cpp's, beside what they act on.
-        appendAudioSettingsRows(rows);
+        appendAudioSettingsRows(rows, video);
         break;
 
     case SettingsTab::Subtitles: {
@@ -212,38 +287,49 @@ std::vector<PanelRow> App::buildSettingsTabRows() const {
                 languages.emplace_back(subtitleLanguageName(clampSubtitleLanguage(language)));
             }
             add.choice(SettingId::SubtitleLanguage, L"Preferred language",
-                       std::move(languages), subtitleSettings_.language);
+                       std::move(languages), subtitleSettings_.language, true);
+            rows.back().description = L"Auto: the languages Windows lists, those other than English first.";
         }
-        add.note(L"Auto: the languages Windows lists, those other than English first.");
-        add.slider(SettingId::SubtitleSize, -1, L"Size  (Alt+PgUp / PgDn)",
+        add.slider(SettingId::SubtitleSize, -1, L"Size",
                    (subtitleSettings_.size - kSubtitleSizeMinimum) / (kSubtitleSizeMaximum - kSubtitleSizeMinimum),
                    std::to_wstring(static_cast<int>(std::lround(subtitleSettings_.size * 100.0F))) + L"%");
-        add.slider(SettingId::SubtitlePosition, -1, L"Raise subtitles  (Alt+Up / Down)",
+        rows.back().keys = shortcutKeys({KeyAction::SubtitleBigger, KeyAction::SubtitleSmaller});
+        add.slider(SettingId::SubtitlePosition, -1, L"Raise subtitles",
                    subtitleSettings_.position / kSubtitlePositionMaximum, percent(subtitleSettings_.position));
+        rows.back().keys = shortcutKeys({KeyAction::SubtitleRaise, KeyAction::SubtitleLower});
         add.toggle(SettingId::SubtitleBackground, -1, L"Subtitle background", subtitleSettings_.background);
         rows.back().hint = L"Dark background for plain text subtitles. Styled ASS subtitles keep their script's design.";
         add.note(L"ASS subtitles are drawn as their script says: its fonts, colours and places, and the fonts the "
                  L"video brought. Size and raising apply to their speech, not to the signs the script places.");
         rows.back().wrapNote = true;
-        bool subtitleRows = false;
+        // One video's card at a time under the Videos header, as on the
+        // Audio tab, the same one: its tag on its switch as on its strip;
+        // then what it shows, its timing, and the ways to change both.
+        std::vector<int> videos;
         for (std::size_t position = 0; position < kMaxPanes; ++position) {
+            if (paneLogicallyLoaded(paneForPosition(position))) videos.push_back(static_cast<int>(position));
+        }
+        const bool subtitleRows = !videos.empty();
+        if (const int shownVideo = panelShownVideo(videos, video); shownVideo >= 0) {
+            panelVideosHeader(add, videos, shownVideo);
+            const auto position = static_cast<std::size_t>(shownVideo);
             const auto pane = paneForPosition(position);
-            if (!paneLogicallyLoaded(pane)) continue;
-            subtitleRows = true;
-            // Its switch, as on its strip; then what it shows, its timing,
-            // and the ways to change both.
             add.toggle(SettingId::SubtitleShow, static_cast<int>(position),
-                       positionName(position) + L" subtitles  (Alt+H)", subtitlesSwitchedOn(static_cast<int>(pane)));
+                       L"Subtitles", subtitlesSwitchedOn(static_cast<int>(pane)));
+            rows.back().keys = shortcutKeys({KeyAction::SubtitlesToggle});
             rows.back().video = static_cast<int>(position);
+            rows.back().videoTag = true;
+            rows.back().newCard = true;
             std::wstring shown = subtitleLabel(pane);
             if (shown.size() > 34) shown = shown.substr(0, 33) + L"\x2026";
-            add.buttons(SettingId::SubtitlePane, static_cast<int>(position),
-                        positionName(position) + L"  \x00B7  " + shown,
+            add.buttons(SettingId::SubtitlePane, static_cast<int>(position), shown,
                         {L"Next", L"Earlier", L"Later", L"Load\x2026"}, seconds(subtitleDelay_[pane]));
             rows.back().video = static_cast<int>(position);
         }
         add.note(subtitleRows ? L"Next: Alt+L.  Earlier / later by 0.5 s:  .  and  ,  (/ resets).  Load: Alt+O."
                               : L"Open a video to choose its subtitles, or drop a subtitle file on it.");
+        // Under the video's card it is about every video's, on none.
+        rows.back().offCard = subtitleRows;
         break;
     }
 
@@ -253,7 +339,7 @@ std::vector<PanelRow> App::buildSettingsTabRows() const {
             std::vector<std::wstring> arrangements;
             for (int mode = 0; mode < 6; ++mode) arrangements.emplace_back(layoutModeName(static_cast<LayoutMode>(mode)));
             add.choice(SettingId::Layout, L"Arrangement",
-                       std::move(arrangements), static_cast<int>(layoutMode_));
+                       std::move(arrangements), static_cast<int>(layoutMode_), true);
         }
         // The views in use: a video alone in the window has the one view of
         // a video alone, and the rows show and set that alone (the others
@@ -283,7 +369,7 @@ std::vector<PanelRow> App::buildSettingsTabRows() const {
         if (!customShaderPath_.empty()) {
             shaders.push_back(std::filesystem::path(customShaderPath_).filename().wstring());
         }
-        add.choice(SettingId::Shader, L"Pixel shader", std::move(shaders), selectedShader);
+        add.choice(SettingId::Shader, L"Pixel shader", std::move(shaders), selectedShader, true);
         add.buttons(SettingId::ShaderFile, -1, L"", {L"Load .txt / .hlsl…", L"Disable shader"});
         if (!customShaderPath_.empty()) add.note(customShaderPath_);
         if (customShaderUnloaded_) {
@@ -310,7 +396,8 @@ std::vector<PanelRow> App::buildSettingsTabRows() const {
             add.note(L"Vibrance+: RTX HDR enhanced; native HDR unchanged. 1.00 = neutral.");
         }
         add.toggle(SettingId::SuperResolution, -1, L"NVIDIA RTX Video Super Resolution", rtxVideo_.superResolution);
-        add.toggle(SettingId::RtxHdr, -1, L"NVIDIA RTX Video HDR  (SDR video shown as HDR)", rtxVideo_.rtxHdr);
+        add.toggle(SettingId::RtxHdr, -1, L"NVIDIA RTX Video HDR", rtxVideo_.rtxHdr);
+        rows.back().description = L"SDR video shown as HDR.";
         add.note(videoEnhancementNote(rtxVideo_, renderer_.enhancementStatus()));
         add.note(L"The renderer, the graphics card, the decoder, deinterlacing, scaling and the colour controls are "
                  L"on the Video tab.");
@@ -323,10 +410,14 @@ std::vector<PanelRow> App::buildSettingsTabRows() const {
         break;
 
     case SettingsTab::General: {
-        add.toggle(SettingId::PinBar, -1, withShortcut(L"Keep the control bar visible", KeyAction::PinBar),
-                   controlsPinned_);
+        add.toggle(SettingId::PinBar, -1, L"Keep the control bar visible", controlsPinned_);
+        rows.back().keys = shortcutKeys({KeyAction::PinBar});
+        add.toggle(SettingId::ProgressLine, -1, L"Progress line at the bottom while the controls are hidden",
+                   progressLine_);
+        add.toggle(SettingId::SeekThumbnails, -1, L"Preview pictures over the seek bar", seekThumbnails_);
         add.toggle(SettingId::NasCache, -1, L"NAS read-ahead cache for new videos", nasCacheEnabled_);
         {
+            // Under its switch, what the cache holds now.
             std::wostringstream status;
             std::size_t total = 0;
             bool any = false;
@@ -342,20 +433,32 @@ std::vector<PanelRow> App::buildSettingsTabRows() const {
             }
             if (any) status << L"   (" << total / (1024 * 1024) << L" MiB)";
             else status << L"No video is reading through the cache";
-            add.note(status.str());
+            rows.back().description = status.str();
         }
         add.buttons(SettingId::FileTypes, -1, L"Open videos with QuadDeck from Explorer",
                     {L"Register\x2026", L"Remove"});
-        add.note(associationNote(fileTypes_));
-        add.buttons(SettingId::Style, -1, L"Visual preset  (layout, view, shader; no videos)",
-                    {L"Load…", L"Save…"});
-        add.buttons(SettingId::VideoSets, -1, L"Video sets  (videos played together, in their layout)",
+        rows.back().description = associationNote(fileTypes_);
+        // Short labels, so their buttons stay on their lines; what they keep
+        // is said under them.
+        add.buttons(SettingId::Style, -1, L"Visual preset", {L"Load…", L"Save…"});
+        rows.back().description = L"Layout, view and shader; no videos.";
+        add.buttons(SettingId::VideoSets, -1, L"Video sets",
                     {captionWithKey(L"Show", KeyAction::VideoSets),
                      captionWithKey(L"Add what plays", KeyAction::AddVideoSet)});
-        add.toggle(SettingId::EmbyDeleteAllowed, -1, L"Delete videos from the Emby server  (right-click one)",
-                   embyDeleteEnabled_);
-        add.note(L"Emby deletes the files from its disk. A favorite, and an episode of a favorite series or "
-                 L"season, is never deleted.");
+        rows.back().description = L"Videos played together, in their layout.";
+        add.toggle(SettingId::OwnFolderSorts, -1, L"Each folder keeps its own sort and All videos", ownFolderSorts_);
+        rows.back().description = L"Emby and F6 folders show the sort last chosen in them, and All videos only where "
+                                  L"it was turned on in them. A folder never sorted shows the sort chosen last. While "
+                                  L"this is off, every folder shows the sort and All videos chosen last.";
+        add.toggle(SettingId::EmbyDeleteAllowed, -1, L"Delete videos from the Emby server", embyDeleteEnabled_);
+        rows.back().description = L"Right-click one in the browser. Emby deletes the files from its disk. A favorite, "
+                                  L"and an episode of a favorite series or season, is never deleted.";
+        // Only where pictures are kept: an App with no folder named has
+        // none to clear.
+        if (!embyImageCacheRoot_.empty()) {
+            add.buttons(SettingId::EmbyPictureCache, -1, L"Emby pictures on disk", {L"Clear"});
+            rows.back().description = embyImageCacheNote();
+        }
         break;
     }
 
@@ -521,15 +624,19 @@ void App::placePanelScrollMarks(const ListRowMarks& marks) {
     if (embyListed && !marks.embyPlaying.empty()) {
         // Wherever the item or a folder holding it appears: Continue
         // watching and the list below it.
-        const auto look = [&](const std::vector<emby::Item>& items, bool resume) {
+        const auto look = [&](const std::vector<emby::Item>& items, int shelf) {
             for (std::size_t index = 0; index < items.size(); ++index) {
                 const int place = marks.embyPlace(items[index].id);
                 if (place < 0) continue;
-                mark(SettingId::EmbyItem, resume ? -static_cast<int>(index) - 1 : static_cast<int>(index), place);
+                mark(SettingId::EmbyItem,
+                     shelf >= 0 ? embyShelfParam(static_cast<std::size_t>(shelf), index) : static_cast<int>(index),
+                     place);
             }
         };
-        look(embyResume_, true);
-        look(embyItems_, false);
+        embyForEachShelf([&](const std::vector<emby::Item>& items, std::size_t shelf) {
+            look(items, static_cast<int>(shelf));
+        });
+        look(embyItems_, -1);
     }
     const auto byRowAndPlace = [](const Found& left, const Found& right) {
         return std::tie(left.row, left.position, left.param) < std::tie(right.row, right.position, right.param);
@@ -571,17 +678,20 @@ std::vector<std::size_t> App::listRowsShowing(std::size_t pane) const {
         if (const auto known = embyPlayingAncestors_.find(state.itemId); known != embyPlayingAncestors_.end()) {
             folders.insert(folders.end(), known->second.begin(), known->second.end());
         }
-        const auto look = [&](const std::vector<emby::Item>& items, bool resume) {
+        const auto look = [&](const std::vector<emby::Item>& items, int shelf) {
             for (std::size_t index = 0; index < items.size(); ++index) {
                 const auto& id = items[index].id;
                 if (id.empty()) continue;
-                const int param = resume ? -static_cast<int>(index) - 1 : static_cast<int>(index);
+                const int param = shelf >= 0 ? embyShelfParam(static_cast<std::size_t>(shelf), index)
+                                             : static_cast<int>(index);
                 if (id == state.itemId) add(playing, SettingId::EmbyItem, param);
                 else if (std::find(folders.begin(), folders.end(), id) != folders.end()) add(holding, SettingId::EmbyItem, param);
             }
         };
-        look(embyResume_, true);
-        look(embyItems_, false);
+        embyForEachShelf([&](const std::vector<emby::Item>& items, std::size_t shelf) {
+            look(items, static_cast<int>(shelf));
+        });
+        look(embyItems_, -1);
     }
     return playing.empty() ? holding : playing;
 }
@@ -631,16 +741,29 @@ void App::refreshPanelGeometry(const RECT& client) {
     std::vector<PanelListRun> runs;
     auto rows = buildSettingsRows(sheetWidth > 0.0F ? sheetWidth : std::min(clientWidth, PanelMetrics{}.width * uiScale_),
                                   &runs);
+    // The video sets stand on cards, a set a card, as the settings window's
+    // rows do, and so does a browser's list, a section a card; the other
+    // faces, and a list of pictures, on none.
+    PanelMetrics metrics{};
+    metrics.cards = videoSetsFaceShown() || browserListOnCards();
     const float rowWidth = std::max(0.0F, (sheetWidth > 0.0F ? sheetWidth :
-        std::min(clientWidth, PanelMetrics{}.width * uiScale_)) - 2.0F * PanelMetrics{}.pad * uiScale_);
+        std::min(clientWidth, metrics.width * uiScale_)) - 2.0F * metrics.pad * uiScale_);
+    // A note on a card is narrower by the card's padding; a pinned one, or
+    // one standing on none, has the content's width.
+    const float cardRowWidth = std::max(0.0F, rowWidth - 2.0F * panelCardInset(uiScale_, metrics));
     for (auto& row : rows) {
         if (row.kind == PanelRowKind::MediaDetail) overlay_.measureMediaDetail(row, rowWidth, uiScale_);
-        if (row.kind == PanelRowKind::Note && row.wrapNote) overlay_.measureWrappedNote(row, rowWidth, uiScale_);
+        if (row.kind == PanelRowKind::Note && row.wrapNote) {
+            overlay_.measureWrappedNote(row, metrics.cards && panelRowStandsOnCard(row) ? cardRowWidth : rowWidth,
+                                        uiScale_);
+        }
+        // A compact row's buttons, and a toolbar's, are their captions' width.
+        if (row.kind == PanelRowKind::Buttons && (row.compact || row.toolbar)) overlay_.measureCaptions(row, uiScale_);
     }
     composePanelRows(std::move(rows), std::move(runs));
     settingsPanelLayoutInto(
         panelLayout_, clientWidth, static_cast<float>(client.bottom), uiScale_,
-        panelRows_, settingsScroll_, settingsAlpha_, PanelMetrics{}, sheetWidth, captionInset(), 0,
+        panelRows_, settingsScroll_, settingsAlpha_, metrics, sheetWidth, captionInset(), 0,
         static_cast<int>(sheetSwitches().size()));
     settingsScroll_ = std::clamp(settingsScroll_, 0.0F, panelLayout_.maxScroll);
     panelScrollMarks_.clear();
@@ -740,6 +863,7 @@ void App::takePointerAndKeysForPanelMenu(bool keepTyping) {
     if (videoWindow_ && GetCapture() == videoWindow_) ReleaseCapture();
     pressedPanelId_ = SettingId::None;
     pressedPanelParam_ = -1;
+    pressedPanelCaption_.clear();
     if (keepTyping) fieldCompleteComposition();
     else blurField();
     // One card over the picture at a time.
@@ -1290,6 +1414,14 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
     case SettingId::Layout:
         if (hit.part >= 0 && hit.part <= 5) chooseLayout(static_cast<LayoutMode>(hit.part));
         break;
+    case SettingId::SettingsVideo:
+        // The Videos header's tag: the card of that video, on both tabs.
+        if (const int video = panelRowParam(row, hit.part); video >= 0) settingsVideo_ = video;
+        break;
+    case SettingId::SettingsSearchResult:
+        // A result of the settings search: its setting on its tab.
+        revealSettingsResult(row.param);
+        break;
     case SettingId::AllView:
         // Alone in the window, the video alone's view; else every pane's
         // own. Neither touches the other.
@@ -1326,6 +1458,14 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         break;
     case SettingId::PinBar:
         toggleControls();
+        break;
+    case SettingId::ProgressLine:
+        progressLine_ = !progressLine_;
+        showNotice(progressLine_ ? L"Progress line on" : L"Progress line off");
+        break;
+    case SettingId::SeekThumbnails:
+        seekThumbnails_ = !seekThumbnails_;
+        showNotice(seekThumbnails_ ? L"Seek bar previews on" : L"Seek bar previews off");
         break;
     case SettingId::NasCache:
         nasCacheEnabled_ = !nasCacheEnabled_;
@@ -1365,11 +1505,19 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
     case SettingId::EmbyReplaceCancel:
         embyCancelReplacement();
         break;
+    case SettingId::OwnFolderSorts:
+        setOwnFolderSorts(!ownFolderSorts_);
+        showNotice(ownFolderSorts_ ? L"Each folder keeps its own sort and All videos"
+                                   : L"Every folder shows the sort and All videos chosen last");
+        break;
     case SettingId::EmbyDeleteAllowed:
         embyDeleteEnabled_ = !embyDeleteEnabled_;
         if (!embyDeleteEnabled_) embyCancelDelete();
         showNotice(embyDeleteEnabled_ ? L"Deleting videos from the Emby server is on"
                                       : L"Deleting videos from the Emby server is off");
+        break;
+    case SettingId::EmbyPictureCache:
+        embyClearImageCache();
         break;
     case SettingId::EmbyLibraryDetails:
         if (row.param >= 0 && static_cast<std::size_t>(row.param) < embyViews_.size()) {
@@ -1385,13 +1533,22 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         embyChooseDetailSeason(hit.part);
         break;
     case SettingId::EmbyDetailEpisode:
-        embyDetailEpisodeAction(row.param, hit.part);
+        // The tile plays its episode where it was left; the Add on it adds it.
+        embyDetailEpisodeAction(panelRowParam(row, hit.part), hit.kind == PanelHitKind::Add ? 2 : 0);
         break;
     case SettingId::EmbyDetailPerson:
         embyOpenPerson(panelRowParam(row, hit.part));
         break;
     case SettingId::EmbyDetailCast:
         if (embyDetails_) embyDetails_->castExpanded = !embyDetails_->castExpanded;
+        break;
+    case SettingId::EmbyDetailSimilar:
+    case SettingId::EmbyDetailTrailer:
+    case SettingId::EmbyDetailExtra:
+        embyDetailListAction(row.id == SettingId::EmbyDetailSimilar ? emby::DetailList::Similar
+                             : row.id == SettingId::EmbyDetailTrailer ? emby::DetailList::Trailers
+                                                                      : emby::DetailList::Extras,
+                             panelRowParam(row, hit.part), hit.kind == PanelHitKind::Add);
         break;
     case SettingId::EmbyPersonAction:
         embyPersonAction(hit.part);
@@ -1424,7 +1581,10 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         embyChooseSearchScope(hit.part);
         break;
     case SettingId::PlayOrder:
-        if (hit.part >= 0 && hit.part < kPlayOrderCount) setPlayOrder(clampPlayOrder(hit.part));
+        if (hit.part >= 0 && hit.part < static_cast<int>(kEndOrders.size())) setPlayOrder(endOrderAt(hit.part));
+        break;
+    case SettingId::LoopList:
+        setLoopList(!loopList_);
         break;
     case SettingId::KeyframeSeek:
         keyframeSeek_ = !keyframeSeek_;
@@ -1561,6 +1721,7 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         videoPanelAction(row, hit.part);
         break;
     case SettingId::VideoSetsToolbar:
+    case SettingId::VideoSetsOrder:
     case SettingId::VideoSetEntry:
     case SettingId::VideoSetName:
         videoSetPanelAction(row, hit.part);
@@ -1599,16 +1760,24 @@ std::optional<App::RepeatControl> App::panelRepeatControl(const PanelHit& hit, c
                          panelRowParam(row, hit.part)};
 }
 
+std::wstring App::panelPressCaption(const PanelRow& row, PanelHitKind kind, int part) {
+    if (kind != PanelHitKind::Button || row.kind != PanelRowKind::Buttons || part < 0 ||
+        static_cast<std::size_t>(part) >= row.options.size()) return {};
+    return row.options[static_cast<std::size_t>(part)];
+}
+
 void App::releasePanelPress(POINT local) {
     const PanelHitKind kind = pressedPanelKind_;
     const int row = pressedPanelRow_;
     const int part = pressedPanelPart_;
     const SettingId id = pressedPanelId_;
     const int param = pressedPanelParam_;
+    const std::wstring caption = std::move(pressedPanelCaption_);
     pressedPanelKind_ = PanelHitKind::None;
     pressedPanelRow_ = pressedPanelPart_ = -1;
     pressedPanelId_ = SettingId::None;
     pressedPanelParam_ = -1;
+    pressedPanelCaption_.clear();
     if (GetCapture() == videoWindow_) ReleaseCapture();
     const PanelHit panelHit = panelHitAt(local);
     if (panelHit.kind != kind || panelHit.row != row || panelHit.part != part) return;
@@ -1618,6 +1787,10 @@ void App::releasePanelPress(POINT local) {
     if (row >= 0 && row < static_cast<int>(panelRows_.size())) {
         const auto& current = panelRows_[static_cast<std::size_t>(row)];
         if (current.id != id || panelRowParam(current, part) != param) return;
+        // And the same button: a row of buttons can keep its id and its item
+        // while a reply changes what it offers, and the button now under the
+        // pointer is then another action.
+        if (panelPressCaption(current, kind, part) != caption) return;
     }
     activatePanelHit(panelHit);
 }

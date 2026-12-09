@@ -188,11 +188,14 @@ void App::addVideoSet() {
 
 void App::showVideoSets() {
     controlsLastInteraction_ = GetTickCount64();
+    // A chooser of a pane to replace goes first, putting back what it
+    // covered: the list's place, which the face left keeps, and under
+    // Explorer's, the sheet as it was, which this then opens.
+    embyCancelReplacement();
+    localCancelReplacement();
     const bool wasOpen = settingsOpen_;
     if (wasOpen) rememberSheetScroll();
     openSheet();
-    embyCancelReplacement();
-    localCancelReplacement();
     embyBrowserOpen_ = false;
     videoSetsOpen_ = true;
     cancelVideoSetRename();
@@ -248,19 +251,35 @@ std::wstring App::videoSetProblem(const VideoSetVideo& video, bool* alert) const
     return {};
 }
 
+bool App::videoSetsFaceShown() const { return videoSetsOpen_ && !embyBrowserOpen_; }
+
+std::wstring App::videoSetCountText() const {
+    const auto count = videoSets_.sets.size();
+    if (count == 0) return {};
+    return std::to_wstring(count) + (count == 1 ? L" set" : L" sets");
+}
+
+// Under the sheet's title, which names the face and counts its sets: the
+// toolbar and what follows a set's end, pinned. Then each set on a card of
+// its own (PanelMetrics::cards): its name with Play and its menu, small at
+// the right; a dim line with its place in the list, how many videos and its
+// arrangement; and a line a video, its tag in its colour before its title,
+// with what is wrong with it under the title, in the warning colour when it
+// cannot play. The set being played has a mark before its name and its card
+// edged in the accent.
 std::vector<PanelRow> App::buildVideoSetRows() const {
     std::vector<PanelRow> rows;
     PanelRowAppender add(rows);
-    PanelRow& header = add.header(L"Video sets");
-    const auto count = videoSets_.sets.size();
-    if (count > 0) header.value = std::to_wstring(count) + (count == 1 ? L" set" : L" sets");
-    header.pinned = true;
-    // Each button acts at once; the last opens what follows a set's end.
+    // Each acts at once; the first is the face's own action.
     PanelRow& toolbar = add.buttons(SettingId::VideoSetsToolbar,
-                                    {L"Add what plays", L"Import\x2026", L"Export\x2026",
-                                     std::wstring(videoSetOrderName(videoSets_.order)) + L" \x25BE"});
+                                    {L"Add what plays", L"Import\x2026", L"Export\x2026"});
     toolbar.buttonMinWidth = 80.0F;
+    toolbar.accentPart = 0;
     toolbar.pinned = true;
+    PanelRow& order = add.buttons(SettingId::VideoSetsOrder, -1, L"When a set ends",
+                                  {std::wstring(videoSetOrderName(videoSets_.order)) + L"  \x25BE"});
+    order.compact = true;
+    order.pinned = true;
     if (videoSetsReadOnly_) {
         add.note(L"The saved video sets could not be read, so nothing here is saved over them.").alert = true;
     }
@@ -274,31 +293,39 @@ std::vector<PanelRow> App::buildVideoSetRows() const {
     for (std::size_t index = 0; index < videoSets_.sets.size(); ++index) {
         const auto& set = videoSets_.sets[index];
         const int param = static_cast<int>(index);
-        if (videoSetRenaming_ == param) {
+        const bool current = playing == param;
+        // The box it is renamed in opens its card, over its name.
+        const bool renaming = videoSetRenaming_ == param;
+        if (renaming) {
             PanelRow field;
             field.kind = PanelRowKind::TextField;
             field.id = SettingId::VideoSetName;
             field.param = param;
             field.label = L"Name  (Enter keeps it, Esc leaves it)";
             field.field.placeholder = set.name;
+            field.newCard = true;
+            field.current = current;
             fieldDecorate(field, TextFieldId::VideoSetName);
             rows.push_back(std::move(field));
         }
-        PanelRow entry;
-        entry.kind = PanelRowKind::Buttons;
-        entry.id = SettingId::VideoSetEntry;
-        entry.param = param;
-        entry.label = (playing == param ? L"\x25B6  " : L"") + std::to_wstring(index + 1) + L".  " + set.name;
-        entry.value = videoCountText(set.videos.size());
-        entry.options = {playing == param ? L"Play again" : L"Play", L"\x22EF"};
-        entry.buttonMinWidth = 80.0F;
-        rows.push_back(std::move(entry));
+        PanelRow& entry = add.buttons(SettingId::VideoSetEntry, param, (current ? L"\x25B6  " : L"") + set.name,
+                                      {current ? L"Play again" : L"Play", L"\x22EF"});
+        entry.compact = true;
+        entry.newCard = !renaming;
+        entry.current = current;
+        add.note(L"Set " + std::to_wstring(index + 1) + L"  \x00B7  " + videoCountText(set.videos.size()) +
+                 L"  \x00B7  " + layoutModeName(set.layout));
         for (std::size_t position = 0; position < set.videos.size(); ++position) {
             const auto& video = set.videos[position];
+            PanelRow& line = add.note(videoTitle(video));
+            line.video = static_cast<int>(position);
+            line.noteIndent = kPanelNoteTagIndent;
             bool alert = false;
-            const std::wstring problem = videoSetProblem(video, &alert);
-            add.note(placeName(position) + L"  " + videoTitle(video) + (problem.empty() ? L"" : L"\n" + problem))
-                .alert = alert;
+            if (std::wstring problem = videoSetProblem(video, &alert); !problem.empty()) {
+                PanelRow& said = add.note(std::move(problem));
+                said.noteIndent = kPanelNoteTagIndent;
+                said.alert = alert;
+            }
         }
     }
     return rows;
@@ -308,6 +335,9 @@ void App::videoSetPanelAction(const PanelRow& row, int part) {
     switch (row.id) {
     case SettingId::VideoSetsToolbar:
         videoSetToolbarAction(part);
+        break;
+    case SettingId::VideoSetsOrder:
+        if (part == 0) videoSetOrderMenu();
         break;
     case SettingId::VideoSetEntry:
         if (row.param < 0 || static_cast<std::size_t>(row.param) >= videoSets_.sets.size()) break;
@@ -331,19 +361,21 @@ void App::videoSetToolbarAction(int part) {
         importVideoSetsDialog();
     } else if (part == 2) {
         exportVideoSetsDialog();
-    } else if (part == 3) {
-        PanelMenu menu;
-        for (int index = 0; index < kPlayOrderCount; ++index) {
-            const auto order = clampPlayOrder(index);
-            menu.option(static_cast<unsigned>(index + 1), videoSetOrderName(order), videoSets_.order == order);
-        }
-        openPanelMenu(std::move(menu), SettingId::VideoSetsToolbar, part, -1, [this](unsigned command) {
-            if (command == 0 || command > static_cast<unsigned>(kPlayOrderCount)) return;
-            videoSets_.order = clampPlayOrder(static_cast<int>(command) - 1);
-            saveVideoSets();
-            showNotice(std::wstring(L"At a video set's end: ") + videoSetOrderName(videoSets_.order));
-        });
     }
+}
+
+void App::videoSetOrderMenu() {
+    PanelMenu menu;
+    for (int index = 0; index < kPlayOrderCount; ++index) {
+        const auto order = clampPlayOrder(index);
+        menu.option(static_cast<unsigned>(index + 1), videoSetOrderName(order), videoSets_.order == order);
+    }
+    openPanelMenu(std::move(menu), SettingId::VideoSetsOrder, 0, -1, [this](unsigned command) {
+        if (command == 0 || command > static_cast<unsigned>(kPlayOrderCount)) return;
+        videoSets_.order = clampPlayOrder(static_cast<int>(command) - 1);
+        saveVideoSets();
+        showNotice(std::wstring(L"At a video set's end: ") + videoSetOrderName(videoSets_.order));
+    });
 }
 
 void App::videoSetEntryMenu(int index) {
@@ -521,6 +553,12 @@ bool App::openVideoSet(int index, std::vector<VideoSetSkip> skipped) {
         // Tried again: what failed it before is said again if it fails.
         videoSetFailures_.erase(video.path);
     }
+    // The sound stays where it was chosen, among the videos this set has:
+    // kept on V4 from a set of four, a set of two played without any, and so
+    // did every smaller set after it.
+    const std::size_t filled = std::min(set.videos.size(), kMaxPanes);
+    state.audioMask &= filled >= kMaxPanes ? kAllPaneMask : ((1U << filled) - 1U);
+    if (state.audioMask == 0 && filled > 0) state.audioMask = 1U;
     appendDiagnostic("Video sets: playing set " + std::to_string(index + 1) + " of " + std::to_string(count) +
                      ", " + std::to_string(std::min(set.videos.size(), kMaxPanes)) + " videos");
     applySession(state);
@@ -689,8 +727,10 @@ void App::finishVideoSet(bool sourceOpening, bool hasRepeatingSource) {
             if (!videoSetPaneEnded(pane)) return;
         }
     }
+    // The sets' own order says whether their list goes round; "Loop the
+    // list" is the videos' switch.
     const int next = playOrderNextIndex(videoSets_.order, index, static_cast<int>(videoSets_.sets.size()),
-                                        static_cast<unsigned>(shuffleRandom_()));
+                                        static_cast<unsigned>(shuffleRandom_()), false);
     if (next >= 0 && playVideoSet(next)) return;
     pausePlaybackAtEnd();
     if (next < 0) {

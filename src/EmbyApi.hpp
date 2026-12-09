@@ -44,6 +44,7 @@ inline constexpr std::size_t kMaximumListReplyBytes = 32u * 1024u * 1024u;
 inline constexpr std::size_t kMaximumOverviewBytes = 64u * 1024u;
 inline constexpr std::size_t kMaximumMetadataEntries = 128;
 inline constexpr std::size_t kMaximumBackdropImages = 32;
+inline constexpr std::size_t kMaximumChapters = 512;
 
 inline std::int64_t ticksFromSeconds(double seconds) {
     if (!(seconds > 0.0)) return 0;
@@ -80,6 +81,16 @@ struct Person {
     std::string id, name, type, role, primaryImageTag;
 };
 
+// A point in a video the server names (ChapterInfo): a chapter, or, by its
+// MarkerType, where the opening or the credits begin or end -- "Chapter",
+// "IntroStart", "IntroEnd", "CreditsStart", and others a later server may
+// add, which are kept as they came.
+struct Chapter {
+    std::int64_t startTicks{};
+    std::string name, marker;
+    bool isMarker() const { return !marker.empty() && marker != "Chapter"; }
+};
+
 // One library entry: a view, folder, series, season, episode, movie, home
 // video or photo. Emby sends the same BaseItemDto for all of them.
 struct Item {
@@ -111,6 +122,8 @@ struct Item {
     // A folder without a picture of its own borrows a child's.
     std::string primaryImageItemId;
     double primaryImageAspect{};
+    // An episode's series' poster, which an upright tile shows for it.
+    std::string seriesPrimaryImageTag;
     // The first video stream's shape, width over height: its frame as
     // stored (Width/Height) and as shown (AspectRatio), 0 where not said;
     // `streamsRead` once a reply carried MediaStreams at all.
@@ -130,6 +143,9 @@ struct Item {
     // slot. A parent supplies artwork only when there is no own artwork.
     std::vector<std::string> backdropImageTags, parentBackdropImageTags;
     std::string parentBackdropItemId, logoImageTag, parentLogoItemId, parentLogoImageTag;
+    // A video's chapters and markers in the order they come in it, from a
+    // single item's reply (a list's names none unless asked).
+    std::vector<Chapter> chapters;
 };
 
 // The orders the browser offers, as the server names them. Updated is
@@ -211,6 +227,8 @@ struct MediaSource {
     int defaultAudioStreamIndex{-1};
     int defaultSubtitleStreamIndex{-1};
     std::vector<MediaStream> streams;
+    // This version's own chapters, where the server names them here.
+    std::vector<Chapter> chapters;
 };
 
 struct PlaybackInfo {
@@ -222,6 +240,98 @@ struct ItemList {
     std::vector<Item> items;
     int total{};
 };
+
+// --- chapters --------------------------------------------------------------
+
+// Whether these are only the server's own even division of a video whose
+// file names no chapters (one every five minutes unless the server is told
+// otherwise): from the start, each the same whole number of minutes after
+// the one before, to the end of the video where its length is known.
+// Nothing a viewer would look for begins at them.
+inline bool chaptersAreEvenDivision(const std::vector<Chapter>& chapters, std::int64_t runTimeTicks = 0) {
+    if (chapters.size() < 2 || chapters.front().startTicks != 0) return false;
+    const std::int64_t step = chapters[1].startTicks;
+    if (step <= 0 || step % (60 * kTicksPerSecond) != 0) return false;
+    for (std::size_t i = 1; i < chapters.size(); ++i) {
+        if (chapters[i].startTicks - chapters[i - 1].startTicks != step) return false;
+    }
+    // The division goes on to the end: a last part longer than the others
+    // is a file's own.
+    if (runTimeTicks > 0 && runTimeTicks - chapters.back().startTicks > step) return false;
+    return true;
+}
+
+// The chapters a video is shown with: those of `all` that are chapters and
+// not markers, inside its length where that is known, one for each start.
+// None where fewer than two are left, or only the server's even division.
+inline std::vector<Chapter> shownChapters(const std::vector<Chapter>& all, std::int64_t runTimeTicks = 0) {
+    std::vector<Chapter> chapters;
+    for (const auto& chapter : all) {
+        if (chapter.isMarker() || chapter.startTicks < 0) continue;
+        if (runTimeTicks > 0 && chapter.startTicks >= runTimeTicks) continue;
+        if (!chapters.empty() && chapters.back().startTicks == chapter.startTicks) continue;
+        chapters.push_back(chapter);
+    }
+    if (chapters.size() < 2 || chaptersAreEvenDivision(chapters, runTimeTicks)) chapters.clear();
+    return chapters;
+}
+
+// The chapter a time is in: the last that starts at or before it, -1 before
+// the first.
+inline int chapterAt(const std::vector<Chapter>& chapters, std::int64_t ticks) {
+    int found = -1;
+    for (std::size_t i = 0; i < chapters.size() && chapters[i].startTicks <= ticks; ++i) found = static_cast<int>(i);
+    return found;
+}
+
+// What a chapter is called: its name, or its number where it has none.
+inline std::string chapterTitle(const Chapter& chapter, std::size_t index) {
+    return chapter.name.empty() ? "Chapter " + std::to_string(index + 1) : chapter.name;
+}
+
+// Where a video's opening and its credits are, as its server marks them
+// among its chapters; -1 for one it does not mark.
+struct SkipMarks {
+    std::int64_t introStart{-1}, introEnd{-1}, creditsStart{-1};
+};
+
+// From a video's chapters in the order of their starts. The opening runs
+// from its first IntroStart to the IntroEnd after it, or, on a server that
+// marks no end, to whatever comes next; the credits from the last
+// CreditsStart inside the video.
+inline SkipMarks skipMarks(const std::vector<Chapter>& all, std::int64_t runTimeTicks = 0) {
+    SkipMarks marks;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const auto& entry = all[i];
+        if (entry.startTicks < 0 || (runTimeTicks > 0 && entry.startTicks >= runTimeTicks)) continue;
+        if (entry.marker == "CreditsStart" && entry.startTicks > 0) marks.creditsStart = entry.startTicks;
+        if (entry.marker != "IntroStart" || marks.introStart >= 0) continue;
+        std::int64_t end = -1;
+        for (std::size_t later = i + 1; later < all.size() && end < 0; ++later) {
+            if (all[later].marker == "IntroEnd" && all[later].startTicks > entry.startTicks) end = all[later].startTicks;
+        }
+        if (end < 0 && i + 1 < all.size() && all[i + 1].startTicks > entry.startTicks) end = all[i + 1].startTicks;
+        if (end > entry.startTicks) {
+            marks.introStart = entry.startTicks;
+            marks.introEnd = end;
+        }
+    }
+    return marks;
+}
+
+enum class SkipOffer { None, Intro, Credits };
+
+// What there is to skip at a time of the video: its opening until two
+// seconds before that ends, its credits until two seconds before the video
+// does -- by then the skip would save nothing.
+inline SkipOffer skipOfferAt(const SkipMarks& marks, std::int64_t ticks, std::int64_t runTimeTicks = 0) {
+    const std::int64_t margin = 2 * kTicksPerSecond;
+    if (marks.introStart >= 0 && marks.introEnd > marks.introStart && ticks >= marks.introStart &&
+        ticks < marks.introEnd - margin) return SkipOffer::Intro;
+    if (marks.creditsStart > 0 && ticks >= marks.creditsStart &&
+        (runTimeTicks <= 0 || ticks < runTimeTicks - margin)) return SkipOffer::Credits;
+    return SkipOffer::None;
+}
 
 // --- classification --------------------------------------------------------
 
@@ -364,6 +474,9 @@ struct ItemsQuery {
     std::string fields;
     std::string filters;       // "IsUnplayed", "IsFavorite,IsUnplayed"
     std::string personIds;     // what a person is credited in
+    // Only what has this genre or tag, by name; this studio, by its id or,
+    // without one, its name; this year.
+    std::string genres, tags, studioIds, studios, years;
     bool recursive{};
     int startIndex{};
     int limit{300};
@@ -401,6 +514,11 @@ inline std::string itemsPath(const std::string& userId, const ItemsQuery& query)
     if (!query.searchTerm.empty()) params.push_back("SearchTerm=" + urlEncode(query.searchTerm));
     if (!query.filters.empty()) params.push_back("Filters=" + urlEncode(query.filters));
     if (!query.personIds.empty()) params.push_back("PersonIds=" + urlEncode(query.personIds));
+    if (!query.genres.empty()) params.push_back("Genres=" + urlEncode(query.genres));
+    if (!query.tags.empty()) params.push_back("Tags=" + urlEncode(query.tags));
+    if (!query.studioIds.empty()) params.push_back("StudioIds=" + urlEncode(query.studioIds));
+    if (!query.studios.empty()) params.push_back("Studios=" + urlEncode(query.studios));
+    if (!query.years.empty()) params.push_back("Years=" + urlEncode(query.years));
     if (!query.fields.empty()) params.push_back("Fields=" + urlEncode(query.fields));
     params.push_back("StartIndex=" + std::to_string(std::max(0, query.startIndex)));
     params.push_back("Limit=" + std::to_string(std::max(1, query.limit)));
@@ -454,12 +572,49 @@ struct ListPage {
     bool ownOrder{true};
 };
 
+// What a library's titles can be narrowed by, in the order the browser
+// offers them. One value of each at most.
+enum class FilterKind { Genre, Year, Tag, Studio };
+inline constexpr std::size_t kFilterKindCount = 4;
+inline constexpr std::size_t kMaximumFilterValues = 500;
+
+inline const wchar_t* filterKindName(FilterKind kind) {
+    switch (kind) {
+    case FilterKind::Year: return L"Year";
+    case FilterKind::Tag: return L"Tag";
+    case FilterKind::Studio: return L"Studio";
+    default: return L"Genre";
+    }
+}
+
+// A genre, tag, studio or year as the server lists it: its name, and its
+// id where it has one.
+struct FilterValue {
+    std::string name, id;
+    bool operator==(const FilterValue&) const = default;
+};
+
+// What a library's page is narrowed to: a value for each kind, empty for
+// a kind that is not narrowed.
+struct ListFilter {
+    std::array<FilterValue, kFilterKindCount> values{};
+    const FilterValue& of(FilterKind kind) const { return values[static_cast<std::size_t>(kind)]; }
+    FilterValue& of(FilterKind kind) { return values[static_cast<std::size_t>(kind)]; }
+    std::size_t count() const {
+        return static_cast<std::size_t>(std::count_if(values.begin(), values.end(),
+                                                      [](const FilterValue& value) { return !value.name.empty(); }));
+    }
+    bool any() const { return count() > 0; }
+    bool operator==(const ListFilter&) const = default;
+};
+
 struct ListArrangement {
     SortKey sort{SortKey::Name};
     bool descending{};
     bool unplayed{};
     bool flat{};       // every video under the page, not its folders
     bool favorites{};  // only what the account marked, anywhere under the page
+    ListFilter filter; // a library's titles of one genre, year, tag, studio
 };
 
 // The Filters a list or a search is asked with; the server takes them as
@@ -476,6 +631,35 @@ inline const char* libraryItemType(const ListPage& page) {
     if (page.collectionType == "tvshows") return "Series";
     if (page.collectionType == "movies") return "Movie";
     return "";
+}
+
+// Whether a library's page offers to narrow its titles by genre, year, tag
+// and studio: a library of videos, as the home page's latest are of. Its
+// folders' pages do not -- a folder is walked, and what it holds is seen.
+inline bool listTakesFilter(const ListPage& page) {
+    if (page.kind != ListKind::Library) return false;
+    const std::string& type = page.collectionType;
+    return type.empty() || type == "movies" || type == "tvshows" || type == "homevideos" || type == "musicvideos";
+}
+
+// The titles a narrowed library lists where it is otherwise walked by
+// folder, and the titles whose genres, years, tags and studios are offered:
+// films, series and single videos, not every episode of a series.
+inline constexpr const char* kFilteredItemTypes = "Movie,Series,Video,MusicVideo";
+
+inline std::string filterItemTypes(const ListPage& page) {
+    const std::string type = libraryItemType(page);
+    return type.empty() ? kFilteredItemTypes : type;
+}
+
+// The request for the values of one kind found among a library's titles:
+// /Genres, /Years, /Tags or /Studios, each answering {Items:[{Name, Id}]}.
+inline std::string filterValuesPath(FilterKind kind, const std::string& userId, const ListPage& page) {
+    const char* root = kind == FilterKind::Year ? "/Years" : kind == FilterKind::Tag ? "/Tags"
+                     : kind == FilterKind::Studio ? "/Studios" : "/Genres";
+    return std::string(root) + "?UserId=" + urlEncode(userId) + "&ParentId=" + urlEncode(page.id) +
+           "&IncludeItemTypes=" + urlEncode(filterItemTypes(page)) +
+           "&Recursive=true&SortBy=SortName&SortOrder=Ascending&EnableImages=false&EnableUserData=false";
 }
 
 // Whether a library's items have posters. Nothing is looked up for home
@@ -515,6 +699,17 @@ inline ItemsQuery listQuery(const ListPage& page, const ListArrangement& arrange
     query.filters = arrangementFilters(arrangement.unplayed, arrangement.favorites);
     const std::string type = libraryItemType(page);
     const bool flat = arrangement.flat && listTakesFlat(page);
+    // Narrowed, a library walked by folder lists its matching titles from
+    // every folder beneath it, as its favorites are.
+    const bool narrowed = listTakesFilter(page) && arrangement.filter.any();
+    if (narrowed) {
+        query.genres = arrangement.filter.of(FilterKind::Genre).name;
+        query.tags = arrangement.filter.of(FilterKind::Tag).name;
+        query.years = arrangement.filter.of(FilterKind::Year).name;
+        const auto& studio = arrangement.filter.of(FilterKind::Studio);
+        if (!studio.id.empty()) query.studioIds = studio.id;
+        else query.studios = studio.name;
+    }
     // Only the marked, under a page walked by folder or listing one type:
     // from every folder beneath it, since a mark is on a video or folder
     // anywhere below, which the unmarked folders between would hide. A box
@@ -557,6 +752,10 @@ inline ItemsQuery listQuery(const ListPage& page, const ListArrangement& arrange
         applySort(query, arrangement.sort, arrangement.descending, false);
     } else if (flat) {
         query.includeTypes = "Video,Photo,Movie,Episode";
+        query.recursive = true;
+        applySort(query, arrangement.sort, arrangement.descending, false);
+    } else if (narrowed) {
+        query.includeTypes = kFilteredItemTypes;
         query.recursive = true;
         applySort(query, arrangement.sort, arrangement.descending, false);
     } else {
@@ -653,11 +852,57 @@ inline std::string resumePath(const std::string& userId, int limit,
     return path;
 }
 
+// The episode each series the account is part-way through goes on with.
+inline std::string nextUpPath(const std::string& userId, int limit,
+                              const std::string& fields = kBrowserItemFields) {
+    std::string path = "/Shows/NextUp?UserId=" + urlEncode(userId) + "&Limit=" + std::to_string(std::max(1, limit));
+    if (!fields.empty()) path += "&Fields=" + urlEncode(fields);
+    return path;
+}
+
+// What a library took in last, newest first: a bare array, a series
+// standing for several of its episodes taken in together.
+inline std::string latestPath(const std::string& userId, const std::string& parentId, int limit,
+                              const std::string& fields = kBrowserItemFields) {
+    std::string path = "/Users/" + urlEncode(userId) + "/Items/Latest?ParentId=" + urlEncode(parentId) +
+                       "&Limit=" + std::to_string(std::max(1, limit));
+    if (!fields.empty()) path += "&Fields=" + urlEncode(fields);
+    return path;
+}
+
+// Whether the home page shows what a library took in last: one of videos.
+// A library of box sets or playlists lists what other libraries hold, and
+// music, books and live television are not played here. A library of mixed
+// content names no type.
+inline bool libraryHasLatest(const Item& library) {
+    if (library.id.empty() || (library.type != "CollectionFolder" && library.type != "UserView")) return false;
+    const std::string& type = library.collectionType;
+    return type.empty() || type == "movies" || type == "tvshows" || type == "homevideos" || type == "musicvideos";
+}
+
+// Whether a library holds the titles it lists. One of box sets or of
+// playlists lists titles other libraries hold, and so does the folders
+// view, every library's folders under one view.
+inline bool libraryHoldsItsTitles(std::string_view collectionType) {
+    return collectionType != "boxsets" && collectionType != "playlists" && collectionType != "folders";
+}
+
+// Whether what a page lists is in the library the page is under: a box set
+// and a playlist only point at their entries, the favorites and a person's
+// titles are in every library.
+inline bool listHoldsItsTitles(const ListPage& page) {
+    if (page.kind == ListKind::Playlist || page.kind == ListKind::Favorites || page.kind == ListKind::Person) {
+        return false;
+    }
+    if (page.kind == ListKind::Library) return libraryHoldsItsTitles(page.collectionType);
+    return page.itemType != "BoxSet" && page.itemType != "Playlist";
+}
+
 // ParentId, which the neighbour walk needs, only comes when asked for; so
 // does Path, which a video set keeps of the item it plays.
 inline std::string itemPath(const std::string& userId, const std::string& itemId) {
     return "/Users/" + urlEncode(userId) + "/Items/" + urlEncode(itemId) +
-           "?Fields=" + urlEncode(std::string(kBrowserItemFields) + ",Path");
+           "?Fields=" + urlEncode(std::string(kBrowserItemFields) + ",Path,Chapters");
 }
 
 // --- a video set's items ---------------------------------------------------------
@@ -670,6 +915,40 @@ inline std::string itemsByIdPath(const std::string& userId, const std::vector<st
     return "/Users/" + urlEncode(userId) + "/Items?Ids=" + urlEncode(list) +
            "&Fields=Path&EnableImages=false&EnableUserData=false&Limit=" +
            std::to_string(std::max<std::size_t>(1, ids.size()));
+}
+
+// Those items with the account's marks, nothing else: a list shown as it
+// was left takes what this client changed meanwhile without being asked
+// for again (takeUserData).
+inline std::string userDataByIdPath(const std::string& userId, const std::vector<std::string>& ids) {
+    std::string list;
+    for (const auto& id : ids) list += (list.empty() ? "" : ",") + id;
+    return "/Users/" + urlEncode(userId) + "/Items?Ids=" + urlEncode(list) + "&EnableImages=false&Limit=" +
+           std::to_string(std::max<std::size_t>(1, ids.size()));
+}
+
+// What the account's marks say of an item -- played, favorite, how far
+// it was watched, a series' or a season's unplayed count -- taken from
+// `fresh` into every entry of `items` with its id; nothing else of an
+// entry changes, nor the order. True if any entry changed.
+inline bool takeUserData(std::vector<Item>& items, const std::vector<Item>& fresh) {
+    std::unordered_map<std::string_view, const Item*> byId;
+    for (const auto& now : fresh) byId.emplace(now.id, &now);
+    bool changed = false;
+    for (auto& entry : items) {
+        const auto found = byId.find(entry.id);
+        if (found == byId.end()) continue;
+        const Item& now = *found->second;
+        if (entry.played != now.played || entry.favorite != now.favorite ||
+            entry.positionTicks != now.positionTicks || entry.unplayedCount != now.unplayedCount) {
+            changed = true;
+        }
+        entry.played = now.played;
+        entry.favorite = now.favorite;
+        entry.positionTicks = now.positionTicks;
+        entry.unplayedCount = now.unplayedCount;
+    }
+    return changed;
 }
 
 // What a video set remembers of an Emby item, to find it again when the
@@ -849,6 +1128,59 @@ inline std::string itemDetailsPath(const std::string& userId, const std::string&
     return "/Users/" + urlEncode(userId) + "/Items/" + urlEncode(itemId);
 }
 
+// What an information page lists under its title, each a request of its
+// own beside the title's: the titles the server finds like it, the trailer
+// files stored with it, and its extras. A trailer the server only knows an
+// address of is not one of these.
+enum class DetailList { Similar, Trailers, Extras };
+inline constexpr int kDetailListCount = 3;
+inline constexpr int kSimilarTitles = 12;
+inline constexpr std::size_t kMaximumDetailListItems = 60;
+
+inline const char* detailListName(DetailList list) {
+    switch (list) {
+    case DetailList::Similar: return "More like this";
+    case DetailList::Trailers: return "Trailers";
+    case DetailList::Extras: return "Special features";
+    }
+    return "";
+}
+
+// The first answers as a list page does, the other two with a bare array of
+// whole items; parseItems reads both.
+inline std::string detailListPath(DetailList list, const std::string& userId, const std::string& itemId) {
+    if (list == DetailList::Similar) {
+        return "/Items/" + urlEncode(itemId) + "/Similar?UserId=" + urlEncode(userId) +
+               "&Limit=" + std::to_string(kSimilarTitles) + "&Fields=" + urlEncode(kBrowserItemFields);
+    }
+    return "/Users/" + urlEncode(userId) + "/Items/" + urlEncode(itemId) +
+           (list == DetailList::Trailers ? "/LocalTrailers" : "/SpecialFeatures");
+}
+
+// What of a reply the page shows: for the titles like it, those with an
+// information page of their own and never the title itself; for the rest,
+// what plays. Each once, in the server's order.
+inline std::vector<Item> detailListItems(DetailList list, const std::vector<Item>& reply, const std::string& ownId) {
+    std::vector<Item> kept;
+    for (const auto& item : reply) {
+        if (kept.size() >= kMaximumDetailListItems) break;
+        if (item.id.empty() || item.id == ownId) continue;
+        const bool wanted = list == DetailList::Similar ? item.type == "Movie" || item.type == "Series"
+                                                        : isPlayableVideo(item);
+        if (!wanted) continue;
+        if (std::any_of(kept.begin(), kept.end(), [&](const Item& held) { return held.id == item.id; })) continue;
+        kept.push_back(item);
+    }
+    return kept;
+}
+
+// The play order's name for a list of the page of `itemId`.
+inline std::string detailListPage(DetailList list, const std::string& itemId) {
+    const char* kind = list == DetailList::Similar ? "detail-similar:"
+                     : list == DetailList::Trailers ? "detail-trailers:" : "detail-extras:";
+    return kind + itemId;
+}
+
 // Marks an item a favorite of the account (POST, no body) or unmarks it
 // (POST to .../Delete, which Emby Web 4.8 sends rather than DELETE on the
 // bare path: a proxy may refuse that verb). Either reply is the item's
@@ -859,6 +1191,25 @@ inline std::string favoritePath(const std::string& userId, const std::string& it
     std::string path = "/Users/" + urlEncode(userId) + "/FavoriteItems/" + urlEncode(itemId);
     if (!favorite) path += "/Delete";
     return path;
+}
+
+// Marks an item played by the account (POST, no body) or unplayed (POST to
+// .../Delete, as a favorite is unmarked). A series or a season takes every
+// episode under it with it. Either reply is the item's UserItemDataDto as
+// the server now holds it.
+// https://dev.emby.media/reference/RestAPI/PlaystateService/postUsersByUseridPlayeditemsById.html
+// https://dev.emby.media/reference/RestAPI/PlaystateService/postUsersByUseridPlayeditemsByIdDelete.html
+inline std::string playedPath(const std::string& userId, const std::string& itemId, bool played) {
+    std::string path = "/Users/" + urlEncode(userId) + "/PlayedItems/" + urlEncode(itemId);
+    if (!played) path += "/Delete";
+    return path;
+}
+
+// What the browser offers the played mark for: a video, and a series or a
+// season, whose episodes take it. A folder's, a box set's or a playlist's
+// would mark everything under it at one click.
+inline bool takesPlayedMark(const Item& item) {
+    return isPlayableVideo(item) || item.type == "Series" || item.type == "Season";
 }
 
 // --- deleting from the server ------------------------------------------------
@@ -1054,6 +1405,47 @@ inline std::string logoImageKey(const Item& item, int width) {
     const bool own = !item.logoImageTag.empty();
     return typedImageKey(own ? item.id : item.parentLogoItemId,
                          own ? item.logoImageTag : item.parentLogoImageTag, width, ImageType::Logo);
+}
+
+// --- the home page's shelves ---------------------------------------------------
+
+// Whether an item's own picture stands upright: by the shape the server
+// gives for it, or by its kind where it gives none -- a film, a series, a
+// season and a collection have posters.
+inline bool pictureIsUpright(const Item& item) {
+    if (item.primaryImageAspect > 0.0) return item.primaryImageAspect < 1.0;
+    return item.type == "Movie" || item.type == "Series" || item.type == "Season" || item.type == "BoxSet";
+}
+
+// Whether the shelf of what a library took in last is one of upright
+// tiles, as the server's own clients show it: films and series are
+// posters, home videos and photos frames, and a library of anything else
+// is whichever most of the shelf's pictures are.
+inline bool latestShelfIsUpright(std::string_view collectionType, const std::vector<Item>& items) {
+    if (collectionType == "movies" || collectionType == "tvshows") return true;
+    if (!libraryHasPosters(collectionType)) return false;
+    const auto upright = static_cast<std::size_t>(std::count_if(items.begin(), items.end(), pictureIsUpright));
+    return upright * 2 > items.size();
+}
+
+// The picture a home page tile shows for an item, in the shape of its
+// shelf where the item has one of that shape: on a shelf lying flat a
+// title with a poster shows its backdrop, or the one it has from its
+// series, and on one standing upright an episode shows its series'
+// poster. Its own picture otherwise, which the tile letterboxes.
+inline std::string shelfImageKey(const Item& item, int width, bool upright) {
+    const bool own = !item.primaryImageTag.empty();
+    if (upright) {
+        if (item.type == "Episode" && !(own && pictureIsUpright(item))) {
+            const std::string poster = typedImageKey(item.seriesId, item.seriesPrimaryImageTag, width,
+                                                     ImageType::Primary);
+            if (!poster.empty()) return poster;
+        }
+        return imageKey(item, width);
+    }
+    if (own && !pictureIsUpright(item)) return imageKey(item, width);
+    const std::string backdrop = backdropImageKey(item, width);
+    return backdrop.empty() ? imageKey(item, width) : backdrop;
 }
 
 // --- people ------------------------------------------------------------------
@@ -1325,6 +1717,28 @@ inline void metadataTechnicalInfo(Item& item, const json& streams) {
     }
 }
 
+// The Chapters array of an item or of one of its versions, in the order of
+// their starts; nothing for a reply without one.
+inline std::vector<Chapter> chaptersFromJson(const json& owner) {
+    std::vector<Chapter> chapters;
+    const auto list = owner.find("Chapters");
+    if (list == owner.end() || !list->is_array()) return chapters;
+    const auto count = std::min<std::size_t>(kMaximumChapters, list->size());
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& value = (*list)[i];
+        if (!value.is_object()) continue;
+        Chapter chapter;
+        chapter.startTicks = integer(value, "StartPositionTicks", -1);
+        if (chapter.startTicks < 0) continue;
+        chapter.name = metadataString(value, "Name");
+        chapter.marker = metadataString(value, "MarkerType", 64);
+        chapters.push_back(std::move(chapter));
+    }
+    std::stable_sort(chapters.begin(), chapters.end(),
+                     [](const Chapter& a, const Chapter& b) { return a.startTicks < b.startTicks; });
+    return chapters;
+}
+
 inline void itemDetailsFromJson(Item& item, const json& j) {
     item.overview = metadataString(j, "Overview", kMaximumOverviewBytes);
     item.officialRating = metadataString(j, "OfficialRating");
@@ -1367,6 +1781,13 @@ inline void itemDetailsFromJson(Item& item, const json& j) {
     if (const auto streams = j.find("MediaStreams"); streams != j.end()) {
         metadataTechnicalInfo(item, *streams);
         videoShapeFromStreams(item, *streams);
+    }
+    item.chapters = chaptersFromJson(j);
+    if (item.chapters.empty()) {
+        if (const auto sources = j.find("MediaSources"); sources != j.end() && sources->is_array() &&
+            !sources->empty() && (*sources)[0].is_object()) {
+            item.chapters = chaptersFromJson((*sources)[0]);
+        }
     }
     if (!item.streamsRead) {
         // A single item's reply names its streams under its first version.
@@ -1436,6 +1857,7 @@ inline Item itemFromJson(const json& j) {
     if (const auto aspect = j.find("PrimaryImageAspectRatio"); aspect != j.end() && aspect->is_number()) {
         item.primaryImageAspect = aspect->get<double>();
     }
+    item.seriesPrimaryImageTag = str(j, "SeriesPrimaryImageTag");
     if (const auto user = j.find("UserData"); user != j.end() && user->is_object()) {
         item.positionTicks = integer(*user, "PlaybackPositionTicks");
         item.played = flag(*user, "Played");
@@ -1516,6 +1938,30 @@ inline std::optional<ItemList> parseItems(const std::string& text) {
     return list;
 }
 
+// The values a /Genres, /Years, /Tags or /Studios reply lists, each name
+// once in the order they came; the years as numbers, the latest first.
+// Nothing for a reply that cannot be read.
+inline std::optional<std::vector<FilterValue>> parseFilterValues(const std::string& text, FilterKind kind) {
+    const auto list = parseItems(text);
+    if (!list) return std::nullopt;
+    std::vector<FilterValue> values;
+    for (const auto& item : list->items) {
+        if (item.name.empty() || item.name.size() > 200 || values.size() >= kMaximumFilterValues) continue;
+        if (kind == FilterKind::Year) {
+            const long long year = itemNumber(item.name);
+            if (year < 1000 || year > 9999) continue;
+        }
+        if (std::any_of(values.begin(), values.end(),
+                        [&](const FilterValue& value) { return value.name == item.name; })) continue;
+        values.push_back({item.name, item.id});
+    }
+    if (kind == FilterKind::Year) {
+        std::sort(values.begin(), values.end(),
+                  [](const FilterValue& a, const FilterValue& b) { return a.name > b.name; });
+    }
+    return values;
+}
+
 inline std::optional<Item> parseItem(const std::string& text) {
     if (text.size() > kMaximumItemReplyBytes) return std::nullopt;
     const auto j = detail::parseJson(text);
@@ -1534,6 +1980,33 @@ inline std::optional<bool> parseFavoriteReply(const std::string& text) {
     const auto favorite = j->find("IsFavorite");
     if (favorite == j->end() || !favorite->is_boolean()) return std::nullopt;
     return favorite->get<bool>();
+}
+
+// The mark a PlayedItems reply says the server now holds; nothing for a
+// reply that does not say.
+inline std::optional<bool> parsePlayedReply(const std::string& text) {
+    if (text.size() > kMaximumItemReplyBytes) return std::nullopt;
+    const auto j = detail::parseJson(text);
+    if (!j || !j->is_object()) return std::nullopt;
+    const auto played = j->find("Played");
+    if (played == j->end() || !played->is_boolean()) return std::nullopt;
+    return played->get<bool>();
+}
+
+// The mark on every copy of an item in `items`, and on what it takes with
+// it: a series' or a season's episodes and seasons listed there. A video
+// marked either way is no longer part-watched; a series or a season marked
+// played has nothing left unplayed, and unmarked says no count until the
+// server is asked again (-1).
+inline void applyPlayedMark(std::vector<Item>& items, const std::string& itemId, bool played) {
+    if (itemId.empty()) return;
+    for (auto& item : items) {
+        const bool under = item.id != itemId && (item.seriesId == itemId || item.seasonId == itemId);
+        if (item.id != itemId && !under) continue;
+        item.played = played;
+        item.positionTicks = 0;
+        if (item.type == "Series" || item.type == "Season") item.unplayedCount = played ? 0 : -1;
+    }
 }
 
 // The paths a DeleteInfo reply names; nothing for a reply without them.
@@ -1564,14 +2037,16 @@ inline std::optional<std::vector<Item>> parseAncestorsArray(const std::string& t
 }
 
 // Virtual user views need not appear among physical ancestors. Only a
-// unique exact id match to a known library establishes the source library.
+// unique exact id match to a known library establishes the source library;
+// a library that only points at other libraries' titles is none.
 inline std::string uniqueAncestorLibraryId(const std::vector<Item>& ancestors,
                                            const std::vector<Item>& knownLibraries) {
     std::string match;
     for (const auto& ancestor : ancestors) {
         if (ancestor.id.empty()) continue;
         const bool known = std::any_of(knownLibraries.begin(), knownLibraries.end(), [&](const Item& library) {
-            return library.id == ancestor.id && (library.type == "CollectionFolder" || library.type == "UserView");
+            return library.id == ancestor.id && (library.type == "CollectionFolder" || library.type == "UserView") &&
+                   libraryHoldsItsTitles(library.collectionType);
         });
         if (!known) continue;
         if (!match.empty() && match != ancestor.id) return {};
@@ -1606,6 +2081,7 @@ inline std::optional<PlaybackInfo> parsePlaybackInfo(const std::string& text) {
                     if (stream.is_object()) source.streams.push_back(detail::streamFromJson(stream));
                 }
             }
+            source.chapters = detail::chaptersFromJson(entry);
             info.sources.push_back(std::move(source));
         }
     }
@@ -1833,14 +2309,18 @@ inline bool listRefreshDue(const ListRefreshState& state) {
     return state.held <= kListRefreshLargest && state.now >= state.asked + kListRefreshIntervalMs;
 }
 
-// The neighbour of `currentId` in a list, without wrapping: a season has a
-// first and a last episode.
-inline int adjacentIndex(const std::vector<Item>& items, const std::string& currentId, int step) {
+// The neighbour of `currentId` in a list, or -1 for none: a season has a
+// first and a last episode, which meet only when the list loops. Several
+// steps at once -- presses added up -- stop at the end they run into, as
+// stepFileIndex's do. The only item in a list is no neighbour of its own.
+inline int adjacentIndex(const std::vector<Item>& items, const std::string& currentId, int step, bool loop) {
+    const long long count = static_cast<long long>(items.size());
     for (std::size_t i = 0; i < items.size(); ++i) {
         if (items[i].id != currentId) continue;
-        const long long next = static_cast<long long>(i) + step;
-        if (next < 0 || next >= static_cast<long long>(items.size())) return -1;
-        return static_cast<int>(next);
+        const long long here = static_cast<long long>(i);
+        long long next = here + step;
+        next = loop ? ((next % count) + count) % count : std::clamp(next, 0LL, count - 1);
+        return next == here ? -1 : static_cast<int>(next);
     }
     return -1;
 }

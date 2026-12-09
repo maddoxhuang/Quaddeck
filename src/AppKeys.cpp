@@ -58,7 +58,19 @@ void App::runKeyAction(KeyAction action) {
     switch (action) {
     case KeyAction::PlayPause: togglePlayback(); break;
     case KeyAction::Restart:
-        if (perPaneTimelines()) {
+        if (linkedBrowserSeekBars()) {
+            // Linked, the videos go back together, each to its own offset,
+            // as the arrows and the bar move them. Sent back alone, the
+            // selected one left the others playing on, and the next arrow
+            // lined them up again where it had been.
+            for (auto& slot : embyPanes_) {
+                if (!slot) continue;
+                slot->fromBeginning = true;
+                slot->resumeTicks = 0;
+            }
+            pendingSeekDirection_ = 0;
+            alignBrowserPanesToTime(0.0, false);
+        } else if (perPaneTimelines()) {
             const auto pane = embyPlaybackTarget();
             if (embyPanes_[pane]) {
                 embyPanes_[pane]->fromBeginning = true;
@@ -74,9 +86,9 @@ void App::runKeyAction(KeyAction action) {
     case KeyAction::SeekBackLong: seekRelative(-30.0); break;
     case KeyAction::SeekForwardLong: seekRelative(30.0); break;
     case KeyAction::ResetOffsets: resetAllOffsets(); break;
-    case KeyAction::LoopA: setMasterLoopA(clock_.position()); break;
-    case KeyAction::LoopB: setMasterLoopB(clock_.position()); break;
-    case KeyAction::LoopToggle: toggleMasterLoop(); break;
+    case KeyAction::LoopA:
+    case KeyAction::LoopB:
+    case KeyAction::LoopToggle: runLoopKey(action); break;
     // PotPlayer's volume keys, a wheel notch a press.
     case KeyAction::VolumeUp: stepVolume(1); break;
     case KeyAction::VolumeDown: stepVolume(-1); break;
@@ -194,7 +206,8 @@ void App::runKeyAction(KeyAction action) {
 // The Keys tab
 
 bool App::keysTabShown() const {
-    return settingsWindow_.open && settingsTab_ == SettingsTab::Keys;
+    // Not while a search's results stand in its place.
+    return settingsWindow_.open && settingsTab_ == SettingsTab::Keys && !settingsSearching();
 }
 
 bool App::capturingKey() const { return keyCapture_ && keysTabShown() && !panelMenu_; }
@@ -331,6 +344,14 @@ std::wstring App::withShortcut(std::wstring text, KeyAction action) const {
     const std::wstring key = shortcut(action);
     if (!key.empty()) text += L"  (" + key + L")";
     return text;
+}
+
+std::vector<std::wstring> App::shortcutKeys(std::initializer_list<KeyAction> actions) const {
+    std::vector<std::wstring> keys;
+    for (const KeyAction action : actions) {
+        if (std::wstring key = shortcut(action); !key.empty()) keys.push_back(std::move(key));
+    }
+    return keys;
 }
 
 std::wstring App::sortShortcut(emby::SortKey key) const {

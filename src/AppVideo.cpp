@@ -283,19 +283,37 @@ bool App::handleVideoKey(KeyAction action) {
 
 void App::videoPanelAction(const PanelRow& row, int part) {
     if (part < 0) return;
-    // A drop-down's last place may be a choice that is not connected: it is
-    // already the choice, so choosing it again does nothing.
+    // A card or display is chosen by what its line stood for when the row
+    // was built (PanelRow::optionKeys), found again in the list as it is
+    // now: a display change lists them again at once (WM_DISPLAYCHANGE),
+    // the rows and an open drop-down only at the next frame, so the line's
+    // place may by then be another's. One gone since is not chosen. A
+    // drop-down's last place may be a choice that is not connected: it has
+    // no key and is already the choice, so choosing it again does nothing.
+    const std::wstring key = static_cast<std::size_t>(part) < row.optionKeys.size()
+        ? row.optionKeys[static_cast<std::size_t>(part)] : std::wstring{};
     switch (row.id) {
     case SettingId::VideoRenderer:
         if (part < kVideoRendererCount) chooseVideoRenderer(static_cast<VideoRenderer>(part));
         break;
     case SettingId::VideoAdapter:
-        if (part == 0) chooseVideoAdapter(-1);
-        else if (static_cast<std::size_t>(part) <= videoAdapters_.size()) chooseVideoAdapter(part - 1);
+        if (part == 0) {
+            chooseVideoAdapter(-1);
+        } else if (!key.empty()) {
+            // Which of the cards of that name the line was (videoAdapterOrdinal).
+            const int ordinal = static_cast<int>(
+                std::count(row.optionKeys.begin(), row.optionKeys.begin() + part, key));
+            if (const int found = videoAdapterIndex(videoAdapters_, key, ordinal); found >= 0) {
+                chooseVideoAdapter(found);
+            }
+        }
         break;
     case SettingId::VideoDisplay:
-        if (part == 0) chooseFullscreenDisplay(-1);
-        else if (static_cast<std::size_t>(part) <= videoDisplays_.size()) chooseFullscreenDisplay(part - 1);
+        if (part == 0) {
+            chooseFullscreenDisplay(-1);
+        } else if (const int found = videoDisplayIndex(videoDisplays_, key); found >= 0) {
+            chooseFullscreenDisplay(found);
+        }
         break;
     case SettingId::VideoDepth:
         setVideoTenBit(part == 1);
@@ -342,11 +360,14 @@ void App::appendVideoSettingsRows(std::vector<PanelRow>& rows) const {
     }
     {
         // D3D11's own pick first, then the cards as Windows lists them; one
-        // chosen that is not connected stays the choice, last.
+        // chosen that is not connected stays the choice, last. Each line's
+        // key is its card's name, none for the first and for that last one.
         std::vector<std::wstring> adapters{L"Automatic  (the main display's card)"};
+        std::vector<std::wstring> adapterKeys{std::wstring{}};
         int selected = videoOutput_.adapter.empty() ? 0 : -1;
         for (std::size_t index = 0; index < videoAdapters_.size(); ++index) {
             adapters.push_back(videoAdapterLabel(videoAdapters_, index));
+            adapterKeys.push_back(videoAdapters_[index].name);
         }
         if (const int found = videoAdapterIndex(videoAdapters_, videoOutput_.adapter, videoOutput_.adapterIndex);
             found >= 0) {
@@ -354,9 +375,11 @@ void App::appendVideoSettingsRows(std::vector<PanelRow>& rows) const {
         }
         if (selected < 0) {
             adapters.push_back(videoOutput_.adapter + L"  (not connected)");
+            adapterKeys.emplace_back();
             selected = static_cast<int>(adapters.size() - 1);
         }
         add.choice(SettingId::VideoAdapter, L"Graphics card", std::move(adapters), selected, true);
+        rows.back().optionKeys = std::move(adapterKeys);
         rows.back().enabled = videoOutput_.renderer != VideoRenderer::Warp;
         rows.back().hint = L"The card that decodes and draws every video. On a laptop with two, the faster one "
                            L"may need choosing here as well as in Windows' graphics settings.";
@@ -378,20 +401,26 @@ void App::appendVideoSettingsRows(std::vector<PanelRow>& rows) const {
         add.note(videoRendererNote(videoOutput_, status));
     }
     {
+        // Each line's key is its display's device name, none for the first
+        // and for one not connected.
         std::vector<std::wstring> displays{L"The window's display"};
+        std::vector<std::wstring> displayKeys{std::wstring{}};
         int selected = videoOutput_.display.empty() ? 0 : -1;
         for (std::size_t index = 0; index < videoDisplays_.size(); ++index) {
             displays.push_back(videoDisplayLabel(videoDisplays_[index]));
+            displayKeys.push_back(videoDisplays_[index].device);
         }
         if (const int found = videoDisplayIndex(videoDisplays_, videoOutput_.display); found >= 0) {
             selected = found + 1;
         }
         if (selected < 0) {
             displays.push_back(videoOutput_.displayName + L"  (not connected)");
+            displayKeys.emplace_back();
             selected = static_cast<int>(displays.size() - 1);
         }
-        add.choice(SettingId::VideoDisplay, withShortcut(L"Fullscreen on", KeyAction::Fullscreen), std::move(displays),
-                   selected, true);
+        add.choice(SettingId::VideoDisplay, L"Fullscreen on", std::move(displays), selected, true);
+        rows.back().optionKeys = std::move(displayKeys);
+        rows.back().keys = shortcutKeys({KeyAction::Fullscreen});
         rows.back().hint = L"The display fullscreen fills. While it is not connected, fullscreen fills the "
                            L"window's own.";
     }
@@ -428,22 +457,19 @@ void App::appendVideoSettingsRows(std::vector<PanelRow>& rows) const {
         const auto control = static_cast<VideoColorControl>(index);
         const int range = videoColorControlRange(control);
         const int value = videoColorValue(videoOutput_.color, control);
-        // Its keys, as PotPlayer has a pair for each.
-        std::wstring keys;
-        const auto pair = [&](KeyAction down, KeyAction up) {
-            const std::wstring lower = shortcut(down);
-            const std::wstring higher = shortcut(up);
-            keys = lower.empty() ? higher : higher.empty() ? lower : lower + L" / " + higher;
-        };
-        if (control == VideoColorControl::Brightness) pair(KeyAction::BrightnessDown, KeyAction::BrightnessUp);
-        else if (control == VideoColorControl::Contrast) pair(KeyAction::ContrastDown, KeyAction::ContrastUp);
-        else if (control == VideoColorControl::Saturation) pair(KeyAction::SaturationDown, KeyAction::SaturationUp);
-        else if (control == VideoColorControl::Hue) pair(KeyAction::HueDown, KeyAction::HueUp);
-        add.slider(SettingId::VideoColor, index,
-                   keys.empty() ? std::wstring(videoColorControlLabel(control))
-                                : videoColorControlLabel(control) + std::wstring(L"  (") + keys + L")",
+        add.slider(SettingId::VideoColor, index, videoColorControlLabel(control),
                    static_cast<float>(value + range) / static_cast<float>(2 * range),
                    videoColorValueText(control, value));
+        // Its keys in caps, down then up, as PotPlayer has a pair for each.
+        if (control == VideoColorControl::Brightness) {
+            rows.back().keys = shortcutKeys({KeyAction::BrightnessDown, KeyAction::BrightnessUp});
+        } else if (control == VideoColorControl::Contrast) {
+            rows.back().keys = shortcutKeys({KeyAction::ContrastDown, KeyAction::ContrastUp});
+        } else if (control == VideoColorControl::Saturation) {
+            rows.back().keys = shortcutKeys({KeyAction::SaturationDown, KeyAction::SaturationUp});
+        } else if (control == VideoColorControl::Hue) {
+            rows.back().keys = shortcutKeys({KeyAction::HueDown, KeyAction::HueUp});
+        }
     }
     {
         const std::wstring key = shortcut(KeyAction::ColorReset);

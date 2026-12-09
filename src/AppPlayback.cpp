@@ -139,6 +139,7 @@ void App::stopPlayback() {
 
 void App::seekRelative(double delta) {
     pendingSeekDirection_ = delta > 0.0 ? 1 : delta < 0.0 ? -1 : 0;
+    flashSeekLine(-1);
     if (linkedBrowserSeekBars()) {
         const auto shown = barTime();
         alignBrowserPanesToTime(std::clamp(shown.position, 0.0,
@@ -183,6 +184,7 @@ void App::seekRelative(double delta) {
             // keyframe seek, a bar drag, to the keyframe after its target.
             pendingSeekDirection_ = 0;
             const auto index = static_cast<std::size_t>(pane);
+            flashSeekLine(pane);
             seekPaneTo(index, currentSourceTime(index) + delta);
             showNotice(L"V" + std::to_wstring(positionForPane(index) + 1) + L"  " +
                        formatTime(currentSourceTime(index)));
@@ -634,6 +636,7 @@ void App::stepVolume(int steps) {
     setMasterVolume(volume);
     const int slider = static_cast<int>(std::lround(volume * 100.0F));
     showNotice(L"Volume " + std::to_wstring(slider) + L"%");
+    noticeLevel_ = maxMasterVolume() > 0.0F ? std::clamp(volume / maxMasterVolume(), 0.0F, 1.0F) : 0.0F;
     updateControls();
     updateTitle();
     scheduleAppSettingsSave();

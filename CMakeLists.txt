@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(QuadDeck VERSION 1.7.0 LANGUAGES CXX)
+project(QuadDeck VERSION 1.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -83,6 +83,8 @@ if(WIN32)
     src/AssSubtitles.cpp
     src/AppLocal.cpp
     src/LocalThumbnails.cpp
+    src/ImageDiskCache.cpp
+    src/SeekThumbnails.cpp
     src/FileAssociations.cpp
     src/EmbyClient.cpp
     src/FilePersistence.cpp

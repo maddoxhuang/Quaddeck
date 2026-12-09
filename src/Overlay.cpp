@@ -219,6 +219,7 @@ bool Overlay::initialize(ID3D11Device* device) {
 
 void Overlay::releaseDeviceResources() {
     subtitleSurfaces_ = {};
+    seekPreviewSurfaces_ = {};
     bitmaps_.clear();
     scrim_.Reset();
     mediaScrim_.Reset();
@@ -233,6 +234,7 @@ void Overlay::release() {
     subtitleFormats_.clear();
     subtitleLocale_.clear();
     subtitleSurfaces_ = {};
+    seekPreviewSurfaces_ = {};
     bitmaps_.clear();
     wic_.Reset();
     scrim_.Reset();
@@ -409,7 +411,10 @@ void Overlay::measureWrappedNote(PanelRow& row, float rowWidth, float scale) {
     row.measuredNoteHeight = row.measuredNoteWidth = row.measuredNoteScale = 0.0F;
     if (!std::isfinite(rowWidth) || !std::isfinite(scale) || rowWidth <= 0.0F || scale <= 0.0F ||
         !ensureFormats(scale)) return;
-    IDWriteTextLayout* layout = mediaTextLayout(row.label, OverlayTextStyle::Small, rowWidth, 1000000.0F,
+    // The text runs where the painter puts it: the row less its indent.
+    const float textWidth = panelWrappedNoteTextBox({0.0F, 0.0F, rowWidth, 0.0F}, scale, row.noteIndent).width;
+    if (textWidth <= 0.0F) return;
+    IDWriteTextLayout* layout = mediaTextLayout(row.label, OverlayTextStyle::Small, textWidth, 1000000.0F,
                                                 kPanelWrappedNoteLineHeight * scale);
     if (!layout) return;
     DWRITE_TEXT_METRICS metrics{};
@@ -419,8 +424,24 @@ void Overlay::measureWrappedNote(PanelRow& row, float rowWidth, float scale) {
     row.measuredNoteScale = scale;
 }
 
+void Overlay::measureDescription(PanelRow& row, float textWidth, float scale) {
+    row.measuredDescriptionHeight = row.measuredDescriptionWidth = row.measuredDescriptionScale = 0.0F;
+    if (row.description.empty() || !std::isfinite(textWidth) || !std::isfinite(scale) || textWidth <= 0.0F ||
+        scale <= 0.0F || !ensureFormats(scale)) return;
+    IDWriteTextLayout* layout = mediaTextLayout(row.description, OverlayTextStyle::Small, textWidth, 1000000.0F,
+                                                kPanelDescriptionLineHeight * scale);
+    if (!layout) return;
+    DWRITE_TEXT_METRICS metrics{};
+    if (FAILED(layout->GetMetrics(&metrics)) || !std::isfinite(metrics.height) || metrics.height <= 0.0F) return;
+    row.measuredDescriptionHeight = std::ceil(metrics.height);
+    row.measuredDescriptionWidth = textWidth;
+    row.measuredDescriptionScale = scale;
+}
+
 void Overlay::measureCaptions(PanelRow& row, float scale) {
-    if (row.kind != PanelRowKind::Choice && row.kind != PanelRowKind::Buttons) return;
+    // A header's switch has segments too (panelHeaderSwitch).
+    const bool switched = row.kind == PanelRowKind::Header && !row.options.empty();
+    if (row.kind != PanelRowKind::Choice && row.kind != PanelRowKind::Buttons && !switched) return;
     row.captionWidths.clear();
     row.labelWidth = row.valueWidth = -1.0F;
     if (!std::isfinite(scale) || scale <= 0.0F || !ensureFormats(scale)) return;
@@ -433,6 +454,13 @@ void Overlay::measureCaptions(PanelRow& row, float scale) {
     row.captionWidths.reserve(row.options.size());
     for (const auto& caption : row.options) row.captionWidths.push_back(width(caption, captions));
     row.labelWidth = width(row.label, OverlayTextStyle::Body);
+    // Its keys' caps after it, as rowLabel draws them.
+    if (!row.keys.empty()) {
+        std::vector<float> keys;
+        keys.reserve(row.keys.size());
+        for (const auto& key : row.keys) keys.push_back(width(key, OverlayTextStyle::Small));
+        row.labelWidth += panelKeyCapsWidth(row, keys);
+    }
     row.valueWidth = width(row.value, OverlayTextStyle::Small);
 }
 
@@ -594,6 +622,48 @@ void Overlay::currentMark(const OverlayRect& box, int video, float alpha, float 
               withAlpha(paneColor(video, 0.95F), alpha));
 }
 
+void Overlay::videoTag(const OverlayRect& box, int video, float alpha) {
+    if (!box.visible() || video < 0) return;
+    fillRound(box, box.height * 0.5F, withAlpha(paneColor(video, 0.9F), alpha));
+    text(L"V" + std::to_wstring(video + 1), OverlayTextStyle::Small, box, withAlpha(kText, alpha),
+         DWRITE_TEXT_ALIGNMENT_CENTER, true);
+}
+
+void Overlay::rowLabel(const PanelRow& row, const OverlayRect& box, D2D1_COLOR_F color, float alpha, float scale) {
+    if (!box.visible()) return;
+    if (panelLabelTagSpace(row) > 0.0F) videoTag(panelLabelTagBox(box, scale), row.video, alpha);
+    const OverlayRect words = panelLabelTextBox(row, box, scale);
+    if (!row.keys.empty()) {
+        // The words, then each key in a cap as a menu line's: the words are
+        // cut first, a cap drawn only where it fits after them.
+        text(row.label, OverlayTextStyle::Body, words, color, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        float x = words.x + measureText(row.label, OverlayTextStyle::Body, scale);
+        const float height = std::min(kPanelKeyCapHeight * scale, words.height);
+        for (std::size_t i = 0; i < row.keys.size(); ++i) {
+            x += (i == 0 ? kPanelKeyCapLead : kPanelKeyCapGap) * scale;
+            const float width = panelKeyCapWidth(measureText(row.keys[i], OverlayTextStyle::Small, scale) / scale) * scale;
+            if (x + width > words.right() + 0.5F) break;
+            keyCap({x, words.y + (words.height - height) * 0.5F, width, height}, row.keys[i], alpha, scale);
+            x += width;
+        }
+        return;
+    }
+    // A bracket after two spaces is dim. The words are cut first; the
+    // bracket shows only where they leave room.
+    const std::size_t bracket = row.label.find(L"  (");
+    if (bracket == std::wstring::npos || bracket == 0) {
+        text(row.label, OverlayTextStyle::Body, words, color, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        return;
+    }
+    const std::wstring head = row.label.substr(0, bracket);
+    const float headWidth = measureText(head, OverlayTextStyle::Body, scale);
+    text(head, OverlayTextStyle::Body, words, color, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    if (headWidth >= words.width) return;
+    text(row.label.substr(bracket), OverlayTextStyle::Body,
+         {words.x + headWidth, words.y, words.width - headWidth, words.height}, withAlpha(kTextDim, alpha),
+         DWRITE_TEXT_ALIGNMENT_LEADING, true);
+}
+
 void Overlay::captionButton(const OverlayRect& box, wchar_t code, const wchar_t* fallback, bool close, bool hot,
                             bool pressed, float alpha) {
     if (!box.visible()) return;
@@ -639,6 +709,29 @@ void Overlay::rail(const OverlayRect& band, float inset, float thickness, float 
     }
 }
 
+// Where chapters begin: a short stroke across the rail at each, light on
+// the part still to play and dark on the part played, so that it reads on
+// either; none under the playhead itself.
+void Overlay::railMarks(const OverlayRect& band, float inset, float thickness, const std::vector<float>& marks,
+                        float position01, float alpha) {
+    if (!band.visible() || marks.empty()) return;
+    const float left = band.x + inset;
+    const float right = band.right() - inset;
+    if (right <= left) return;
+    const float scale = thickness / 4.0F;
+    const float width = std::max(1.0F, 2.0F * std::min(scale, 1.5F));
+    const float height = thickness + 4.0F * std::min(scale, 1.5F);
+    const float centerY = band.y + band.height * 0.5F;
+    const float playhead = left + (right - left) * std::clamp(position01, 0.0F, 1.0F);
+    for (const float mark : marks) {
+        if (mark <= 0.0F || mark >= 1.0F) continue;
+        const float x = left + (right - left) * mark;
+        if (std::abs(x - playhead) < width) continue;
+        fillRound({x - width * 0.5F, centerY - height * 0.5F, width, height}, width * 0.5F,
+                  withAlpha(x < playhead ? rgba(12, 14, 18, 0.85F) : rgba(255, 255, 255, 0.8F), alpha));
+    }
+}
+
 void Overlay::verticalRail(const OverlayRect& band, float inset, float thickness, float position01,
                            float thumbRadius, float alpha, int video) {
     if (!band.visible()) return;
@@ -678,6 +771,7 @@ void Overlay::draw(IDXGISurface* surface, const OverlayScene& scene, bool transp
     // transparent target needs; ClearType would leave alpha wrong.
     if (transparentLayer) context_->Clear(D2D1::ColorF(0.0F, 0.0F, 0.0F, 0.0F));
     drawPanes(scene);
+    drawProgressLines(scene);
     drawBar(scene);
     drawCaptionBand(scene);
     drawEmptyHint(scene);
@@ -958,6 +1052,20 @@ void Overlay::drawPanes(const OverlayScene& scene) {
                          std::max(cell.height * 0.05F, 8.0F * s), scene.subtitleBackground);
         }
 
+        // The Skip button, over the picture for as long as there is an
+        // opening or credits to skip: a capsule as the bar's, its edge in
+        // the video's colour under the pointer.
+        if (pane.skip.visible() && !pane.skipText.empty()) {
+            const float radius = pane.skip.height * 0.5F;
+            fillRound(pane.skip, radius,
+                      pane.skipPressed ? blend(kCapsuleFill, rgba(0, 0, 0, 1.0F), 0.25F)
+                      : pane.skipHot ? blend(kCapsuleFill, rgba(255, 255, 255, 1.0F), 0.14F) : kCapsuleFill);
+            strokeRound(pane.skip, radius, pane.skipHot || pane.skipPressed ? paneColor(pane.position, 0.9F)
+                                                                           : rgba(255, 255, 255, 0.34F),
+                        std::max(1.0F, s));
+            text(pane.skipText, OverlayTextStyle::BodyBold, pane.skip, kText, DWRITE_TEXT_ALIGNMENT_CENTER, true);
+        }
+
         // The tag fades with the pane's chrome; the rest of the strip with
         // its own reveal, on the pane under the pointer.
         const float alpha = std::clamp(pane.chromeAlpha, 0.0F, 1.0F);
@@ -981,6 +1089,8 @@ void Overlay::drawPanes(const OverlayScene& scene) {
                 const bool emphasised = pane.railHot || pane.railDragging;
                 rail(chrome.timeline, 12.0F * s, (emphasised ? 6.0F : 4.0F) * s,
                      pane.position01, pane.buffered01, emphasised, 7.0F * s, stripAlpha, pane.position);
+                railMarks(chrome.timeline, 12.0F * s, (emphasised ? 6.0F : 4.0F) * s, pane.railMarks,
+                          pane.position01, stripAlpha);
             } else if (chrome.timeline.visible()) {
                 rail(chrome.timeline, 12.0F * s, 4.0F * s, 0.0F, 0.0F, false, 0.0F, stripAlpha * 0.5F);
             }
@@ -1049,7 +1159,64 @@ void Overlay::drawPanes(const OverlayScene& scene) {
                         std::max(1.0F, s));
             text(pane.railText, OverlayTextStyle::Small, bubble, withAlpha(kText, stripAlpha));
         }
+        if (stripAlpha > 0.0F) seekPreview(pane.railPreview, stripAlpha, s);
     }
+}
+
+// Under the bar and the strips, which it stands in for while they are
+// hidden: square at the edges it runs to, a faint track with the played
+// part in the rail's colour.
+void Overlay::drawProgressLines(const OverlayScene& scene) {
+    for (const auto& pane : scene.panes) {
+        if (pane.active) progressLine(pane.progressLine);
+    }
+    progressLine(scene.progressLine);
+}
+
+void Overlay::progressLine(const OverlayProgressLine& line) {
+    const float alpha = std::clamp(line.alpha, 0.0F, 1.0F);
+    if (alpha <= 0.0F || !line.track.visible()) return;
+    const OverlayRect& track = line.track;
+    fillRound(track, 0.0F, withAlpha(rgba(255, 255, 255, kRailTrack), alpha));
+    const float played = track.width * std::clamp(line.position01, 0.0F, 1.0F);
+    if (played > 0.0F) {
+        fillRound({track.x, track.y, played, track.height}, 0.0F, withAlpha(paneColor(line.position), alpha));
+    }
+}
+
+// A rounded frame, dark while its picture is still coming, the picture
+// filling it to its rounded corners and edged in the video's colour, as the
+// browser frames the pictures of the videos on the screen.
+void Overlay::seekPreview(const OverlaySeekPreview& preview, float alpha, float scale) {
+    alpha = std::clamp(alpha, 0.0F, 1.0F);
+    if (alpha <= 0.0F || !preview.rect.visible()) return;
+    const float radius = 6.0F * scale;
+    const OverlayRect& box = preview.rect;
+    fillRound(box, radius, withAlpha(rgba(15, 19, 26, 0.94F), alpha));
+    const auto& picture = preview.picture;
+    if (picture && picture->width > 0 && picture->height > 0 && preview.pane >= 0 &&
+        static_cast<std::size_t>(preview.pane) < seekPreviewSurfaces_.size() &&
+        picture->pixels.size() >= static_cast<std::size_t>(picture->width) * static_cast<std::size_t>(picture->height) * 4U) {
+        auto& surface = seekPreviewSurfaces_[static_cast<std::size_t>(preview.pane)];
+        if (surface.source != picture) {
+            surface = {};
+            surface.source = picture;
+            context_->CreateBitmap(
+                D2D1::SizeU(static_cast<UINT32>(picture->width), static_cast<UINT32>(picture->height)),
+                picture->pixels.data(), static_cast<UINT32>(picture->width) * 4U,
+                D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)),
+                &surface.bitmap);
+        }
+        Microsoft::WRL::ComPtr<ID2D1RoundedRectangleGeometry> corners;
+        if (surface.bitmap && factory_ &&
+            SUCCEEDED(factory_->CreateRoundedRectangleGeometry(D2D1::RoundedRect(toRect(box), radius, radius),
+                                                               &corners))) {
+            context_->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), corners.Get()), nullptr);
+            context_->DrawBitmap(surface.bitmap.Get(), toRect(box), alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            context_->PopLayer();
+        }
+    }
+    strokeRound(box, radius, withAlpha(paneColor(preview.position), alpha), std::max(1.0F, 2.0F * scale));
 }
 
 void Overlay::fillScrim(const OverlayRect& band, float clear, float dark, float alpha) {
@@ -1115,6 +1282,10 @@ void Overlay::drawBar(const OverlayScene& scene) {
         rail(bar[BarItem::Seek], 8.0F * s, (emphasised ? 6.0F : 4.0F) * s,
              scene.seekable ? scene.seek01 : 0.0F, 0.0F, scene.seekable && emphasised,
              7.0F * s, scene.seekable ? alpha : alpha * 0.45F, scene.seekPosition);
+        if (scene.seekable) {
+            railMarks(bar[BarItem::Seek], 8.0F * s, (emphasised ? 6.0F : 4.0F) * s, scene.seekMarks, scene.seek01,
+                      alpha);
+        }
         // Where each video sharing it ends: a tick across it in its colour.
         const auto& seek = bar[BarItem::Seek];
         const float left = seek.x + 8.0F * s;
@@ -1136,6 +1307,7 @@ void Overlay::drawBar(const OverlayScene& scene) {
             fillRound(bubble, height * 0.5F, withAlpha(kPillFill, alpha));
             text(scene.seekHoverText, OverlayTextStyle::Small, bubble, withAlpha(kText, alpha));
         }
+        for (const auto& preview : scene.seekPreviews) seekPreview(preview, alpha, s);
     }
     button(bar[BarItem::Audio], scene.muted ? kGlyphMute : kGlyphVolume,
            scene.muted ? L"Muted" : L"Audio", hot(BarItem::Audio), pressed(BarItem::Audio),
@@ -1220,16 +1392,31 @@ void Overlay::drawNotice(const OverlayScene& scene) {
     if (alpha <= 0.0F || scene.notice.empty()) return;
     const float s = scene.scale;
     const float height = 36.0F * s;
-    const float width = std::min(scene.width - 32.0F * s,
-                                 measureText(scene.notice, OverlayTextStyle::BodyBold, s) + 32.0F * s);
+    // A level after the text, as a short rail: the volume a key or the
+    // wheel has just set, against how far it can go.
+    const bool level = scene.noticeLevel >= 0.0F;
+    const float levelWidth = level ? 72.0F * s : 0.0F;
+    const float gap = level ? 12.0F * s : 0.0F;
+    const float textWidth = measureText(scene.notice, OverlayTextStyle::BodyBold, s);
+    const float width = std::min(scene.width - 32.0F * s, textWidth + gap + levelWidth + 32.0F * s);
     if (width <= 0.0F) return;
     // Below the caption while it is up, so the two never overlap.
     const float top = std::max(20.0F * s, scene.caption.row.bottom() * scene.captionAlpha + 8.0F * s);
     const OverlayRect box{(scene.width - width) * 0.5F, top, width, height};
     fillRound(box, height * 0.5F, withAlpha(kPillFill, alpha));
     strokeRound(box, height * 0.5F, withAlpha(kPillEdge, alpha), std::max(1.0F, s));
-    text(scene.notice, OverlayTextStyle::BodyBold, box, withAlpha(kText, alpha),
-         DWRITE_TEXT_ALIGNMENT_CENTER, true);
+    if (!level) {
+        text(scene.notice, OverlayTextStyle::BodyBold, box, withAlpha(kText, alpha),
+             DWRITE_TEXT_ALIGNMENT_CENTER, true);
+        return;
+    }
+    const float inner = std::max(0.0F, width - 32.0F * s);
+    const float shownText = std::max(0.0F, std::min(textWidth, inner - gap - levelWidth));
+    const float left = box.x + 16.0F * s;
+    text(scene.notice, OverlayTextStyle::BodyBold, {left, box.y, shownText, height}, withAlpha(kText, alpha),
+         DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    rail({left + shownText + gap, box.y, std::max(0.0F, box.right() - 16.0F * s - (left + shownText + gap)),
+          height}, 0.0F, 4.0F * s, std::clamp(scene.noticeLevel, 0.0F, 1.0F), 0.0F, false, 0.0F, alpha);
 }
 
 void Overlay::drawTooltip(const OverlayScene& scene) {
@@ -1569,8 +1756,16 @@ void Overlay::drawPanel(const OverlayScene& scene) {
     // Its edge against the picture; a window's sheet, the whole of it, has
     // none to stand against.
     if (layout.sheet.x > 0.5F) {
-        fillRound({layout.sheet.x, layout.sheet.y, std::max(1.0F, s), layout.sheet.height}, 0.0F,
-                  withAlpha(rgba(255, 255, 255, 0.10F), alpha));
+        // The docked browser's, under the pointer or dragged, is a grip: in
+        // the accent and wider.
+        if (panel.edgeHot) {
+            const float grip = 2.0F * std::max(1.0F, s);
+            fillRound({layout.sheet.x - grip * 0.5F, layout.sheet.y, grip, layout.sheet.height}, 0.0F,
+                      withAlpha(paneColor(-1, 0.95F), alpha));
+        } else {
+            fillRound({layout.sheet.x, layout.sheet.y, std::max(1.0F, s), layout.sheet.height}, 0.0F,
+                      withAlpha(rgba(255, 255, 255, 0.10F), alpha));
+        }
     }
     const float pad = 20.0F * s;
     const bool tabColumn = layout.tabColumn.visible();
@@ -1607,14 +1802,39 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                  {labelX, box.y, std::max(0.0F, box.right() - 8.0F * s - labelX), box.height}, ink,
                  DWRITE_TEXT_ALIGNMENT_LEADING, true);
         }
+        // The search box over them, drawn as the browser's.
+        if (layout.search.visible()) {
+            PanelRow box;
+            box.kind = PanelRowKind::TextField;
+            box.field = panel.search;
+            PanelRowGeometry geometry;
+            geometry.row = geometry.control = layout.search;
+            geometry.trailing = layout.searchClear;
+            drawTextField(box, geometry,
+                          panel.hotKind == PanelHitKind::Search || panel.hotKind == PanelHitKind::SearchClear,
+                          panel.hotKind == PanelHitKind::SearchClear, panel.pressedKind == PanelHitKind::SearchClear,
+                          alpha, s);
+        }
     }
     const bool switches = !layout.sheetSwitches.empty() && layout.sheetSwitches.front().visible();
     const float titleRight = (switches ? layout.sheetSwitches.front().x : layout.close.x) - 8.0F * s;
     const bool tabHeading = tabColumn && panel.tab >= 0 && static_cast<std::size_t>(panel.tab) < panel.tabs.size();
-    text(tabHeading ? panel.tabs[static_cast<std::size_t>(panel.tab)] : panel.title, OverlayTextStyle::Title,
+    const std::wstring& heading = tabHeading ? panel.tabs[static_cast<std::size_t>(panel.tab)]
+                                  : !panel.heading.empty() ? panel.heading : panel.title;
+    text(heading, OverlayTextStyle::Title,
          {layout.header.x + pad, layout.header.y,
           std::max(0.0F, titleRight - layout.header.x - pad), layout.header.height},
          withAlpha(kText, alpha), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    if (!tabHeading && !panel.titleNote.empty()) {
+        // How many the face holds, small and dim just after its title, on
+        // the title's line, where there is room for it.
+        const float noteX = layout.header.x + pad + measureText(panel.title, OverlayTextStyle::Title, s) + 10.0F * s;
+        if (noteX + 24.0F * s < titleRight) {
+            text(panel.titleNote, OverlayTextStyle::Small,
+                 {noteX, layout.header.y + 2.0F * s, titleRight - noteX, layout.header.height}, withAlpha(kTextDim, alpha),
+                 DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        }
+    }
     if (windowCaption) {
         // A window's own caption, as the player's: its title small at the
         // left, its close square at the right end, red under the pointer.
@@ -1653,10 +1873,19 @@ void Overlay::drawPanel(const OverlayScene& scene) {
     if (onCards) {
         context_->PushAxisAlignedClip(toRect(layout.content), D2D1_ANTIALIAS_MODE_ALIASED);
         const float radius = PanelMetrics{}.cardRadius * s;
+        // A browser's list is one card of thousands of rows: the hairlines
+        // only of those on the screen.
+        const std::size_t shownFrom = panelFirstRowReaching(layout, layout.content.y);
         for (const auto& card : layout.cards) {
             if (card.box.bottom() < layout.content.y || card.box.y > layout.content.bottom()) continue;
             flatCard(card.box, radius, alpha, s);
-            for (std::size_t i = card.first + 1; i < card.end && i < rows.size() && i < layout.rows.size(); ++i) {
+            // A video set being played: its card edged in the accent.
+            if (card.current) {
+                strokeRound(card.box, radius, withAlpha(paneColor(-1, 0.95F), alpha), 2.0F * std::max(1.0F, s));
+            }
+            for (std::size_t i = std::max(card.first + 1, shownFrom); i < card.end && i < rows.size() &&
+                                                                       i < layout.rows.size(); ++i) {
+                if (layout.rows[i].row.y > layout.content.bottom()) break;
                 if (rows[i].kind == PanelRowKind::Note) continue;
                 fillRound({card.box.x, layout.rows[i].row.y, card.box.width, std::max(1.0F, s)}, 0.0F,
                           withAlpha(kRule, alpha));
@@ -1697,8 +1926,9 @@ void Overlay::drawPanel(const OverlayScene& scene) {
         if (row.contentPending) continue;
         const float rowAlpha = row.enabled ? alpha : alpha * kDisabledAlpha;
         const D2D1_COLOR_F textColor = withAlpha(kText, rowAlpha);
-        // A row about one video names it in a pale shade of its colour.
-        const D2D1_COLOR_F videoLabel = withAlpha(paneTextColor(row.video), rowAlpha);
+        // A row about one video names it in a pale shade of its colour; on
+        // cards in the text's own, its tag or its card saying whose it is.
+        const D2D1_COLOR_F videoLabel = onCards ? textColor : withAlpha(paneTextColor(row.video), rowAlpha);
         const bool hotRow = panel.hotRow == static_cast<int>(i);
         const bool pressedRow = panel.pressedRow == static_cast<int>(i);
         const OverlayRect labelLine{geometry.row.x, geometry.row.y, geometry.row.width, 24.0F * s};
@@ -1718,6 +1948,20 @@ void Overlay::drawPanel(const OverlayScene& scene) {
             text(box.width >= 48.0F * s ? L"+ Add" : L"+", OverlayTextStyle::Small, box,
                  withAlpha(kText, rowAlpha), DWRITE_TEXT_ALIGNMENT_CENTER, true);
         };
+        // The setting a search result led to, lit as it comes into view and
+        // fading, across its card.
+        if (panel.flashRow == static_cast<int>(i) && panel.flash > 0.0F) {
+            const float inset = onCards ? 8.0F * s : 0.0F;
+            fillRound({geometry.row.x - inset, geometry.row.y + 2.0F * s, geometry.row.width + 2.0F * inset,
+                       std::max(0.0F, geometry.row.height - 4.0F * s)},
+                      6.0F * s, withAlpha(paneColor(-1, 0.32F * std::min(1.0F, panel.flash)), alpha));
+        }
+        // What the row does, small and dim under its label, in the label's
+        // column (panelDescribe).
+        if (geometry.description.visible()) {
+            mediaText(row.description, OverlayTextStyle::Small, geometry.description, kPanelDescriptionLineHeight * s,
+                      withAlpha(kTextDim, rowAlpha));
+        }
         switch (row.kind) {
         case PanelRowKind::TextField:
             drawTextField(row, geometry,
@@ -1744,8 +1988,47 @@ void Overlay::drawPanel(const OverlayScene& scene) {
             const float top = (onCards ? 8.0F : 12.0F) * s;
             const OverlayRect band{geometry.row.x, geometry.row.y + top, geometry.row.width,
                                    geometry.row.height - top};
-            text(row.label, OverlayTextStyle::BodyBold, {band.x, band.y, band.width - valueWidth, band.height},
-                 withAlpha(kAccentText, alpha), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+            // A switch at its right keeps its room as the count does.
+            const bool switched = geometry.control.visible() && !geometry.parts.empty();
+            const float wordsWidth = switched
+                ? std::max(0.0F, geometry.control.x - 12.0F * s - band.x) : band.width - valueWidth;
+            const OverlayRect words{band.x, band.y, wordsWidth, band.height};
+            if (switched) {
+                // The videos' tags in a track, as a compact Choice row's
+                // segments, each in its own video's colour: the one shown
+                // chosen, the others' tags pale in theirs.
+                segmentTrack(geometry.control, alpha, s);
+                for (std::size_t part = 0; part < geometry.parts.size() && part < row.options.size(); ++part) {
+                    const auto& box = geometry.parts[part];
+                    const int video = part < row.tileParams.size() ? row.tileParams[part] : -1;
+                    const bool selected = row.selected == static_cast<int>(part);
+                    const bool hot = hotRow && panel.hotPart == static_cast<int>(part) &&
+                                     panel.hotKind == PanelHitKind::Segment;
+                    const bool pressed = pressedRow && panel.pressedPart == static_cast<int>(part) &&
+                                         panel.pressedKind == PanelHitKind::Segment;
+                    if (selected) chosenFace(box, hot, alpha, s, video);
+                    else litFace(box, hot, pressed, alpha, s);
+                    text(row.options[part], selected ? OverlayTextStyle::BodyBold : OverlayTextStyle::Body, box,
+                         withAlpha(selected ? paneInkColor(video) : paneTextColor(video), alpha),
+                         DWRITE_TEXT_ALIGNMENT_CENTER, true);
+                }
+            }
+            // A path: the way to the page dim, the page itself bright.
+            const std::wstring step = L" \x203A ";
+            const std::size_t last = row.crumb ? row.label.rfind(step) : std::wstring::npos;
+            if (last != std::wstring::npos) {
+                const std::wstring way = row.label.substr(0, last + step.size());
+                const float wayWidth = std::min(words.width, measureText(way, OverlayTextStyle::Body, s));
+                text(way, OverlayTextStyle::Body, words, dim, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+                text(row.label.substr(last + step.size()), OverlayTextStyle::BodyBold,
+                     {words.x + wayWidth, words.y, std::max(0.0F, words.width - wayWidth), words.height},
+                     withAlpha(kText, alpha), DWRITE_TEXT_ALIGNMENT_LEADING, true);
+            } else {
+                // In the text's own colour, bold, as Windows' settings title
+                // a group: in the accent it read as a link.
+                text(row.label, OverlayTextStyle::BodyBold, words, withAlpha(kText, alpha),
+                     DWRITE_TEXT_ALIGNMENT_LEADING, true);
+            }
             if (!row.value.empty()) {
                 text(row.value, OverlayTextStyle::Small, {band.right() - valueWidth, band.y, valueWidth, band.height},
                      dim, DWRITE_TEXT_ALIGNMENT_TRAILING, true);
@@ -1755,7 +2038,10 @@ void Overlay::drawPanel(const OverlayScene& scene) {
         case PanelRowKind::Note: {
             const D2D1_COLOR_F color = row.alert ? withAlpha(kAlert, alpha) : dim;
             if (row.wrapNote) {
-                mediaText(row.label, OverlayTextStyle::Small, panelWrappedNoteTextBox(geometry.row, s),
+                // A note about one video starts with its tag, as the pill
+                // on its picture: the video's colour, its place in white.
+                if (row.video >= 0 && row.noteIndent > 0.0F) videoTag(panelNoteTagBox(geometry.row, s), row.video, alpha);
+                mediaText(row.label, OverlayTextStyle::Small, panelWrappedNoteTextBox(geometry.row, s, row.noteIndent),
                           kPanelWrappedNoteLineHeight * s, color);
             } else {
                 text(row.label, OverlayTextStyle::Small,
@@ -1765,15 +2051,22 @@ void Overlay::drawPanel(const OverlayScene& scene) {
             break;
         }
         case PanelRowKind::Toggle:
-            text(row.label, OverlayTextStyle::Body,
-                 {geometry.row.x, geometry.row.y, geometry.row.width - geometry.control.width - 12.0F * s,
-                  geometry.row.height},
-                 row.video >= 0 ? videoLabel : textColor, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+            // A described switch's label has its line over the description.
+            rowLabel(row,
+                     geometry.label.visible() ? geometry.label
+                         : OverlayRect{geometry.row.x, geometry.row.y,
+                                       geometry.row.width - geometry.control.width - 12.0F * s, geometry.row.height},
+                     row.video >= 0 ? videoLabel : textColor, rowAlpha, s);
             toggleSwitch(geometry.control, row.on, hotRow && row.enabled, rowAlpha, s, row.video);
             break;
         case PanelRowKind::Slider: {
-            text(row.label, OverlayTextStyle::Body, labelLine, row.video >= 0 ? videoLabel : textColor,
-                 DWRITE_TEXT_ALIGNMENT_LEADING, true);
+            {
+                // The label short of the value at the line's right end.
+                const float valueRoom = row.value.empty() ? 0.0F
+                    : measureText(row.value, OverlayTextStyle::Small, s) + 12.0F * s;
+                rowLabel(row, {labelLine.x, labelLine.y, std::max(0.0F, labelLine.width - valueRoom), labelLine.height},
+                         row.video >= 0 ? videoLabel : textColor, rowAlpha, s);
+            }
             text(row.value, OverlayTextStyle::Small, labelLine, withAlpha(kTextDim, rowAlpha),
                  DWRITE_TEXT_ALIGNMENT_TRAILING, true);
             const bool emphasised = row.enabled && (hotRow || panel.dragRow == static_cast<int>(i));
@@ -1796,8 +2089,7 @@ void Overlay::drawPanel(const OverlayScene& scene) {
             if (row.dropDown) {
                 // The label as a toggle's; the chosen option in a box with a
                 // chevron, lit under the pointer and while its list is open.
-                text(row.label, OverlayTextStyle::Body, geometry.label, row.video >= 0 ? videoLabel : textColor,
-                     DWRITE_TEXT_ALIGNMENT_LEADING, true);
+                rowLabel(row, geometry.label, row.video >= 0 ? videoLabel : textColor, rowAlpha, s);
                 const OverlayRect& box = geometry.control;
                 const bool open = pressedRow && panel.pressedKind == PanelHitKind::DropDown;
                 const bool hot = row.enabled && hotRow && panel.hotKind == PanelHitKind::DropDown;
@@ -1822,8 +2114,7 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                 // The label as a toggle's; the segments in one track, a line
                 // of them or a grid, the chosen one as a menu's and the sync
                 // panel's, in the colour of the video the row is about.
-                text(row.label, OverlayTextStyle::Body, geometry.label, row.video >= 0 ? videoLabel : textColor,
-                     DWRITE_TEXT_ALIGNMENT_LEADING, true);
+                rowLabel(row, geometry.label, row.video >= 0 ? videoLabel : textColor, rowAlpha, s);
                 if (!geometry.parts.empty()) {
                     const float inset = PanelMetrics{}.compactInset * s;
                     float left = geometry.parts.front().x, top = geometry.parts.front().y;
@@ -1897,14 +2188,26 @@ void Overlay::drawPanel(const OverlayScene& scene) {
         }
         case PanelRowKind::Item: {
             litFace(geometry.row, row.enabled && hotRow && !pressedRow, row.enabled && pressedRow, alpha, s);
-            // The item being played: a bar at the left and its name in the
-            // colour of the video playing it.
-            if (row.current) currentMark(geometry.row, row.playingPosition, alpha, s);
+            // The item being played: the tag of the video playing it before
+            // its name, as the video sets name theirs; one with no video's
+            // place known is marked as being played at all, a bar at its left.
+            // A search result about one video has its tag the same way.
+            const bool playedTag = row.current && row.playingPosition >= 0;
+            const bool tagged = playedTag || (row.videoTag && row.video >= 0);
+            if (row.current && !playedTag) currentMark(geometry.row, row.playingPosition, alpha, s);
+            const float labelLeft = geometry.row.x + (tagged ? 8.0F + kPanelLabelTagSpace : 8.0F) * s;
+            if (tagged) {
+                videoTag(panelLabelTagBox({geometry.row.x + 8.0F * s, geometry.row.y, kPanelNoteTagWidth * s,
+                                           geometry.row.height}, s),
+                         playedTag ? row.playingPosition : row.video, rowAlpha);
+            }
             const OverlayRect add = geometry.addParts.empty() ? OverlayRect{} : geometry.addParts[0];
             const float textRight = add.visible() ? add.x - 8.0F * s : geometry.row.right();
             const float available = std::max(0.0F, textRight - geometry.row.x);
+            // Up to half the room: on a card in a 320-dip sheet a file's
+            // length and size need it, and cut they read as another length.
             const float valueWidth = row.value.empty() ? 0.0F : std::min(
-                available * 0.4F, measureText(row.value, OverlayTextStyle::Small, s) + 8.0F * s);
+                available * 0.5F, measureText(row.value, OverlayTextStyle::Small, s) + 8.0F * s);
             // The tag sits just before the value, so a column of them runs
             // down the list beside the lengths.
             const float tagWidth = row.tag.empty() ? 0.0F : std::min(
@@ -1913,17 +2216,32 @@ void Overlay::drawPanel(const OverlayScene& scene) {
             // A favorite's heart before the tag, in the same column.
             const float heart = row.favorite ? 20.0F * s : 0.0F;
             const float heartSpace = heart > 0.0F ? heart + 4.0F * s : 0.0F;
-            const OverlayRect labelBox{geometry.row.x + 8.0F * s, geometry.row.y,
-                                       std::max(0.0F, available - valueWidth - tagSpace - heartSpace - 20.0F * s),
+            const OverlayRect labelBox{labelLeft, geometry.row.y,
+                                       std::max(0.0F, available - valueWidth - tagSpace - heartSpace - 20.0F * s -
+                                                          (labelLeft - geometry.row.x - 8.0F * s)),
                                        geometry.row.height};
-            text(row.label, OverlayTextStyle::Body, labelBox,
-                 row.current ? withAlpha(paneTextColor(row.playingPosition), rowAlpha) : textColor,
-                 DWRITE_TEXT_ALIGNMENT_LEADING, true);
+            const std::wstring step = L" \x203A ";
+            const std::size_t last = row.crumb ? row.label.rfind(step) : std::wstring::npos;
+            if (last != std::wstring::npos) {
+                // A search result's path: the way to the setting dim, the
+                // setting itself bright, as a crumb header's.
+                const std::wstring way = row.label.substr(0, last + step.size());
+                const float wayWidth = std::min(labelBox.width, measureText(way, OverlayTextStyle::Body, s));
+                text(way, OverlayTextStyle::Body, labelBox, withAlpha(kTextDim, rowAlpha),
+                     DWRITE_TEXT_ALIGNMENT_LEADING, true);
+                text(row.label.substr(last + step.size()), OverlayTextStyle::Body,
+                     {labelBox.x + wayWidth, labelBox.y, std::max(0.0F, labelBox.width - wayWidth), labelBox.height},
+                     textColor, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+            } else {
+                text(row.label, OverlayTextStyle::Body, labelBox,
+                     row.current && !playedTag ? withAlpha(paneTextColor(row.playingPosition), rowAlpha) : textColor,
+                     DWRITE_TEXT_ALIGNMENT_LEADING, true);
+            }
+            // How far it was watched and its length, dim as a note.
             if (valueWidth > 0.0F) {
                 const OverlayRect valueBox{textRight - valueWidth - 8.0F * s, geometry.row.y,
                                            valueWidth, geometry.row.height};
-                text(row.value, OverlayTextStyle::Small, valueBox,
-                     withAlpha(row.on ? kAccentText : kTextDim, rowAlpha),
+                text(row.value, OverlayTextStyle::Small, valueBox, withAlpha(kTextDim, rowAlpha),
                      DWRITE_TEXT_ALIGNMENT_TRAILING, true);
             }
             if (tagWidth > 0.0F) {
@@ -1941,7 +2259,16 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                                            geometry.row.y + (geometry.row.height - heart) * 0.5F, heart, heart};
                 glyph(kGlyphHeartFill, L"\x2665", heartBox, withAlpha(kFavorite, rowAlpha));
             }
-            drawAdd(add, 0);
+            // On a line, not a picture, Add is a button as a toolbar's,
+            // edged.
+            if (add.visible()) {
+                const bool hot = row.enabled && hotRow && panel.hotKind == PanelHitKind::Add && panel.hotPart == 0;
+                const bool pressed = row.enabled && pressedRow && panel.pressedKind == PanelHitKind::Add &&
+                                     panel.pressedPart == 0;
+                quietButton(add, hot, pressed, rowAlpha, s, true);
+                text(add.width >= 48.0F * s ? L"+ Add" : L"+", OverlayTextStyle::Small, add, textColor,
+                     DWRITE_TEXT_ALIGNMENT_CENTER, true);
+            }
             break;
         }
         case PanelRowKind::Tiles:
@@ -1996,8 +2323,7 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                 // The label as a toggle's; the value in a box as a drop-down's,
                 // its arrows in a column at the box's right end, each lit under
                 // the pointer and while pressed, and dimmed at its end.
-                text(row.label, OverlayTextStyle::Body, geometry.label, row.video >= 0 ? videoLabel : textColor,
-                     DWRITE_TEXT_ALIGNMENT_LEADING, true);
+                rowLabel(row, geometry.label, row.video >= 0 ? videoLabel : textColor, rowAlpha, s);
                 const OverlayRect& box = geometry.control;
                 const bool typing = row.field.focused;
                 const bool hot = row.enabled && hotRow &&
@@ -2073,8 +2399,7 @@ void Overlay::drawPanel(const OverlayScene& scene) {
             if (geometry.compact) {
                 // The label as a toggle's, the value beside the buttons or at
                 // the label line's end, each button its caption's width.
-                text(row.label, OverlayTextStyle::Body, geometry.label, row.video >= 0 ? videoLabel : textColor,
-                     DWRITE_TEXT_ALIGNMENT_LEADING, true);
+                rowLabel(row, geometry.label, row.video >= 0 ? videoLabel : textColor, rowAlpha, s);
                 text(row.value, OverlayTextStyle::Small, geometry.value, withAlpha(kTextDim, rowAlpha),
                      DWRITE_TEXT_ALIGNMENT_TRAILING, true);
             } else if (!row.label.empty()) {
@@ -2095,7 +2420,8 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                 }
             }
             // Compact or not, the same buttons: a form's own in the accent,
-            // a filter that is on chosen, the rest with a button's face.
+            // a filter that is on chosen, the rest with a button's face --
+            // edged on a compact row or a toolbar, as the list's Add.
             for (std::size_t part = 0; part < geometry.parts.size() && part < row.options.size(); ++part) {
                 const auto& box = geometry.parts[part];
                 if (!box.visible()) continue;
@@ -2103,10 +2429,11 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                                  panel.hotKind == PanelHitKind::Button;
                 const bool pressed = row.enabled && pressedRow && panel.pressedPart == static_cast<int>(part) &&
                                      panel.pressedKind == PanelHitKind::Button;
-                const bool on = !row.primary && part < row.buttonsOn.size() && row.buttonsOn[part];
-                if (row.primary) primaryButton(box, hot, pressed, rowAlpha, s);
+                const bool accent = row.primary || row.accentPart == static_cast<int>(part);
+                const bool on = !accent && part < row.buttonsOn.size() && row.buttonsOn[part];
+                if (accent) primaryButton(box, hot, pressed, rowAlpha, s);
                 else if (on) chosenFace(box, hot, rowAlpha, s);
-                else quietButton(box, hot, pressed, rowAlpha, s);
+                else quietButton(box, hot, pressed, rowAlpha, s, geometry.compact);
                 if (on && pressed) fillRound(box, controlRadius(box, s), withAlpha(rgba(255, 255, 255, kFacePressed), rowAlpha));
                 text(row.options[part], OverlayTextStyle::Body, box, on ? withAlpha(paneInkColor(-1), rowAlpha) : textColor,
                      DWRITE_TEXT_ALIGNMENT_CENTER, true);
@@ -2363,6 +2690,8 @@ void Overlay::drawMediaDetail(const PanelRow& row, const PanelRowGeometry& rowGe
         const bool hot = hotPart == static_cast<int>(part), pressed = pressedPart == static_cast<int>(part);
         // The favorite button while the item is one: the heart's colour.
         const bool favorite = part == 5 && row.on;
+        // The played button while the item is watched: lit in the accent.
+        const bool watched = part == 6 && detail.watched;
         const bool primary = part == 0 || (detail.compactActions && part == 1);
         const float radius = controlRadius(box, s);
         if (primary) {
@@ -2372,6 +2701,9 @@ void Overlay::drawMediaDetail(const PanelRow& row, const PanelRowGeometry& rowGe
         } else if (favorite) {
             fillRound(box, radius, withAlpha(withAlpha(kFavorite, pressed ? 0.48F : hot ? 0.36F : 0.26F), alpha));
             strokeRound(box, radius, withAlpha(withAlpha(kFavorite, 0.70F), alpha), std::max(1.0F, s));
+        } else if (watched) {
+            fillRound(box, radius, withAlpha(withAlpha(kAccent, pressed ? 0.56F : hot ? 0.44F : 0.34F), alpha));
+            strokeRound(box, radius, withAlpha(withAlpha(kAccent, 0.80F), alpha), std::max(1.0F, s));
         } else if (part == 2) {
             // The quiet one, its words a link's: no face until the pointer comes.
             litFace(box, hot, pressed, alpha, s);
@@ -2385,6 +2717,10 @@ void Overlay::drawMediaDetail(const PanelRow& row, const PanelRowGeometry& rowGe
             glyph(kGlyphChevronDown, L"\u25BE", box, color);
         } else if (detail.compactActions && part == 5) {
             glyph(row.on ? kGlyphHeartFill : kGlyphHeart, row.on ? L"\u2665" : L"\u2661", box, color);
+        } else if (detail.compactActions && part == 6) {
+            // Dim until it is watched, as an empty heart is not: a check
+            // mark has no outline to be empty.
+            glyph(kGlyphCheckMark, L"\u2713", box, watched ? color : withAlpha(kTextDim, alpha));
         } else {
             text(row.options[part], part == 0 ? OverlayTextStyle::BodyBold : OverlayTextStyle::Body, box,
                  color, DWRITE_TEXT_ALIGNMENT_CENTER, true);

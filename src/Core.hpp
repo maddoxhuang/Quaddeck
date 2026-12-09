@@ -103,12 +103,21 @@ struct EmbyBrowserPrefs {
     // A title chosen on a person's page opens its information page, where
     // its library has them; off, it plays at once whatever its library says.
     bool personDetails{true};
+    // Docked beside a video, as wide as its edge was dragged to, in 96-DPI
+    // units; 0 for a quarter of the window (dockedSheetWidth).
+    float dockWidth{};
     friend bool operator==(const EmbyBrowserPrefs&, const EmbyBrowserPrefs&) = default;
 };
+
+// The widest a docked browser is remembered at: wider than any window, so
+// the window's own share bounds it (dockedSheetWidth).
+inline constexpr float kEmbyDockWidthMost = 16000.0F;
 
 inline EmbyBrowserPrefs clampEmbyBrowserPrefs(EmbyBrowserPrefs value) {
     value.view = std::clamp(value.view, 0, 2);
     value.sort = std::clamp(value.sort, 0, 7);
+    value.dockWidth = std::isfinite(value.dockWidth) && value.dockWidth > 0.0F
+        ? std::min(std::round(value.dockWidth), kEmbyDockWidthMost) : 0.0F;
     return value;
 }
 
@@ -176,16 +185,36 @@ inline const wchar_t* playOrderName(PlayOrder order) {
     }
 }
 
+// The orders offered for a video's end, in the order the settings window and
+// the menu list them. "Repeat the list" is not one: whether a list's last
+// video leads to its first, and its first back to its last, is the switch
+// "Loop the list", which goes with any of them, "Repeat it" included. A video
+// set's order (VideoSets.hpp) still has all five.
+inline constexpr std::array<PlayOrder, 4> kEndOrders{PlayOrder::PlayOne, PlayOrder::RepeatOne,
+                                                     PlayOrder::InOrder, PlayOrder::Shuffle};
+
+// The place of `order` among kEndOrders; "Repeat the list" is "Next, then stop"
+// with the list looping.
+inline int endOrderIndex(PlayOrder order) {
+    if (order == PlayOrder::RepeatList) order = PlayOrder::InOrder;
+    const auto found = std::find(kEndOrders.begin(), kEndOrders.end(), order);
+    return found == kEndOrders.end() ? 2 : static_cast<int>(found - kEndOrders.begin());
+}
+
+inline PlayOrder endOrderAt(int index) {
+    return kEndOrders[static_cast<std::size_t>(std::clamp(index, 0, static_cast<int>(kEndOrders.size()) - 1))];
+}
+
 // The index in a list of `count` to play after `current` ends, or -1 to
-// stop: the next one, the next one wrapping round, the same one again, or
-// another one at random (`random` decides which, never the same one when
-// there is a choice).
-inline int playOrderNextIndex(PlayOrder order, int current, int count, unsigned random) {
+// stop: the next one, the next one wrapping round when the list loops, the
+// same one again, or another one at random (`random` decides which, never
+// the same one when there is a choice).
+inline int playOrderNextIndex(PlayOrder order, int current, int count, unsigned random, bool loopList) {
     if (count <= 0 || current < 0 || current >= count) return -1;
     switch (order) {
     case PlayOrder::PlayOne: return -1;
     case PlayOrder::RepeatOne: return current;
-    case PlayOrder::InOrder: return current + 1 < count ? current + 1 : -1;
+    case PlayOrder::InOrder: return current + 1 < count ? current + 1 : (loopList ? 0 : -1);
     case PlayOrder::RepeatList: return (current + 1) % count;
     default: {
         if (count == 1) return current;
@@ -425,6 +454,16 @@ inline double timelineForSourceTime(
     return std::max(delay, delay + (std::max(0.0, sourceSeconds) - syncAdjustmentSeconds) / rate);
 }
 
+// The adjustment under which a pane shows sourceSeconds at timelineSeconds:
+// sourceTime turned round for the adjustment. Zero asked for is the pane's
+// own start put at that moment of the timeline.
+inline double adjustmentForSourceTime(
+    double sourceSeconds, double timelineSeconds, double startDelaySeconds,
+    double playbackRate = 1.0) {
+    const double rate = std::clamp(playbackRate, 0.25, 4.0);
+    return sourceSeconds - (timelineSeconds - std::max(0.0, startDelaySeconds)) * rate;
+}
+
 // The adjustment that keeps a running pane where it is when its speed
 // changes. A pane showing heldSourceSeconds keeps showing it. A pane still
 // waiting for its start keeps the master time at which it starts, so the
@@ -618,12 +657,19 @@ inline bool isSubtitleExtension(std::wstring extension) {
                        [&](const wchar_t* candidate) { return extension == candidate; });
 }
 
-// Stepping past either end wraps, so a folder can be walked in one direction
-// without stopping to turn around.
-inline int stepFileIndex(int current, int count, int step) {
+// Previous and Next in a list. When it loops, stepping past either end wraps,
+// so a list can be walked in one direction without stopping to turn around.
+// Otherwise a step stops at the end it runs into, and -1 says it was already
+// there. Several presses added up while a folder was read are one step.
+inline int stepFileIndex(int current, int count, int step, bool loop) {
     if (count <= 0 || current < 0 || current >= count) return -1;
-    const int wrapped = (current + step) % count;
-    return wrapped < 0 ? wrapped + count : wrapped;
+    if (loop) {
+        const int wrapped = (current + step) % count;
+        return wrapped < 0 ? wrapped + count : wrapped;
+    }
+    const int stopped = static_cast<int>(
+        std::clamp(static_cast<long long>(current) + step, 0LL, static_cast<long long>(count) - 1));
+    return stopped == current ? -1 : stopped;
 }
 
 // One step of the frame drain performed while a source is held still, after an

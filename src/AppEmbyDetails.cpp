@@ -20,13 +20,19 @@ constexpr int kDetailSequenceLimit = 20000;
 // through one queue, so more would not answer sooner, only keep a click
 // waiting behind them.
 constexpr std::size_t kLibraryLookupsAtOnce = 4;
-// Titles whose library is remembered, and those it could not be found for.
-constexpr std::size_t kRememberedLibraries = 20000;
 // A cast and crew tile at 96 DPI, a portrait like a poster but smaller, and
 // how many of them show before "All cast & crew": at least this many, in
 // whole lines, so a narrow docked sheet still shows a few faces.
 constexpr float kEmbyCastTile = 130.0F;
 constexpr std::size_t kEmbyCastShown = 4;
+// An episode's tile at 96 DPI, as the browser's thumbnails; a trailer's and
+// an extra's are the same.
+constexpr float kEmbyEpisodeTile = 220.0F;
+// A similar title's, as the browser's posters.
+constexpr float kEmbySimilarTile = 150.0F;
+// How many information pages Back walks through, each opened from the one
+// before by a similar title.
+constexpr std::size_t kDetailChain = 16;
 
 void addPart(std::wstring& text, const std::wstring& part, const wchar_t* separator = L"  \u00B7  ") {
     if (part.empty()) return;
@@ -49,11 +55,12 @@ std::wstring rating(double value) {
     return text.str();
 }
 
+// Under an episode's picture: its code and its name. Its length is on the
+// picture.
 std::wstring detailEpisodeTitle(const emby::Item& item) {
     std::wstring result = utf8ToWideText(emby::episodeCode(item));
     addPart(result, utf8ToWideText(item.name));
     if (result.empty()) result = L"Episode";
-    if (item.runTimeTicks > 0) addPart(result, formatTime(emby::secondsFromTicks(item.runTimeTicks)));
     return result;
 }
 
@@ -76,7 +83,10 @@ std::wstring creditCaption(const emby::Person& person) {
 }
 
 std::string App::embyCurrentLibraryId() const {
-    if (embyDetails_) return embyDetails_->libraryId;
+    return embyDetails_ ? embyDetails_->libraryId : embyPageLibraryId();
+}
+
+std::string App::embyPageLibraryId() const {
     for (auto page = embyPages_.rbegin(); page != embyPages_.rend(); ++page) {
         // A search, the favorites and a person's titles list every library
         // at once: what was opened from them is not known to be in the
@@ -101,16 +111,34 @@ std::string App::embyLibraryType(const std::string& libraryId) const {
     return {};
 }
 
-void App::embyRememberLibrary(const emby::Item& item, const std::string& libraryId) {
-    if (item.id.empty() || libraryId.empty()) return;
-    if (embyItemLibraries_.size() >= kRememberedLibraries && !embyItemLibraries_.contains(item.id)) return;
-    embyItemLibraries_[item.id].insert(libraryId);
+bool App::embyRememberLibrary(const emby::Item& item, const std::string& libraryId) {
+    if (item.id.empty() || libraryId.empty()) return false;
+    // Only a film's or a series' library is ever asked for
+    // (embyTryOpenDetails): a season's episodes take no room here.
+    if (item.type != "Movie" && item.type != "Series") return false;
+    // Collections, Playlists and the folders view list what other
+    // libraries hold: seen there, a title is not placed.
+    if (!emby::libraryHoldsItsTitles(embyLibraryType(libraryId))) return false;
+    auto found = embyItemLibraries_.find(item.id);
+    if (found == embyItemLibraries_.end()) {
+        // Full, the title remembered first makes room: one just placed is
+        // always kept.
+        while (embyItemLibraries_.size() >= kEmbyRememberedLibraries && !embyItemLibraryOrder_.empty()) {
+            embyItemLibraries_.erase(embyItemLibraryOrder_.front());
+            embyItemLibraryOrder_.pop_front();
+        }
+        found = embyItemLibraries_.emplace(item.id, std::set<std::string>{}).first;
+        embyItemLibraryOrder_.push_back(item.id);
+    }
+    found->second.insert(libraryId);
+    return true;
 }
 
 std::string App::embyItemLibraryId(const emby::Item& item) const {
     const auto current = embyCurrentLibraryId();
     if (!current.empty()) return current;
-    if (!embyLibraryType(item.parentId).empty()) return item.parentId;
+    const auto parentType = embyLibraryType(item.parentId);
+    if (!parentType.empty() && emby::libraryHoldsItsTitles(parentType)) return item.parentId;
     const auto found = embyItemLibraries_.find(item.id);
     return found != embyItemLibraries_.end() && found->second.size() == 1 ? *found->second.begin() : std::string();
 }
@@ -128,7 +156,9 @@ void App::embyResolveLibraries(const std::vector<emby::Item>& items) {
     if (!emby_.session().signedIn() || embyViews_.empty()) return;
     for (const auto& item : items) {
         if (item.type != "Movie" && item.type != "Series") continue;
-        if (!embyLibraryType(item.parentId).empty()) { embyRememberLibrary(item, item.parentId); continue; }
+        // A parent that is a library places the title, unless it is one
+        // that only points at it: that title is asked about like the rest.
+        if (!embyLibraryType(item.parentId).empty() && embyRememberLibrary(item, item.parentId)) continue;
         if (embyItemLibraries_.contains(item.id) || embyLibraryLookups_.contains(item.id) ||
             embyLibraryUnknown_.contains(item.id)) {
             continue;
@@ -153,17 +183,20 @@ void App::embyLibraryLookupArrived(std::uint64_t account, const emby::Item& item
     if (response.status == 401) { embySessionExpired(); return; }
     const auto ancestors = response.ok ? emby::parseAncestorsArray(response.body) : std::nullopt;
     const auto library = ancestors ? emby::uniqueAncestorLibraryId(*ancestors, embyViews_) : std::string();
-    // Unknown, a title stays on the original browsing path and is not
-    // asked about on every reply, where it would hold a slot a title that
-    // can be placed needs.
-    if (library.empty()) {
-        if (embyLibraryUnknown_.size() < kRememberedLibraries) embyLibraryUnknown_.insert(item.id);
-    } else {
-        embyRememberLibrary(item, library);
+    // Unknown, or in a library that is not kept, a title stays on the
+    // original browsing path and is set aside: not asked about on every
+    // reply, where it would hold a slot a title that can be placed needs.
+    // Full, the set starts again, as Refresh starts it.
+    if (library.empty() || !embyRememberLibrary(item, library)) {
+        if (embyLibraryUnknown_.size() >= kEmbyRememberedLibraries) embyLibraryUnknown_.clear();
+        embyLibraryUnknown_.insert(item.id);
     }
-    // The slot goes to the next title of the list shown. An answer that
-    // could not be kept is not asked for again in a loop.
-    if (embyItemLibraries_.contains(item.id) || embyLibraryUnknown_.contains(item.id)) {
+    // The slot goes to the next title of the list shown. A list as long
+    // as everything remembered does not go on from here: each title it
+    // placed would make room by forgetting another of the same list, to
+    // be asked about again without end. Its next reply asks the next few.
+    if (embyItems_.size() < kEmbyRememberedLibraries &&
+        (embyItemLibraries_.contains(item.id) || embyLibraryUnknown_.contains(item.id))) {
         embyResolveShownLibraries();
     }
 }
@@ -218,7 +251,10 @@ void App::embyToggleLibraryDetails(const std::string& libraryId) {
         showNotice(L"Cannot save another library preference");
         return;
     }
-    if (enabled && embyDetails_ && embyDetails_->libraryId == library) embyCloseDetails();
+    if (enabled && embyDetails_ && embyDetails_->libraryId == library) {
+        embyCloseDetails();
+        embyResumeList();
+    }
     scheduleAppSettingsSave();
 }
 
@@ -237,15 +273,35 @@ bool App::embyTryOpenDetails(const emby::Item& item, int param) {
     }
     // Freeze the source list. A queued page/refresh may finish, but cannot
     // change what Back returns to or reorder a sequence behind the detail.
+    // What it had out is asked for again once the list shows
+    // (embyResumeList); with nothing out, what an earlier page dropped
+    // stays noted.
+    if (embyLoading_ || embyLoadingMore_ || embyRefreshing_) {
+        embyListDropped_ = EmbyDroppedList{embyListOut(), embyCurrentReturnTo(), embyListArrangement_};
+    }
     ++embyRequestSerial_;
     embyLoading_ = embyLoadingMore_ = embyRefreshing_ = embyRefreshQuiet_ = false;
+    // A search still asking its libraries stops asking: its replies would
+    // be dropped anyway.
+    if (embySearchDropped_) embySearchDropped_->store(true);
+    embySearchDropped_.reset();
     EmbyDetails detail;
     detail.item = item;
     detail.libraryId = library;
     detail.sourceScroll = settingsScroll_;
-    detail.sourceItems = param < 0 ? embyResume_ : embyItems_;
-    detail.sourceChosen = param < 0 ? -param - 1 : param;
-    detail.sourcePage = param < 0 || embyPages_.empty() ? "resume" : embyPageKey(embyPages_.back());
+    // The list it was opened from: the page's, or one of the home page's
+    // shelves. A param that names nothing leaves the page's.
+    std::size_t chosen = 0;
+    std::string sourcePage;
+    if (const auto* source = embyParamList(param, chosen, &sourcePage)) {
+        detail.sourceItems = *source;
+        detail.sourceChosen = static_cast<int>(chosen);
+        detail.sourcePage = std::move(sourcePage);
+    } else {
+        detail.sourceItems = param < 0 ? embyResume_ : embyItems_;
+        detail.sourceChosen = param < 0 ? -param - 1 : param;
+        detail.sourcePage = param < 0 || embyPages_.empty() ? "resume" : embyPageKey(embyPages_.back());
+    }
     embyDetails_ = std::move(detail);
     settingsScroll_ = 0.0F;
     panelPressArmed_ = false;
@@ -254,14 +310,27 @@ bool App::embyTryOpenDetails(const emby::Item& item, int param) {
     return true;
 }
 
+float* App::embyDetailsPlaceSlot() {
+    if (settingsOpen_ && embyBrowserOpen_ && browserSource_ == BrowserSource::Emby) {
+        return embyPendingPlay_ ? &embyPendingPlay_->scroll : &settingsScroll_;
+    }
+    if (localPendingPlay_ && localPendingPlay_->external && localPendingPlay_->sheetOpen &&
+        localPendingPlay_->browserOpen && localPendingPlay_->browserSource == BrowserSource::Emby) {
+        return &localPendingPlay_->scroll;
+    }
+    return nullptr;
+}
+
 void App::embyCloseDetails() {
     ++embyDetailsSerial_;
     ++embyDetailChildrenSerial_;
     if (!embyDetails_) return;
     embyListScroll_ = embyDetails_->sourceScroll;
-    if (settingsOpen_ && embyBrowserOpen_ && browserSource_ == BrowserSource::Emby) {
-        settingsScroll_ = embyListScroll_;
-    }
+    // Under a chooser of a pane to replace -- the Emby browser's own, or
+    // Explorer's -- the scroll is the chooser's, and the list it puts back
+    // when it closes shows where the information page was opened from,
+    // unless that page is asked for again (embyRequestPage).
+    if (auto* slot = embyDetailsPlaceSlot()) *slot = embyListScroll_;
     embyDetails_.reset();
     panelPressArmed_ = false;
     pressedPanelKind_ = PanelHitKind::None;
@@ -283,6 +352,124 @@ void App::embyRequestDetails() {
         detail.episodes.clear();
         embyRequestDetailChildren();
     }
+    embyRequestDetailLists();
+}
+
+void App::embyRequestDetailLists() {
+    if (!embyDetails_ || !emby_.session().signedIn()) return;
+    auto& detail = *embyDetails_;
+    const auto serial = detail.serial;
+    const std::string user = emby_.session().userId;
+    detail.listsOut = emby::kDetailListCount;
+    for (int index = 0; index < emby::kDetailListCount; ++index) {
+        const auto list = static_cast<emby::DetailList>(index);
+        emby_.request("GET", emby::detailListPath(list, user, detail.item.id), "",
+                      [this, serial, list](const EmbyClient::Response& response) {
+            embyDetailListArrived(serial, list, response);
+        });
+    }
+}
+
+void App::embyDetailListArrived(std::uint64_t serial, emby::DetailList list, const EmbyClient::Response& response) {
+    if (!embyDetails_ || embyDetails_->serial != serial || embyDetailsSerial_ != serial) return;
+    auto& detail = *embyDetails_;
+    detail.listsOut = std::max(0, detail.listsOut - 1);
+    if (response.status == 401) { embySessionExpired(); return; }
+    const auto result = response.ok ? emby::parseItems(response.body) : std::nullopt;
+    if (!result) {
+        // The page is whole without it: the log says so, and what an
+        // earlier answer listed stays.
+        appendDiagnostic(std::string("Emby: ") + emby::detailListName(list) + " of item " + detail.item.id +
+                         " could not be read (status " + std::to_string(response.status) + ")");
+        return;
+    }
+    // A page asked for again still shows what it listed: a tile pressed
+    // there is given up when the answer puts another title in its place.
+    const std::string pressed = embyPressedItem();
+    detail.lists[static_cast<std::size_t>(list)] = emby::detailListItems(list, result->items, detail.item.id);
+    embyKeepPressOn(pressed);
+}
+
+void App::embyDetailListAction(emby::DetailList list, int index, bool add) {
+    if (!embyDetails_ || index < 0) return;
+    const auto& detail = *embyDetails_;
+    const auto& items = detail.lists[static_cast<std::size_t>(list)];
+    if (static_cast<std::size_t>(index) >= items.size()) return;
+    if (list == emby::DetailList::Similar && !add) { embyOpenSimilar(index); return; }
+    // A copy: the request it starts may replace the page.
+    const auto item = items[static_cast<std::size_t>(index)];
+    if (!emby::isPlayableVideo(item)) return;
+    const auto queue = emby::takeQueue(items, index, emby::detailListPage(list, detail.item.id));
+    embyRequestPlay(item, queue, add, false);
+}
+
+void App::embyOpenSimilar(int index) {
+    if (!embyDetails_ || !emby_.session().signedIn() || index < 0) return;
+    auto& current = *embyDetails_;
+    const auto& similar = current.lists[static_cast<std::size_t>(emby::DetailList::Similar)];
+    if (static_cast<std::size_t>(index) >= similar.size()) return;
+    current.scroll = settingsScroll_;
+    EmbyDetails next;
+    next.item = similar[static_cast<std::size_t>(index)];
+    // Titles like one of a library are taken to be that library's.
+    next.libraryId = current.libraryId;
+    // Page Up and Page Down from it walk the titles it was chosen among.
+    next.sourceItems = similar;
+    next.sourceChosen = index;
+    next.sourcePage = emby::detailListPage(emby::DetailList::Similar, current.item.id);
+    // Closed for the list, it leaves the list where the first page found it.
+    next.sourceScroll = current.sourceScroll;
+    // Back walks the pages it came through. Past a long walk the newest
+    // page takes the place of the one it was opened from.
+    std::size_t depth = 0;
+    for (auto above = current.from; above; above = above->from) ++depth;
+    next.from = depth < kDetailChain ? std::make_shared<EmbyDetails>(current) : current.from;
+    embyDetails_ = std::move(next);
+    settingsScroll_ = 0.0F;
+    panelPressArmed_ = false;
+    pressedPanelKind_ = PanelHitKind::None;
+    embyRequestDetails();
+}
+
+void App::embyLeaveDetails() {
+    if (!embyDetails_) return;
+    // Held here: the page it names replaces the one holding it.
+    const auto from = embyDetails_->from;
+    if (from) {
+        embyRestoreDetails(*from);
+    } else {
+        embyCloseDetails();
+        // The list beneath goes on with what this page dropped of it.
+        embyResumeList();
+    }
+}
+
+void App::embyRestoreDetails(const EmbyDetails& details) {
+    embyDetails_ = details;
+    // What it had out when it was left was dropped with it.
+    embyDetails_->serial = ++embyDetailsSerial_;
+    // Its place goes where the Emby face's is kept now; behind another
+    // face, or under a chooser, that is not the sheet's scroll, which is
+    // theirs.
+    if (auto* slot = embyDetailsPlaceSlot()) *slot = embyDetails_->scroll;
+    panelPressArmed_ = false;
+    pressedPanelKind_ = PanelHitKind::None;
+    if (embyDetails_->loading || embyDetails_->childrenLoading) embyRequestDetails();
+    else if (embyDetails_->listsOut > 0) embyRequestDetailLists();
+}
+
+const std::vector<emby::Item>* App::embyDetailRowItems(SettingId id) const {
+    if (!embyDetails_) return nullptr;
+    const auto list = [this](emby::DetailList which) {
+        return &embyDetails_->lists[static_cast<std::size_t>(which)];
+    };
+    switch (id) {
+    case SettingId::EmbyDetailEpisode: return &embyDetails_->episodes;
+    case SettingId::EmbyDetailSimilar: return list(emby::DetailList::Similar);
+    case SettingId::EmbyDetailTrailer: return list(emby::DetailList::Trailers);
+    case SettingId::EmbyDetailExtra: return list(emby::DetailList::Extras);
+    default: return nullptr;
+    }
 }
 
 void App::embyDetailsArrived(std::uint64_t serial, const EmbyClient::Response& response) {
@@ -300,7 +487,7 @@ void App::embyDetailsArrived(std::uint64_t serial, const EmbyClient::Response& r
     detail.item.playlistItemId = entryId;
     // The page's poster of a video is drawn in the video's shape.
     if (item->streamsRead && item->primaryImageItemId.empty()) {
-        thumbnails_.setVideoShape(item->id, VideoShape{item->storedAspect, item->displayAspect});
+        embyNoteVideoShape(item->id, VideoShape{item->storedAspect, item->displayAspect});
     }
 }
 
@@ -390,6 +577,11 @@ void App::embyDetailAction(int action) {
         embySetFavorite(detail.item.id, utf8ToWideText(emby::displayTitle(detail.item)), !detail.item.favorite);
         return;
     }
+    if (action == 6) {
+        if (!emby::takesPlayedMark(detail.item)) return;
+        embySetPlayed(detail.item.id, utf8ToWideText(emby::displayTitle(detail.item)), !detail.item.played);
+        return;
+    }
     if (detail.item.type == "Series") {
         if (action != 0) return;
         for (std::size_t i = 0; i < panelRows_.size() && i < panelLayout_.rows.size(); ++i) {
@@ -427,26 +619,10 @@ void App::embyDetailEpisodeAction(int index, int action) {
     auto& detail = *embyDetails_;
     const auto item = detail.episodes[static_cast<std::size_t>(index)];
     if (!emby::isPlayableVideo(item)) return;
-    if (action < 0 || action > 4) return;
+    if (action < 0 || action > 3) return;
     auto queue = emby::takeQueue(detail.episodes, index, "detail-season:" + detail.item.id + "/" + detail.seasonId);
     const bool add = action >= 2;
     const bool fromBeginning = action == 1 || action == 3;
-    if (action == 4) {
-        const auto account = embyAccountSerial_;
-        const auto serial = detail.serial;
-        const auto seasonId = detail.seasonId;
-        PanelMenu menu;
-        menu.option(1, L"Play from beginning \u2192 V" + std::to_wstring(positionForPane(embyPlaybackTarget()) + 1))
-            .option(2, L"Add from beginning");
-        openPanelMenu(std::move(menu), SettingId::EmbyDetailEpisode, action, index,
-                      [this, account, serial, seasonId, item, queue = std::move(queue)](unsigned command) mutable {
-            if (!command || command > 2 || account != embyAccountSerial_ || !embyDetails_ ||
-                !settingsOpen_ || !embyBrowserOpen_ ||
-                embyDetails_->serial != serial || embyDetails_->seasonId != seasonId) return;
-            embyRequestPlay(item, std::move(queue), command == 2, true);
-        });
-        return;
-    }
     embyRequestPlay(item, std::move(queue), add, fromBeginning);
 }
 
@@ -462,8 +638,9 @@ std::vector<PanelRow> App::buildEmbyDetailRows(float clientWidth) const {
     PanelRow navigation;
     navigation.kind = PanelRowKind::Buttons;
     navigation.id = SettingId::EmbyNav;
-    navigation.options = {L"\u2190 Back", L"Search", L"Favorites", L"Home", L"Refresh"};
-    navigation.buttonMinWidth = kEmbyNavButtonWidth;
+    // The list pages' toolbar (buildEmbyRows).
+    navigation.options = {L"\u2190", L"Search", L"Favorites", L"Home", L"\u21bb"};
+    navigation.toolbar = true;
     // Stays under the header while the page and its episodes scroll.
     navigation.pinned = true;
     rows.push_back(std::move(navigation));
@@ -518,8 +695,11 @@ std::vector<PanelRow> App::buildEmbyDetailRows(float clientWidth) const {
                     media.overview.empty() && !technicalDetails ? L"" : detail.expanded ? L"Less" : L"More details",
                     item.type == "Movie" ? L"+ Add" : L"",
                     item.type == "Movie" ? L"\u25BE" : L"",
-                    item.favorite ? L"♥" : L"♡"};
+                    item.favorite ? L"♥" : L"♡",
+                    emby::takesPlayedMark(item) ? L"\x2713" : L""};
     hero.on = item.favorite;
+    // A series is watched once nothing under it is left unplayed.
+    media.watched = item.played;
     rows.push_back(std::move(hero));
     if (detail.loading) note(L"Loading details\u2026");
     if (!detail.error.empty()) {
@@ -566,11 +746,51 @@ std::vector<PanelRow> App::buildEmbyDetailRows(float clientWidth) const {
             rows.push_back(std::move(all));
         }
     };
+    // Under the cast, each with its heading while it has any: what else
+    // there is to watch of the title -- its trailer files, its extras, as
+    // episodes are shown -- and then the titles like it, as posters, each
+    // opening its own page over this one.
+    const auto appendLists = [&] {
+        const PanelMetrics metrics;
+        const float innerWidth = std::max(0.0F, clientWidth - 2.0F * metrics.pad * uiScale_);
+        for (const auto list : {emby::DetailList::Trailers, emby::DetailList::Extras, emby::DetailList::Similar}) {
+            const auto& items = detail.lists[static_cast<std::size_t>(list)];
+            if (items.empty()) continue;
+            const bool posters = list == emby::DetailList::Similar;
+            PanelRow heading;
+            heading.kind = PanelRowKind::Header;
+            heading.label = utf8ToWideText(emby::detailListName(list));
+            rows.push_back(std::move(heading));
+            const int perLine = panelTilesPerLine(innerWidth, posters ? kEmbySimilarTile : kEmbyEpisodeTile,
+                                                  uiScale_, metrics);
+            const float tileWidth = panelTileWidthFor(innerWidth, perLine, uiScale_, metrics);
+            const int imageWidth = embyTileImageWidth(tileWidth, posters, uiScale_);
+            const auto line = static_cast<std::size_t>(perLine);
+            for (std::size_t start = 0; start < items.size(); start += line) {
+                PanelRow tiles;
+                tiles.kind = PanelRowKind::Tiles;
+                tiles.id = posters ? SettingId::EmbyDetailSimilar
+                         : list == emby::DetailList::Trailers ? SettingId::EmbyDetailTrailer
+                                                              : SettingId::EmbyDetailExtra;
+                tiles.tileWidth = tileWidth;
+                tiles.tileAspect = posters ? 2.0F / 3.0F : 16.0F / 9.0F;
+                for (std::size_t i = start; i < items.size() && i < start + line; ++i) {
+                    tiles.tileParams.push_back(static_cast<int>(i));
+                    tiles.options.push_back(utf8ToWideText(emby::displayTitle(items[i])));
+                    tiles.tiles.push_back(embyItemTile(items[i], imageWidth, marks));
+                }
+                rows.push_back(std::move(tiles));
+            }
+        }
+    };
     if (item.type != "Series") {
         appendCast();
+        appendLists();
         return rows;
     }
-    if (!detail.seasons.empty()) {
+    // A series of one season has nothing to choose: its episodes follow
+    // the hero at once, each saying its season in its code.
+    if (detail.seasons.size() > 1) {
         PanelRow seasons;
         seasons.kind = PanelRowKind::Choice;
         seasons.id = SettingId::EmbyDetailSeason;
@@ -582,19 +802,34 @@ std::vector<PanelRow> App::buildEmbyDetailRows(float clientWidth) const {
         }
         rows.push_back(std::move(seasons));
     }
-    for (std::size_t i = 0; i < detail.episodes.size(); ++i) {
-        const auto& episode = detail.episodes[i];
-        PanelRow row;
-        row.kind = PanelRowKind::Buttons;
-        row.id = SettingId::EmbyDetailEpisode;
-        row.param = static_cast<int>(i);
-        row.label = detailEpisodeTitle(episode);
-        row.options = {std::wstring(hasResume(episode) ? L"Resume" : L"Play") + target,
-                       L"", L"+ Add", L"", L"More \u25BE"};
-        row.favorite = episode.favorite;
-        row.buttonMinWidth = 80.0F;
-        row.enabled = emby::isPlayableVideo(episode);
-        rows.push_back(std::move(row));
+    // The season's episodes as the browser's thumbnails, as many to a line
+    // as the sheet is wide and filling it: a tile plays its episode where
+    // it was left, the Add on it adds it, and its right-click menu has both
+    // from the beginning (showEmbyItemMenu). The picture says the rest --
+    // watched, length, favorite, the video playing it.
+    if (!detail.episodes.empty()) {
+        const PanelMetrics metrics;
+        const float innerWidth = std::max(0.0F, clientWidth - 2.0F * metrics.pad * uiScale_);
+        const int perLine = panelTilesPerLine(innerWidth, kEmbyEpisodeTile, uiScale_, metrics);
+        const float tileWidth = panelTileWidthFor(innerWidth, perLine, uiScale_, metrics);
+        const int imageWidth = embyTileImageWidth(tileWidth, false, uiScale_);
+        const auto line = static_cast<std::size_t>(perLine);
+        for (std::size_t start = 0; start < detail.episodes.size(); start += line) {
+            PanelRow episodeLine;
+            episodeLine.kind = PanelRowKind::Tiles;
+            episodeLine.id = SettingId::EmbyDetailEpisode;
+            episodeLine.tileWidth = tileWidth;
+            episodeLine.tileAspect = 16.0F / 9.0F;
+            for (std::size_t i = start; i < detail.episodes.size() && i < start + line; ++i) {
+                const auto& episode = detail.episodes[i];
+                episodeLine.tileParams.push_back(static_cast<int>(i));
+                episodeLine.options.push_back(detailEpisodeTitle(episode));
+                episodeLine.tiles.push_back(embyItemTile(episode, imageWidth, marks));
+                // Which of a season's episodes have subtitles is not asked.
+                episodeLine.tiles.back().tag.clear();
+            }
+            rows.push_back(std::move(episodeLine));
+        }
     }
     if (detail.childrenLoading) note(L"Loading seasons / episodes\u2026");
     else if (detail.childrenError.empty() && detail.seasons.empty()) note(L"No seasons are available.");
@@ -610,6 +845,7 @@ std::vector<PanelRow> App::buildEmbyDetailRows(float clientWidth) const {
     }
     // Choosing what to watch precedes secondary credits on a series page.
     appendCast();
+    appendLists();
     return rows;
 }
 
@@ -639,24 +875,25 @@ void App::embyOpenPerson(int index) {
     page.person.type = "Person";
     page.person.primaryImageTag = person.primaryImageTag;
     embyDetails_->scroll = settingsScroll_;
-    page.fromDetails = std::make_shared<const EmbyDetails>(*embyDetails_);
+    page.fromDetails = std::make_shared<EmbyDetails>(*embyDetails_);
     embyPushPage(std::move(page));
 }
 
-void App::embyReturnToDetails(const std::shared_ptr<const EmbyDetails>& details) {
+void App::embyReturnToDetails(const std::shared_ptr<EmbyDetails>& details) {
     if (!details) return;
-    // The list beneath is asked for as Back always asks for it, but nothing
-    // moves the information page: its own place is what shows, and closing
-    // it gives the list back the place it was left at (sourceScroll).
-    embyPendingScroll_ = -1.0F;
-    embyRequestPage();
-    embyDetails_ = *details;
-    // What it had out when it was left was dropped with it.
-    embyDetails_->serial = ++embyDetailsSerial_;
-    settingsScroll_ = embyDetails_->scroll;
-    panelPressArmed_ = false;
-    pressedPanelKind_ = PanelHitKind::None;
-    if (embyDetails_->loading || embyDetails_->childrenLoading) embyRequestDetails();
+    // The list beneath as it was left. Not kept, it is asked for when the
+    // information page closes (embyResumeList), at the place and length it
+    // was left with, never under the page. Nothing moves the information
+    // page: its own place is what shows, and closing it gives the list back
+    // the place it was left at (sourceScroll).
+    if (!embyRestoreKeptList()) {
+        embyRetireHiddenList();
+        if (!embyPages_.empty()) {
+            embyListDropped_ = EmbyDroppedList{EmbyListOut::First,
+                                               EmbyReturnTo{embyPages_.back().scroll, embyPages_.back().held}, {}};
+        }
+    }
+    embyRestoreDetails(*details);
 }
 
 void App::embyRequestPerson() {

@@ -10,6 +10,7 @@
 #include "MainThreadQueue.hpp"
 #include "Subtitles.hpp"
 #include "Thumbnails.hpp"
+#include "ImageDiskCache.hpp"
 #include "LocalPlaylist.hpp"
 #include "LocalThumbnails.hpp"
 #include "FileAssociations.hpp"
@@ -42,6 +43,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -81,6 +83,9 @@ private:
     // title bar: audio selection, speed, mute, volume, seeks from the keyboard.
     // It is up for 1.5 seconds unless said otherwise.
     void showNotice(const std::wstring& text, ULONGLONG milliseconds = 1500);
+    // A keyboard seek flashes the progress line for a moment, whether or not
+    // it is kept: the bar's, or among Independent videos the one moved.
+    void flashSeekLine(int pane);
     // Each tick: takes the notice down once its time is up, and then shows
     // the start's WARP fallback when it is due and nothing else is up.
     void expireNotice(ULONGLONG now);
@@ -104,6 +109,9 @@ private:
     // narrows it; both report what they did as a notice.
     void setMasterLoopA(double seconds);
     void setMasterLoopB(double seconds);
+    // The loop keys: the deck's shared time, or the selected video's own
+    // among F6 and Emby videos, which share none.
+    void runLoopKey(KeyAction action);
     // DPI. Every pixel constant in AppInternal.hpp is a 96-DPI value; dp()
     // converts one to this window's pixels. applyDpi re-derives the scale,
     // fonts and layout when the window moves to a monitor with another DPI.
@@ -122,12 +130,16 @@ private:
     // `settled`, of each once it is more than half in, so a line libass
     // places moves once and not with every frame.
     float paneSubtitleClearance(std::size_t pane, bool settled = false) const;
+    float paneSkipClearance(std::size_t pane) const;
     void refreshChromeGeometry(const RECT& client);
     void measurePaneTime(std::size_t pane, const std::wstring& whole, const std::wstring& shortened);
     OverlayHit hitTestAt(POINT local) const;
     void buildOverlayScene();
-    // PanelScroll drags the sheet's content; PanelScrollbar drags its thumb.
-    enum class ControlDrag { None, MasterSeek, PaneSeek, Volume, PaneVolume, PanelSlider, PanelScroll, PanelScrollbar };
+    // PanelScroll drags the sheet's content; PanelScrollbar drags its thumb;
+    // SheetEdge drags the docked browser's left edge (sheetEdgeAt).
+    enum class ControlDrag {
+        None, MasterSeek, PaneSeek, Volume, PaneVolume, PanelSlider, PanelScroll, PanelScrollbar, SheetEdge
+    };
     void beginControlDrag(ControlDrag kind, int pane, POINT local);
     void updateControlDrag(POINT local);
     void endControlDrag(bool commit);
@@ -153,9 +165,10 @@ private:
     bool emptyEmbyButtonActive() const;
     // The control at `local` whose clicks add up or set what is under the
     // pointer: an Offset, delay or zoom stepper, Previous and Next, a rail
-    // or slider. The second of two quick clicks there is a press again.
-    // Anything that opens, plays, navigates or flips has none, so a
-    // double-click on it still acts once.
+    // or slider. The second of two quick clicks there is a press again,
+    // unless the first was pressed on a picture, whose double-click it then
+    // is (pressPicturePane_). Anything that opens, plays, navigates or flips
+    // has none, so a double-click on it still acts once.
     struct RepeatControl {
         int area{};
         int kind{};
@@ -206,7 +219,9 @@ private:
     bool localListCovers(const std::wstring& path) const;
     bool localListHolds(const std::wstring& path) const;
     void localOpenFolder(const std::wstring& directory);
-    // Folders, or every video under the folder with its folders left out.
+    // Folders, or every video under the folder shown with its folders left
+    // out: that folder's own choice while each folder keeps its own, and the
+    // one chosen last.
     void localSetFlat(bool flat);
     void applyLocalList(std::uint64_t serial, std::wstring directory, std::vector<LocalEntry> entries,
                         std::wstring error = {}, std::vector<std::wstring> folders = {}, bool capped = false);
@@ -251,6 +266,10 @@ private:
     void localPlayItem(const std::wstring& path, const std::vector<LocalEntry>& queue,
                        std::size_t pane, bool add = false, bool selectTarget = true);
     void localCancelReplacement();
+    // Explorer's chooser goes as if it had not come: what it covered put
+    // back, a press or a drag of its content or thumb ended, and its launch
+    // kept for a later pass of processExternalFiles.
+    void localWithdrawExternalChooser();
     // Explorer/command-line opens retain launch boundaries through the
     // replacement chooser. Only this entry point deduplicates local paths;
     // ordinary F6 Add may still open the same file in several panes.
@@ -295,6 +314,24 @@ private:
     // like the settings, over the videos.
     bool embyBrowserDocked() const;
     float embyDockWidth(float clientWidth) const;
+    // The docked browser's left edge under `local`, a grip either side of
+    // it, while nothing lies over the sheet: dragged, it widens or narrows
+    // the sheet (setEmbyDockWidth); double-clicked, it is a quarter of the
+    // window again.
+    bool sheetEdgeAt(POINT local) const;
+    // The sheet `width` device pixels wide, kept in 96-DPI units for the
+    // settings; 0 for a quarter of the window. The list's entry at its top
+    // stays there while its lines take more or fewer tiles.
+    void setEmbyDockWidth(float width);
+    // The browser's list stands on cards: a list, not tiles, of an Emby page
+    // or a folder.
+    bool browserListOnCards() const;
+    // How many the Emby page lists, as the sheet's title says it; empty for
+    // the home page, a search, an information page and the sign-in page.
+    std::wstring embyListCountText() const;
+    // What the sheet's title says, small, beside "Emby": that count, or on
+    // the home page who is signed in and where (embyAccountText).
+    std::wstring embyTitleNote() const;
     // The width the transport bar spans: the client, or what the docked
     // browser leaves uncovered, so its buttons stay reachable. The video
     // itself is never shrunk: the browser lies over its right part.
@@ -305,8 +342,11 @@ private:
     // refreshPanelGeometry to keep and fill near the screen; without, every
     // row comes whole. With neither face set they are the settings tab's.
     std::vector<PanelRow> buildSettingsRows(float clientWidth, std::vector<PanelListRun>* runs = nullptr) const;
-    // The chosen settings tab's rows, which the settings window shows.
+    // The chosen settings tab's rows, which the settings window shows; and
+    // any tab's, the Audio and Subtitles tabs' with the card of `video` (by
+    // its place on the screen, as settingsVideo_).
     std::vector<PanelRow> buildSettingsTabRows() const;
+    std::vector<PanelRow> buildSettingsTabRows(SettingsTab tab, int video) const;
     ListRowMarks listRowMarks() const;
     void fillListRow(PanelRow& row, const ListRowMarks& marks) const;
     std::vector<PanelRow> withListRuns(std::vector<PanelRow> rows, std::vector<PanelListRun> listRuns,
@@ -364,7 +404,8 @@ private:
     void runKeyAction(KeyAction action);
     // A key box of the Keys tab waits for a key: the next press is its new
     // key, Esc gives up (Default keys is the way back to an Esc cleared).
-    // Only while the tab is shown with no drop-down.
+    // Only while the tab is shown -- not a search's results in its place --
+    // with no drop-down.
     // captureKey is false for a chord that cannot be a shortcut, which the
     // caller hands on to Windows (Alt+F4 still closes the window).
     bool keysTabShown() const;
@@ -377,6 +418,9 @@ private:
     // none; a tooltip's name with that key after it in brackets.
     std::wstring shortcut(KeyAction action) const;
     std::wstring withShortcut(std::wstring text, KeyAction action) const;
+    // The keys of a settings row's caps (PanelRow::keys): each action's
+    // first key, those with none left out.
+    std::vector<std::wstring> shortcutKeys(std::initializer_list<KeyAction> actions) const;
     std::wstring sortShortcut(emby::SortKey key) const;
     // The empty window's line of keys.
     std::wstring emptyHintKeys() const;
@@ -407,6 +451,10 @@ private:
     void settingsWindowMove(POINT local, bool leftDown);
     void settingsWindowRelease(POINT local);
     void settingsWindowCancelPress();
+    // The slider being dragged, found again among the rows as they stand:
+    // dragRow is its place now, -1 while it is not among them. A band of
+    // the equalizer is not followed to another place: its drag sets no more.
+    void followSettingsSliderDrag();
     // A spin box's arrow held: the timer's step, and its end.
     void settingsSpinStep();
     void stopSettingsSpin();
@@ -430,6 +478,31 @@ private:
     void setSpinBoxValue(SettingId id, int value);
     void scrollSettingsWindow(int wheelDelta);
     void activateSettingsHit(const PanelHit& hit);
+    // The search box over the settings window's tabs (SettingsWindow::
+    // search). While it holds more than spaces the content is what it finds
+    // in every tab (buildSettingsSearchRows), scrolled on its own; a result
+    // clicked shows its setting on its tab (revealSettingsResult). The box
+    // takes the typing from a press on it -- the caret put at `x` -- and the
+    // input method with it; a press elsewhere or the keyboard leaving the
+    // window takes it away, the text staying; Esc empties it and takes it,
+    // the clear button empties it.
+    bool settingsSearching() const;
+    float& settingsScroll();
+    void focusSettingsSearch(float x);
+    void blurSettingsSearch();
+    void clearSettingsSearch(bool blur);
+    void settingsSearchKey(WPARAM key, bool ctrl, bool shift);
+    void settingsSearchCharacter(wchar_t character);
+    void settingsSearchEdited();
+    // The box as the painter draws it, and where its caret stands; the input
+    // method's windows are put there, and it is on only while the box has
+    // the typing.
+    PanelRow settingsSearchRow() const;
+    PanelRowGeometry settingsSearchGeometry() const;
+    std::optional<OverlayRect> settingsSearchCaretBox();
+    void settingsSearchPlaceIme();
+    void settingsSearchSyncIme();
+    void revealSettingsResult(int index);
     // A drop-down Choice row's list, hanging from its box's bottom-left in
     // a window of its own as a Windows combo box's does, free to reach past
     // the settings window: its options, the chosen one ticked; a click on
@@ -557,6 +630,7 @@ private:
     // Emby (AppEmby.cpp): one page of the browser, and what a pane playing
     // an Emby item remembers for its progress reports.
     struct EmbyDetails;
+    struct EmbyKeptList;
     struct EmbyPage {
         enum class Kind { Home, Library, Series, Season, Folder, Search, Playlist, Favorites, Person };
         Kind kind{Kind::Home};
@@ -566,8 +640,18 @@ private:
         // A playlist opens in the order it was put together; choosing one
         // of the browser's orders on its page gives that up for the page.
         bool ownOrder{true};
-        // Where the page was left when another was opened from it.
+        // A library's page narrowed to a genre, a year, a tag, a studio:
+        // the page's own, for as long as it is one of the pages open.
+        emby::ListFilter filter;
+        // Where the page was left when another was opened from it, and how
+        // many entries its list held then: Back asks for as many, so the
+        // place is there when the reply gives it back.
         float scroll{};
+        int held{};
+        // The list itself as it was left, which Back shows again without
+        // asking; none where it had not come, or where the lists kept ran
+        // past what is kept (embyCapKeptLists).
+        std::shared_ptr<EmbyKeptList> kept;
         // A Search page's box: what has been typed there, which becomes
         // `term` once the typing pauses; kept with the page, so Back to it
         // finds the box as it was left.
@@ -584,8 +668,34 @@ private:
         emby::Item person;
         bool expanded{};
         // The information page a Person page was opened from, as it was
-        // left, which Back from the person returns to.
-        std::shared_ptr<const EmbyDetails> fromDetails;
+        // left, which Back from the person returns to. Written through
+        // only by what must reach every held copy (embyForEachHeldCopy)
+        // and by a deletion taking a page out of the chain.
+        std::shared_ptr<EmbyDetails> fromDetails;
+    };
+    // Where Back returns to on the page it asks for: the place the list
+    // was left at.
+    struct EmbyReturnTo {
+        float place{};
+        int held{};
+    };
+    // Back's place, and the request it belongs to: applied by that
+    // request's reply alone.
+    struct EmbyReturnPlace {
+        std::uint64_t serial{};
+        EmbyReturnTo to;
+    };
+    // What the list shown has out: its first page, a further page, or the
+    // list asked for again in place.
+    enum class EmbyListOut { None, First, More, Refresh };
+    // What the list had out when an information page opened over it and
+    // froze it (embyTryOpenDetails): the place that request was to return
+    // to, and the arrangement the list was asked in, so a further page is
+    // not added to a list a sort or a switch has since made another.
+    struct EmbyDroppedList {
+        EmbyListOut out{EmbyListOut::None};
+        std::optional<EmbyReturnTo> returnTo;
+        std::string arrangement;
     };
     struct EmbyPane {
         std::string itemId, mediaSourceId, playSessionId, seriesId, seasonId, parentId;
@@ -600,6 +710,12 @@ private:
         emby::RefindKey refind;
         std::int64_t runTimeTicks{};
         std::int64_t resumeTicks{};
+        // The chapters the video is shown with (emby::shownChapters): marks
+        // on its rail and the menu's Chapters. From the item's reply, then
+        // the version played where the server names that one's own.
+        std::vector<emby::Chapter> chapters;
+        // Where its opening and its credits are, from the same replies.
+        emby::SkipMarks skip;
         std::vector<emby::MediaStream> streams;
         int subtitleStream{-1};
         // The account's favorite mark as the item reply gave it, then as
@@ -619,6 +735,19 @@ private:
         bool started{};
         bool lastPaused{};
         std::uint64_t serial{};
+        // A step to the server's neighbour asked for and not yet answered
+        // (embyOpenAdjacent): one request an item, which the presses made,
+        // and the end reached, before it answers add to rather than asking
+        // again. Kept with the pane's serial when it was asked: a reopen
+        // that renumbers the pane (openSource while the device is rebuilt)
+        // leaves it behind, as its answer no longer finds the pane.
+        struct NeighbourStep {
+            std::uint64_t serial{};
+            int step{};           // the keys' presses, added up, from the item playing
+            bool atEnd{};         // the end asked for the next item (advanceAtEnd)
+            bool selectTarget{};  // a key asked: the item opened becomes the target
+        };
+        std::optional<NeighbourStep> neighbourStep;
         std::uint64_t embyAccountSerial{};
         std::chrono::steady_clock::time_point lastReport{};
     };
@@ -677,13 +806,24 @@ private:
         int childrenTotal{};
         std::wstring childrenError;
         std::uint64_t serial{};
+        // Under the title, by emby::DetailList: the titles like it, its
+        // trailer files, its extras. Each is asked with the title and has
+        // its heading only while it holds any; `listsOut` is how many of
+        // the three answers are still awaited.
+        std::array<std::vector<emby::Item>, emby::kDetailListCount> lists;
+        int listsOut{};
+        // The page one of whose similar titles opened this one, as it was
+        // left: Back returns to it before the list beneath. Written
+        // through only as EmbyPage::fromDetails is.
+        std::shared_ptr<EmbyDetails> from;
     };
     std::filesystem::path embyAuthPath() const;
     void embyLoadAuth();
     void embySaveAuth() const;
-    std::wstring embyStatusLine() const;
+    std::wstring embyAccountText() const;
     std::vector<PanelRow> buildEmbyRows(float clientWidth, std::vector<PanelListRun>* runs = nullptr) const;
     void fillEmbyRowContent(PanelRow& row, const ListRowMarks& marks) const;
+    PanelTile embyItemTile(const emby::Item& entry, int imageWidth, const ListRowMarks& marks) const;
     void embyConfigure(const emby::Session& session);
     // The browser's arrangement: view, order, filters. A change of order or
     // filter asks the server again; a change of view only redraws.
@@ -693,16 +833,65 @@ private:
     // thumbnails and stays the browser's choice.
     bool embyPageHasPosters() const;
     int embyShownView() const;
+    // Whether the page's list is pictures: the home page's always is, each
+    // shelf in its own shape, and has no View to choose.
+    bool embyPageShowsTiles() const;
     void embySetSort(int sort);
     // A segment of the Sort row: on a playlist's page the first one is the
     // playlist's own order and the browser's orders follow it.
     void embyChooseSort(int part);
     // PotPlayer's playlist sort keys: the browser's order, and the list
-    // being played re-sorted at once, the same key again reversing it.
+    // being played re-sorted at once where its page takes the sort
+    // (embyQueueFollowsSort), the same key again reversing it; its page's
+    // first answer in that sort that still holds every entry then gives it
+    // the exact order that page shows: the server's, but a search's, which
+    // QuadDeck orders itself. While each
+    // folder keeps its own sort, the choice is the folder's that the
+    // browser last showed, or the playing local video's where it showed
+    // none. Explorer's chooser over the browser counts as not there.
     void sortListBy(int sort);
+    // The sort last chosen anywhere: every folder's while each folder does
+    // not keep its own, and a folder's that has none of its own.
+    FolderSort lastChosenSort() const;
+    // The key a page's own sort is kept under: its server, account and page
+    // for a library, folder, playlist, favorites or person page; empty for
+    // any other page, which takes the sort last chosen.
+    std::string embyPageSortKey(const EmbyPage& page) const;
+    // The same key for a page named as embyPageKey names it, a list being
+    // played's: kept for no page but those above.
+    std::string embyPageKeySortKey(const std::string& pageKey) const;
+    // Whether the list being played takes a sort key just pressed on the
+    // page `sortedPage` (embyPageKey): not where its page keeps an order
+    // the key does not change -- the server's own (emby::queueHasFixedOrder)
+    // on any page, or, on another page, a playlist in its own order or,
+    // while each folder keeps its own sort, a page that keeps one.
+    bool embyQueueFollowsSort(const std::string& sortedPage) const;
+    // Whether the playlist page `page` (embyPageKey) is shown in its own
+    // order: as it is open, else as it would open.
+    bool embyPlaylistInOwnOrder(const std::string& page) const;
+    // The sort a page is shown in: its own while each folder keeps its own
+    // and it has one, else the sort last chosen. ownOrder is the page's.
+    FolderSort embyPageSort(const EmbyPage& page) const;
+    // The sort a local folder is listed and stepped through in, as
+    // embyPageSort is for a page.
+    FolderSort localFolderSort(const std::wstring& folder) const;
+    // A sort chosen for a local folder while each folder keeps its own --
+    // the F6 list's, or the playing video's where the browser last showed
+    // no folder: the choice is that folder's, and the sort last chosen.
+    void localSetSort(int sort, const std::wstring& folder);
+    // Whether a library or folder page that can be is shown as All videos:
+    // while each folder keeps its own, only where it was turned on in it;
+    // else as last chosen (EmbyBrowserPrefs::flat). False for any other page.
+    bool embyPageFlat(const EmbyPage& page) const;
+    // The same for a local folder, as embyPageFlat is for a page.
+    bool localFolderFlat(const std::wstring& folder) const;
+    // The switch "Each folder keeps its own sort and All videos": the lists
+    // shown, or hidden to be shown again, follow at once.
+    void setOwnFolderSorts(bool on);
     // The list on screen becomes the list being played when it holds the
     // playing item and is the page that item was chosen from, or when
-    // nothing was chosen from a list at all.
+    // nothing was chosen from a list at all; in its own order only where the
+    // viewer sorted that list (queueReorderSerial, PlaybackQueue::sortedHere).
     void embyAdoptPlaylist();
     // The playable part of `list` becomes the list being played, the entry
     // at `chosen` (an index into `list`, -1 for none) the one playing.
@@ -715,17 +904,37 @@ private:
     // Re-orders the list being played; the entry playing stays the one playing.
     void embyReorderPlaylist(const std::function<void(std::vector<emby::Item>&)>& order);
     void embyToggleUnplayed();
+    // The toolbar's Filter: whether the page shown offers it, what its
+    // button says, its drop-down, and a choice made there -- a value of
+    // one kind (an empty one for any), or none of any kind.
+    bool embyPageTakesFilter() const;
+    std::wstring embyFilterCaption() const;
+    void embyOpenFilterMenu();
+    void embySetFilter(emby::FilterKind kind, const emby::FilterValue& value);
+    void embyClearFilter();
+    // The values a library's titles can be narrowed by are asked of the
+    // server once the library is opened, and again when it is refreshed by
+    // hand; a reply fills its kind.
+    void embyRequestFilterOptions(const EmbyPage& page);
+    void embyFilterValuesArrived(std::uint64_t account, const std::string& libraryId, emby::FilterKind kind,
+                                 const EmbyClient::Response& response);
     // The whole page, or only the account's favorites under it.
     void embyToggleFavoritesFilter();
     // The page lists only favorites: the Favorites page, or a page the
     // filter is on for.
     bool embyListsFavoritesOnly() const;
-    // Folders, or every video under the page with its folders left out.
+    // Folders, or every video under the page with its folders left out:
+    // the page's own choice while each folder keeps its own, and the one
+    // chosen last.
     void embySetFlat(bool flat);
     void embyToggleFlat();
     // A choice of order or arrangement made while the Emby list is hidden
     // retires its page, so that showing it again asks for that choice once.
     void embyRetireHiddenList();
+    // A retired list shown again without the browser being opened --
+    // Explorer's chooser closing over the Emby page it covered -- is asked
+    // for, as opening the browser asks for it.
+    void embyAskRetiredList();
     bool embyPageAcceptsFlat() const;
     bool embyPageAcceptsFilters() const;
     // Lists and TV hierarchy pages are asked for page by page.
@@ -754,6 +963,42 @@ private:
         std::size_t hash{}, bytes{}, items{};
         int total{};
     };
+    // The list of a page another was opened from, as it was left: Back
+    // shows it again as it is, in its order -- the server's random draw, a
+    // search's merged results -- instead of asking for the page again.
+    struct EmbyKeptList {
+        std::vector<emby::Item> items;
+        int total{};
+        std::optional<EmbyListReplyPrint> reply;
+        int drawnWith{};
+        bool autoMoreBlocked{};
+        std::wstring moreError;
+        // What it had out when it was left, which goes on once it shows.
+        EmbyListOut out{EmbyListOut::None};
+        std::wstring note;
+        bool noteError{};
+        unsigned long long askedTick{};
+        std::uint64_t account{};
+        // The request it came by, for the list a sort key ordered on its
+        // page (EmbyPane::queueReorderSerial).
+        std::uint64_t serial{};
+        // The arrangement it was asked in: a sort, a switch or a filter
+        // changed since makes the page another list, which is asked for.
+        std::string arrangement;
+        // It lists favorites alone, or the unplayed alone: a mark changed
+        // on one of its titles leaves it out of date, and it is dropped.
+        bool narrowsFavourites{};
+        bool narrowsPlayed{};
+        // How many of this client's changes on the server (a mark, a video
+        // played: embyServerChanges_) its titles are known to show. Fewer
+        // than have been made, and a series' count, a title's mark or what
+        // Unplayed or Favorites lists may be out of date: Back asks again
+        // (embyRestoreKeptList).
+        std::uint64_t upTo{};
+    };
+    // How many titles the pages beneath the one shown keep between them
+    // for Back; past it the deepest pages are asked for again.
+    static constexpr std::size_t kEmbyKeptItems = 40000;
     struct EmbyListParse {
         std::optional<emby::ItemList> list;
         std::size_t hash{}, bytes{};
@@ -786,7 +1031,10 @@ private:
                            const std::string& library, const EmbyClient::Response& response);
     // The libraries, kept for this account even when another page has
     // been opened since they were asked for.
-    void embyViewsArrived(std::uint64_t serial, std::uint64_t account, const EmbyClient::Response& response);
+    // `askAgain`: the home page was asked for anew or by hand, and its
+    // shelves ask again about the subtitles of every video they show.
+    void embyViewsArrived(std::uint64_t serial, std::uint64_t account, const EmbyClient::Response& response,
+                          bool askAgain = false);
     // Asks for the next page when the list is scrolled near its end.
     void embyLoadMoreNearEnd();
     // Asks again for the page shown, at the viewer's word: what changed on
@@ -811,13 +1059,26 @@ private:
     void embyFavoriteArrived(std::uint64_t account, const std::string& itemId, const std::wstring& title,
                              bool wanted, const EmbyClient::Response& response);
     void embyApplyFavorite(const std::string& itemId, bool favorite);
+    // The played mark: a video, a series or a season marked played or
+    // unplayed for this account, as a favorite is -- the server's answer
+    // applied to every copy QuadDeck holds once it comes, one change per
+    // item out at a time. A series or a season takes its episodes with it;
+    // the list shown is then asked again for the counts above them.
+    void embySetPlayed(const std::string& itemId, const std::wstring& title, bool played);
+    void embyPlayedArrived(std::uint64_t account, const std::string& itemId, const std::wstring& title,
+                           bool wanted, const EmbyClient::Response& response);
+    void embyApplyPlayed(const std::string& itemId, bool played);
     // The item under a right-click in the browser: a list row or tile, or on
-    // an information page its title's row or an episode's, anywhere on them;
+    // an information page an episode's tile or anywhere on its title's row;
     // nothing elsewhere, and nothing the favorites page would not list.
     std::optional<emby::Item> embyItemAtHit(const PanelHit& hit) const;
     std::optional<emby::Item> embyItemAt(POINT local) const;
-    // A right-click on a browser item offers to mark or unmark it, and with
-    // deleting allowed, to delete it from the server.
+    // The information page's episode whose tile, or the Add on it, `hit`
+    // names: its index in the season's list, -1 for none.
+    int embyDetailEpisodeAtHit(const PanelHit& hit) const;
+    // A right-click on a browser item offers to mark or unmark it, with
+    // deleting allowed to delete it from the server, and an information
+    // page's episode to play or add it from its beginning.
     void showEmbyItemMenu(POINT local);
     // Deleting a video from the server (AppEmbyDelete.cpp). Asked from the
     // browser item's menu or the menu of a pane playing it, the server is
@@ -852,8 +1113,11 @@ private:
     // The confirming window (AppEmbyDeleteWindow.cpp): owned by the player,
     // a message box's size in the settings window's colours (DeleteDialog.hpp),
     // as tall as what it says up to a share of the screen. While it is up the player is disabled, as under a
-    // Windows dialog; only Delete, pressed with the pointer, deletes. With no
-    // renderer it is state alone, as the settings window is.
+    // Windows dialog; only Delete, pressed with the pointer, deletes, and it
+    // takes no press until the window has been up for the system's
+    // double-click time, 500 ms at least (EmbyDeleteWindow::shownAt,
+    // embyDeleteConfirmArmed). With no renderer it is state alone, as the
+    // settings window is.
     bool openEmbyDeleteWindow();
     void closeEmbyDeleteWindow();
     bool createEmbyDeleteWindow();
@@ -868,6 +1132,10 @@ private:
     void embyDeleteWindowMove(POINT local);
     void embyDeleteWindowRelease(POINT local);
     void embyDeleteWindowCancelPress();
+    // Whether Delete takes a press yet: not until the system's double-click
+    // time, 500 ms at least, after the window came up, so that a click begun
+    // for the player, which the window came up under, confirms nothing.
+    bool embyDeleteConfirmArmed(ULONGLONG now) const;
     void scrollEmbyDeleteWindow(int wheelDelta);
     bool pointerOverEmbyDeleteWindow(POINT screen) const;
     // Something says the server has news for the page shown -- the window
@@ -877,17 +1145,90 @@ private:
     void embyWantRefresh(unsigned delayMs = 0);
     emby::ListRefreshState embyRefreshState(unsigned long long now) const;
     void embyRefreshWhenDue(unsigned long long now);
-    // The item a press is on, empty for none, and the press given up when
-    // the row it is on has come to name another item.
+    // The item a press is on -- a row or tile of the browser's list, or a
+    // tile of an information page's lists -- empty for none, and the press
+    // given up when the row it is on has come to name another item.
     std::string embyPressedItem() const;
     void embyKeepPressOn(const std::string& item);
+    // What a list row's or tile's param names. From 0 up, the page's list.
+    // Below 0, the home page's shelves, each kEmbyShelfSpan wide: -1 down
+    // is Continue watching, then embyShelves_ in their order
+    // (embyShelfParam). `page`, when asked for, is what a queue taken from
+    // that list is called.
+    static constexpr int kEmbyShelfSpan = 100000;
+    static int embyShelfParam(std::size_t shelf, std::size_t index) {
+        return -static_cast<int>(shelf * kEmbyShelfSpan + index) - 1;
+    }
+    const std::vector<emby::Item>* embyParamList(int param, std::size_t& index, std::string* page = nullptr) const;
+    const emby::Item* embyParamItem(int param) const;
+    // Every list of the home page's shelves, Continue watching first, with
+    // its number among them (embyShelfParam's `shelf`).
+    template <typename Visit>
+    void embyForEachShelf(Visit&& visit) {
+        visit(embyResume_, std::size_t{0});
+        for (std::size_t shelf = 0; shelf < embyShelves_.size(); ++shelf) visit(embyShelves_[shelf].items, shelf + 1);
+    }
+    template <typename Visit>
+    void embyForEachShelf(Visit&& visit) const {
+        visit(embyResume_, std::size_t{0});
+        for (std::size_t shelf = 0; shelf < embyShelves_.size(); ++shelf) visit(embyShelves_[shelf].items, shelf + 1);
+    }
+    // Every copy of the server's titles the browser holds, for a change
+    // that must reach them all -- a favorite, a played mark, a deletion:
+    // `list` takes the list shown with its total, the lists kept for Back
+    // with theirs, then each of the home page's shelves, which count
+    // nothing (a null total); `details` takes the information page shown,
+    // then each one Back returns to -- the pages a similar title was
+    // opened from, behind the page shown and behind every person's page.
+    // A page held by two is taken twice: what is done to it must come to
+    // the same done twice. The panes' queues and a waiting replacement are
+    // the caller's own.
+    template <typename List, typename Details>
+    void embyForEachHeldCopy(List&& list, Details&& details) {
+        list(embyItems_, &embyTotal_);
+        // The lists Back returns to, each with its own total.
+        for (auto& page : embyPages_) {
+            if (page.kept) list(page.kept->items, &page.kept->total);
+        }
+        embyForEachShelf([&](std::vector<emby::Item>& items, std::size_t) { list(items, nullptr); });
+        if (embyDetails_) details(*embyDetails_);
+        const auto chain = [&](EmbyDetails* link) {
+            for (; link; link = link->from.get()) details(*link);
+        };
+        if (embyDetails_) chain(embyDetails_->from.get());
+        for (auto& page : embyPages_) chain(page.fromDetails.get());
+    }
+    // Asks for Next up and for what each library took in last, once the
+    // home page's libraries have come; a reply fills its shelf by key. An
+    // answer counts whatever page was opened meanwhile -- the home page
+    // shows it when it is come back to -- and the requests go through one
+    // queue in the order asked, so the last to come is the newest.
+    void embyRequestShelves(bool askAgain = false);
+    void embyShelfArrived(std::uint64_t account, const std::string& key,
+                          const std::string& libraryId, const EmbyClient::Response& response,
+                          bool askAgain = false);
     // Asks for the pictures of the tiles on screen that are not cached yet.
     void embyRequestVisibleImages();
+    // The server's answer about one picture: into thumbnails_ and, when it
+    // is a picture, onto disk.
+    void embyImageArrived(std::uint64_t account, const std::string& key, const EmbyClient::Response& response);
     // Asks, once each, for the shape of the videos whose tiles lie between
     // `top` and `bottom` (emby::videoShapesPath), into thumbnails_.
     void embyAskVisibleShapes(float top, float bottom);
     void embyShapesArrived(std::uint64_t account, const std::vector<std::string>& asked,
                            const EmbyClient::Response& response);
+    // What the server said of a video's shape, into thumbnails_ and, where a
+    // picture is drawn differently for it, onto disk for the next run.
+    void embyNoteVideoShape(const std::string& itemId, VideoShape shape);
+    // Points the pictures' disk cache at the signed-in server's folder, or
+    // closes it: signed out, or with no folder named (embyImageCacheRoot_).
+    void embyOpenImageCache();
+    // F5 > General's row for the pictures on disk: counting them, what the
+    // row says of them, and its Clear button, which removes every server's
+    // from disk and leaves those in memory shown.
+    void embyMeasureImageCache();
+    std::wstring embyImageCacheNote() const;
+    void embyClearImageCache();
     void embyAccountAction(int part);
     void embyNavigate(int part);
     // PotPlayer's habit: while an Emby item plays, the pointer at the
@@ -898,9 +1239,15 @@ private:
     bool playerForeground() const;
     void embyActivateItem(int param);
     std::string embyCurrentLibraryId() const;
+    // The library of the page shown, by the pages alone: what a list asked
+    // for that page is in. embyCurrentLibraryId adds an information page
+    // shown over it.
+    std::string embyPageLibraryId() const;
     std::string embyLibraryType(const std::string& libraryId) const;
     std::string embyItemLibraryId(const emby::Item& item) const;
-    void embyRememberLibrary(const emby::Item& item, const std::string& libraryId);
+    // Remembers that a film or a series was seen in a library; false for
+    // anything else, which no information page is opened for by library.
+    bool embyRememberLibrary(const emby::Item& item, const std::string& libraryId);
     void embyResolveResumeLibraries();
     // Which library each movie and series of a list from every library
     // (Continue watching, Favorites, a person's titles) is in, for its information page; at
@@ -926,7 +1273,33 @@ private:
                                   const EmbyClient::Response& response);
     void embyChooseDetailSeason(int index);
     void embyDetailAction(int action);
+    // An episode of the season shown: 0 plays it where it was left, 1 from
+    // its beginning, 2 adds it where it was left, 3 from its beginning.
     void embyDetailEpisodeAction(int index, int action);
+    // The lists under the title (AppEmbyDetails.cpp): asked beside it, and
+    // again alone for a page returned to before they had come.
+    void embyRequestDetailLists();
+    void embyDetailListArrived(std::uint64_t serial, emby::DetailList list, const EmbyClient::Response& response);
+    // A tile of one of them: a trailer or an extra plays where it was left
+    // (`add` adds it), a similar title opens its own information page over
+    // this one (its Add adds it without leaving).
+    void embyDetailListAction(emby::DetailList list, int index, bool add);
+    void embyOpenSimilar(int index);
+    // Back on an information page: the page it was opened from by a
+    // similar title, or the list.
+    void embyLeaveDetails();
+    // `details` shown again as it was left, asking again for what had not
+    // come when it was.
+    void embyRestoreDetails(const EmbyDetails& details);
+    // Where the place of the Emby browser's face is kept while that face
+    // is what the sheet shows, or what a chooser of a pane to replace
+    // puts back: the sheet's scroll, or the chooser's note of it. None
+    // behind another face or with the sheet closed: an information
+    // page's own `scroll` is then where its place is kept.
+    float* embyDetailsPlaceSlot();
+    // The items a line of an information page's tiles names by index, by
+    // the row's id; none for a row of anything else.
+    const std::vector<emby::Item>* embyDetailRowItems(SettingId id) const;
     std::vector<PanelRow> buildEmbyDetailRows(float clientWidth) const;
     // People (AppEmbyDetails.cpp). The information page's cast and crew, in
     // emby::castAndCrew's order; a tile's param is its index there.
@@ -936,7 +1309,7 @@ private:
     void embyOpenPerson(int index);
     // Back from a Person page opened from an information page: that page
     // again as it was left, over the list it was opened from.
-    void embyReturnToDetails(const std::shared_ptr<const EmbyDetails>& details);
+    void embyReturnToDetails(const std::shared_ptr<EmbyDetails>& details);
     // The person's own item for the Person page shown: their picture, birth
     // and biography. Every page of that person takes the reply.
     void embyRequestPerson();
@@ -1041,9 +1414,17 @@ private:
     // not found, the set is skipped.
     bool videoSetItemGone(std::size_t pane, int status);
     std::wstring videoSetProblem(const VideoSetVideo& video, bool* alert = nullptr) const;
+    // The sheet shows the video sets, as buildSettingsRows chooses its face;
+    // and how many sets the list holds, as the face's title says it.
+    bool videoSetsFaceShown() const;
+    std::wstring videoSetCountText() const;
+    // Each set on a card of its own, its first row a compact Play and menu
+    // (AppVideoSets.cpp).
     std::vector<PanelRow> buildVideoSetRows() const;
     void videoSetPanelAction(const PanelRow& row, int part);
     void videoSetToolbarAction(int part);
+    // The list of what follows a set's end, from its row under the toolbar.
+    void videoSetOrderMenu();
     void videoSetEntryMenu(int index);
     void moveVideoSet(int index, int step);
     void deleteVideoSet(int index);
@@ -1058,8 +1439,61 @@ private:
     void embyOpenFavorites();
     void embyPushPage(EmbyPage page);
     // `inPlace` asks again for the page shown without emptying it first:
-    // the list and its place stay until the reply replaces them.
-    void embyRequestPage(int startIndex = 0, bool inPlace = false);
+    // the list and its place stay until the reply replaces them. `returnTo`
+    // is where the reply puts the list (Back); a request without one
+    // leaves no place waiting.
+    void embyRequestPage(int startIndex = 0, bool inPlace = false,
+                         std::optional<EmbyReturnTo> returnTo = std::nullopt);
+    // The place the request out is to return to, for one that asks for
+    // the same page again in its stead (Retry, the sheet reopened, the
+    // half-minute refresh after a failure); none otherwise.
+    std::optional<EmbyReturnTo> embyCurrentReturnTo() const;
+    // Everything that decides which list a page's request brings and in
+    // what order -- its sort, the switches and filter it takes, a search's
+    // words and where it looks -- as one string to compare.
+    std::string embyPageArrangement(const EmbyPage& page) const;
+    // What the list shown has out now, or else what an information page
+    // dropped.
+    EmbyListOut embyListOut() const;
+    // Asks again for what an information page dropped, once the list is
+    // the face shown again: the next page of a list still filling, the
+    // first page that had not come (with the place it was to land at), a
+    // refresh by the usual schedule. Called where an information page
+    // closes without another page being asked for, and where the list
+    // comes back into view; nothing calls it every frame.
+    void embyResumeList();
+    // The list of the page on top, taken out of the browser to be kept
+    // with that page while another is opened from it; none while its
+    // first page has not come.
+    std::shared_ptr<EmbyKeptList> embyKeepList();
+    // Lets go of the kept lists of the deepest pages once the pages hold
+    // more than kEmbyKeptItems between them.
+    void embyCapKeptLists();
+    // Shows the kept list of the page now on top as it was left, at the
+    // place it was left at, asking nothing; false where there is none or
+    // it no longer answers the page -- another account, another
+    // arrangement -- and the page is to be asked for.
+    bool embyRestoreKeptList();
+    // A favorite or a played mark changed on `itemId`: the kept lists that
+    // show only the marked, and hold it, are let go.
+    void embyDropNarrowedKeptLists(const std::string& itemId, bool EmbyKeptList::* narrows);
+    // This client has just changed something on the server that lists may
+    // show: the list shown and every list kept for Back are out of date
+    // until the server's answer to a question asked after it has come.
+    void embyListsChanged();
+    bool embyListOutOfDate(std::uint64_t upTo) const { return upTo < embyServerChanges_; }
+    // The titles of a list Back showed, asked again by id, a batch at a
+    // time, where asking the list again would not keep its order (the
+    // server's random order, a search): their marks, how far they were
+    // watched and a series' count take what the server holds now, the list
+    // staying in its order. Asked again for another page, it stops.
+    void embyAskHeldTitles();
+    void embyAskNextHeldTitles();
+    void embyHeldTitlesArrived(std::uint64_t serial, const EmbyClient::Response& response);
+    // Where the Emby list's place is kept now: the sheet's scroll while the
+    // sheet shows the list, else what puts it back -- an information page
+    // over it, a chooser of a pane to replace, its own slot.
+    float& embyListPlace();
     // The Search page and its box (AppEmbySearch.cpp). Search opens the
     // page, or on it selects what was typed, and puts the typing there.
     void embyOpenSearch();
@@ -1151,7 +1585,10 @@ private:
     void embyResolveFailed(std::size_t pane, const std::wstring& reason);
     void embyStartResolved(std::size_t pane, const emby::Item& item, const emby::PlaybackInfo& info);
     void embyStartPhoto(std::size_t pane, const emby::Item& item);
-    void embyOpenAdjacent(std::size_t pane, int step, bool selectTarget = true);
+    // Previous or Next on an Emby pane: through the list it plays from,
+    // else the server's neighbour. `atEnd`: the video's end asks, not a
+    // key.
+    void embyOpenAdjacent(std::size_t pane, int step, bool selectTarget = true, bool atEnd = false);
     std::optional<emby::Report> embyReportForPane(std::size_t pane) const;
     void embyReport(std::size_t pane, const char* kind, const std::string& eventName = {});
     // At exit: drops what is queued on emby_ and not yet sent, then queues
@@ -1165,6 +1602,11 @@ private:
     void detachPaneSeekBarrier(std::size_t pane);
     void finishEmbyPanes();
     void embyFinishPane(std::size_t pane);
+    // Whether a pane whose end asked the server for its next item still
+    // goes on to it now that the server answers (embyOpenAdjacent): still
+    // held at that end, and still where embyFinishPane would advance it,
+    // with the order and the sets as they are now.
+    bool embyEndStillAdvances(std::size_t pane) const;
     void finishLocalPanes();
     void localFinishPane(std::size_t pane);
     // Linked, the F6 and Emby videos repeat together: each that repeats waits
@@ -1187,6 +1629,11 @@ private:
     // opened on.
     void resetPaneMediaState(std::size_t pane, bool sameMedia = false);
     void releasePanelPress(POINT local);
+    // What a pressed button says. A row of buttons can keep its id and its
+    // item while the actions it offers change under the pointer after a
+    // reply, so the caption is what a press on one names. Empty for every
+    // other hit.
+    static std::wstring panelPressCaption(const PanelRow& row, PanelHitKind kind, int part);
     // Subtitles (AppSubtitles.cpp). A pane's subtitles come from one of
     // three places: a text stream the Emby server hands over, a file -- one
     // found beside a local video or loaded by hand -- or a text stream
@@ -1425,6 +1872,9 @@ private:
     void restartReplacedOnlyVideo(bool resume);
     void pausePlaybackAtEnd();
     void setPlayOrder(PlayOrder order);
+    // "Loop the list": a list's last video leads to its first and its first
+    // back to its last, at a video's end and for Previous / Next.
+    void setLoopList(bool loop);
     void toggleMasterLoop();
     // `pointerPane` is the pane under the drop whatever is loaded in it: a
     // subtitle file goes to that video rather than to an empty slot.
@@ -1510,8 +1960,10 @@ private:
     // False for a command or a key that is not the sound's.
     bool handleAudioCommand(unsigned command, int pane);
     bool handleAudioKey(KeyAction action);
-    // The Audio tab's Output, Sound and Equalizer sections.
-    void appendAudioSettingsRows(std::vector<PanelRow>& rows) const;
+    // The Audio tab's rows: the volume, the card of `video` (by its place on
+    // the screen, as settingsVideo_) under Videos, Output, Sound and
+    // Equalizer.
+    void appendAudioSettingsRows(std::vector<PanelRow>& rows, int video) const;
     // The picture's way to the screen (AppVideo.cpp): PotPlayer's video
     // output settings -- the renderer and the graphics card it runs on, the
     // display fullscreen goes to, the output's depth, deinterlacing, the
@@ -1590,6 +2042,25 @@ private:
         std::size_t pane, double timeline, double previousMappedTime);
     void seekFromSourceBar(std::size_t pane, double target);
     bool paneSeekAffectsAll(std::size_t pane, double target) const;
+    // The chapters of the video a pane plays, where its server names some
+    // worth showing; none for any other pane.
+    const std::vector<emby::Chapter>& paneChapters(std::size_t pane) const;
+    // Where they begin along a rail of that video's own time, as shares of
+    // its length; the first, at the rail's start, is not marked.
+    std::vector<float> paneChapterMarks(std::size_t pane, double duration) const;
+    // What a rail's bubble adds for a time of that video: the chapter
+    // there, after a dot; empty for none.
+    std::wstring paneChapterNote(std::size_t pane, double seconds) const;
+    // The pane menu's Chapters: each with its time, the one playing marked.
+    // False, and nothing appended, for a pane without chapters.
+    bool appendChapterMenu(PanelMenu& menu, std::size_t pane);
+    // What a pane's video offers to skip where it plays now -- its opening
+    // or its credits, as its server marks them. Nothing for a video not
+    // from Emby, one still opening, waiting, or held at its end.
+    emby::SkipOffer paneSkipOffer(std::size_t pane) const;
+    // The Skip button: past the opening, as a drag of the video's rail to
+    // where it ends; the credits as the video ending, whatever comes next.
+    void activatePaneSkip(std::size_t pane);
     // What the transport bar and title show: the master clock and deck length,
     // the only browser pane's own time, or the linked browser target time and
     // longest source length (zero until a source is ready).
@@ -1602,9 +2073,33 @@ private:
     void seekBarTimelinePane(std::size_t pane, double target);
     void seekPaneTo(std::size_t pane, double target, bool forceIndependent = false);
     void toggleControls();
+    // A click on a time, the bar's or a strip's: every one shows the time
+    // left instead of the length, or the length again.
+    void toggleRemainingTime();
+    // The picture over a rail for a pane's video at `seconds` of its own,
+    // asked of its thumbnailer, made for the video the pane plays now: the
+    // newest it has decoded, which may be of where the pointer was a moment
+    // ago, or null while none has come. `shown` is false where none will
+    // come: previews switched off, no video ready, or one that cannot be
+    // decoded.
+    std::shared_ptr<const SeekThumbnail> requestSeekPreview(std::size_t pane, double seconds, bool& shown);
     void toggleSourcePause(std::size_t pane);
+    void moveClockUnderTimelineVideo(std::size_t pane, double timeline, double rate);
+    // The loop over the deck's shared time, with its points. It is the
+    // timeline's: gone when the last video is, and when the only one is
+    // replaced. Among F6 and Emby videos no time is shared, and there it
+    // neither wraps nor is set; the keys set the selected video's own loop.
+    void clearMasterLoop();
+    bool masterLoopRuns() const;
     void closePane(std::size_t pane);
     void swapPanes(std::size_t first, std::size_t second);
+    // Each PaneArray member of App is the video's or the cell's. The video's
+    // -- what it is, where it stands, what the viewer chose for it -- goes
+    // with it when two panes are swapped, and this visits every one of them.
+    // The cell's -- its layout, its fades, its counters, what is made again
+    // from the video in it -- stays. A new member is put in one or the other;
+    // one in neither is how an offset and a set's path once stayed behind.
+    template <typename Visit> void forEachVideoArray(Visit&& visit);
     double mappedSourceTime(std::size_t pane, double timeline) const;
     double currentSourceTime(std::size_t pane) const;
     PaneTiming paneTiming(std::size_t pane) const;
@@ -1717,6 +2212,10 @@ private:
     PaneArray<int> audioTrackChoices_{-1, -1, -1, -1, -1};
     PlaybackClock clock_;
     PaneArray<std::unique_ptr<VideoSource>> sources_{};
+    // Each pane's seek previews (requestSeekPreview), made the first time
+    // its rail or the bar's is pointed at while it plays; gone with its
+    // video, or every one of them with the switch.
+    PaneArray<std::unique_ptr<SeekThumbnailer>> seekThumbnailers_{};
     PaneArray<std::wstring> paths_{};
     PaneArray<double> startDelays_{};
     PaneArray<double> syncAdjustments_{};
@@ -1802,6 +2301,24 @@ private:
     std::chrono::steady_clock::time_point videoSetCheckedAt_{};
     ThumbnailCache thumbnails_;
     std::set<std::string> embyImagesInFlight_;
+    // The server's pictures kept on disk between runs (ImageDiskCache), a
+    // folder a server under this one. Empty, nothing is read or kept; run()
+    // names the real folder, beside settings.qconfig.
+    std::filesystem::path embyImageCacheRoot_;
+    ImageDiskCache embyImageCache_;
+    // A picture is looked for on disk before the server is asked: the keys
+    // being looked for, and those found not to be there, which go to the
+    // server. The disk answers in a frame or two, so its queue is deeper
+    // than the server's and apart from it.
+    static constexpr std::size_t kEmbyDiskReadQueue = 48;
+    std::set<std::string> embyDiskReads_;
+    std::unordered_set<std::string> embyNotOnDisk_;
+    // What the pictures on disk take, as last counted for F5 > General's
+    // row (when the tab may come into view, and after a clear); none before
+    // the first count. A count or a clear still out is not asked for again.
+    std::optional<ImageDiskCache::Usage> embyImageCacheUsage_;
+    bool embyImageCacheMeasuring_{};
+    bool embyImageCacheClearing_{};
     // A local file's picture is made by the one shell worker
     // (LocalThumbnailer), so its keys have a queue of their own, apart from
     // the server's pictures: one job running and one waiting. A deeper
@@ -1811,9 +2328,20 @@ private:
     std::set<std::string> localThumbnailsInFlight_;
     EmbyBrowserPrefs embyBrowser_;
     EmbyLibraryPrefs embyLibraries_;
+    // "Each folder keeps its own sort and All videos", and the folders'
+    // sorts and the folders shown as All videos, kept while it is off too.
+    bool ownFolderSorts_{};
+    FolderSorts folderSorts_;
+    FolderFlats folderFlats_;
     std::optional<EmbyDetails> embyDetails_;
     std::uint64_t embyDetailsSerial_{}, embyDetailChildrenSerial_{}, embyAccountSerial_{};
+    // The libraries each film and series was seen in, and how many titles
+    // that is kept for (as many as are set aside as unknown). The order
+    // is the one titles were first remembered in: the first goes when the
+    // map is full.
+    static constexpr std::size_t kEmbyRememberedLibraries = 20000;
     std::unordered_map<std::string, std::set<std::string>> embyItemLibraries_;
+    std::deque<std::string> embyItemLibraryOrder_;
     std::set<std::string> embyLibraryLookups_;
     // Titles whose library a lookup could not prove: not asked again until
     // the account changes or the page is refreshed by hand.
@@ -1916,14 +2444,42 @@ private:
     // The settings window's tab, and each tab's own scroll.
     SettingsTab settingsTab_{SettingsTab::Playback};
     std::array<float, kSettingsTabCount> settingsTabScroll_{};
+    // The video whose card the Audio and Subtitles tabs show, by its place
+    // on the screen, chosen on their Videos header; while it names none they
+    // list, the first they list (panelShownVideo). Not saved.
+    int settingsVideo_{-1};
     float embyListScroll_{};
     float localListScroll_{};
-    // The place to return to once the page asked for by Back has arrived.
-    float embyPendingScroll_{-1.0F};
+    // The place to return to once the page asked for by Back has arrived,
+    // with that request's serial: no other reply takes it.
+    std::optional<EmbyReturnPlace> embyReturnPlace_;
     LocalThumbnailer localThumbnails_;
     AssociationStatus fileTypes_{};
     std::vector<emby::Item> embyItems_;
     std::vector<emby::Item> embyResume_;
+    // The home page's other shelves: Next up under Continue watching, and
+    // under the libraries what each of them took in last. One with nothing
+    // on it is not shown. `key` is what a pane's queue taken from it is
+    // called ("home:nextup", "home:latest:<library>"), `libraryId` the
+    // library a latest shelf is of.
+    struct EmbyShelf {
+        std::string key;
+        std::wstring title;
+        std::string libraryId;
+        std::vector<emby::Item> items;
+    };
+    std::vector<EmbyShelf> embyShelves_;
+    // What each library's titles can be narrowed by, by the library's id:
+    // the values of each kind as its server listed them, and whether that
+    // kind's list has come. Kept for the session's account.
+    struct EmbyFilterOptions {
+        std::array<std::vector<emby::FilterValue>, emby::kFilterKindCount> values;
+        std::array<bool, emby::kFilterKindCount> loaded{};
+    };
+    std::unordered_map<std::string, EmbyFilterOptions> embyFilterOptions_;
+    // When the libraries' latest were last asked for, 0 to ask with the
+    // next reading of the home page.
+    unsigned long long embyLatestAskedTick_{};
     std::vector<emby::Item> embyViews_;
     int embyTotal_{};
     // How many the latest list request asked for, and how many the request
@@ -1938,6 +2494,15 @@ private:
     // A next page failed or came back empty: no more are asked for by
     // scrolling until the page is asked for again or Show more is pressed.
     bool embyAutoMoreBlocked_{};
+    // The next page of the list shown failed or could not be read, and
+    // nothing has been asked for since: what went wrong, said under the
+    // list on the row that asks for that page again (buildEmbyRows).
+    // Empty for none.
+    std::wstring embyMoreError_;
+    // What an information page dropped of the list beneath it
+    // (embyResumeList), and the arrangement the list shown was asked in.
+    EmbyDroppedList embyListDropped_;
+    std::string embyListArrangement_;
     // The request out for the page shown asks for it again in place, and
     // does so unasked: a failure is logged, not written over the list.
     bool embyRefreshing_{};
@@ -1952,7 +2517,9 @@ private:
     std::optional<EmbyListReplyPrint> embyListReply_;
     // Whether a video has a text subtitle stream, by item id, as the server
     // answered for this account; the ids whose question is out; and that
-    // the next list to come is to be asked about anew (Refresh).
+    // the in-place request out was asked for by hand (Refresh): its list,
+    // and the home page's resume row and shelves, ask again. A page asked
+    // for anew asks again anyway and clears it.
     std::unordered_map<std::string, bool> embySubtitled_;
     std::unordered_set<std::string> embySubtitleAsking_;
     bool embySubtitlesAgain_{};
@@ -1966,6 +2533,8 @@ private:
     bool embyShapeQuestionOut_{};
     // The items whose favorite change is on its way to the server.
     std::unordered_set<std::string> embyFavoriteAsking_;
+    // And those whose played mark is.
+    std::unordered_set<std::string> embyPlayedAsking_;
     // F5 > General: whether the item and pane menus offer to delete from the
     // server.
     bool embyDeleteEnabled_{};
@@ -1997,6 +2566,10 @@ private:
     struct EmbyDeleteWindow {
         HWND window{};
         bool open{};
+        // When it came up (GetTickCount64): its Delete takes no press until
+        // the system's double-click time, 500 ms at least, after that
+        // (embyDeleteConfirmArmed).
+        ULONGLONG shownAt{};
         // Its own DPI over 96.
         float scale{1.0F};
         DeleteDialogContent content;
@@ -2060,6 +2633,30 @@ private:
     std::wstring embyNote_;
     bool embyNoteError_{};
     std::uint64_t embyRequestSerial_{};
+    // How many changes this client has made on the server that lists may
+    // show (embyListsChanged); how many of them the list shown is known to
+    // show, taken when an answer to a question asked after them has come
+    // whole; and how many had been made when its list was last asked for
+    // from its start. Kept for Back, the list keeps its count
+    // (EmbyKeptList::upTo).
+    std::uint64_t embyServerChanges_{};
+    std::uint64_t embyListUpTo_{};
+    std::uint64_t embyListAskingUpTo_{};
+    // The titles of a list Back showed being asked again by id
+    // (embyAskHeldTitles): for which page and account, the batches, the
+    // next to send.
+    struct EmbyHeldTitles {
+        std::uint64_t serial{};
+        std::uint64_t account{};
+        std::string page;
+        std::vector<std::vector<std::string>> batches;
+        std::size_t next{};
+        // The changes made when it was asked, which the list shows once
+        // the last batch has come.
+        std::uint64_t upTo{};
+    };
+    std::optional<EmbyHeldTitles> embyHeldTitles_;
+    std::uint64_t embyHeldTitlesSerial_{};
     std::uint64_t embyPaneSerial_{};
     PaneArray<std::optional<EmbyPane>> embyPanes_{};
     // The parsed track of an Emby stream or of a file; an embedded stream's
@@ -2088,11 +2685,21 @@ private:
     std::vector<int> audioMenuTracks_;
     int audioMenuPane_{-1};
     std::uint64_t audioMenuSerial_{};
+    // And for its chapters: where each listed one starts, in seconds.
+    std::vector<double> chapterMenuStarts_;
+    int chapterMenuPane_{-1};
+    std::uint64_t chapterMenuSerial_{};
+    // And for the outputs under Audio > Output, by place: the list is read
+    // again, in name order, when an output comes or goes under the open
+    // menu, so a line's place may by then be another output's.
+    mutable std::vector<AudioDeviceInfo> audioMenuOutputs_;
     // What a menu over the picture listed of a pane -- its subtitles, audio
-    // tracks and Emby mark -- kept with the menu for the command it returns.
+    // tracks and Emby mark -- and of the outputs, kept with the menu for the
+    // command it returns.
     // Its building fills the members above; on opening, the menu takes
     // them, leaving them empty while it is open, and hands them back for its
-    // command alone: a command from no menu acts on the pane as it is.
+    // command alone: a command from no menu acts on the pane as it is, and
+    // an output's command from no menu chooses nothing.
     struct PaneMenuSnapshot {
         std::vector<SubtitleOption> subtitleOptions;
         int subtitlePane{-1};
@@ -2102,6 +2709,10 @@ private:
         std::uint64_t audioSerial{};
         std::optional<EmbyFavoriteOffer> favorite;
         std::optional<EmbyDeleteOffer> deletion;
+        std::vector<double> chapterStarts;
+        int chapterPane{-1};
+        std::uint64_t chapterSerial{};
+        std::vector<AudioDeviceInfo> audioOutputs;
     };
     PaneMenuSnapshot takePaneMenuSnapshot();
     void clearPaneMenuSnapshot();
@@ -2193,6 +2804,14 @@ private:
     bool placingWindow_{};
     bool controlsVisible_{true};
     bool controlsPinned_{};
+    // The seek bar's switches (AppSettings::progressLine and the two after).
+    bool progressLine_{};
+    bool remainingTime_{};
+    bool seekThumbnails_{true};
+    // Until when a keyboard seek's flash of the progress line lasts, and
+    // whose line it is: a pane's among Independent videos, -1 the bar's.
+    ULONGLONG seekFlashUntil_{};
+    int seekFlashPane_{-1};
     float dockProgress_{1.0F};
     ULONGLONG dockAnimationTick_{};
     ULONGLONG controlsLastInteraction_{};
@@ -2207,6 +2826,7 @@ private:
     int wheelDeltaRemainder_{};
     bool repeatAll_{true};
     PlayOrder playOrder_{PlayOrder::InOrder};
+    bool loopList_{};
     // One video seeks to keyframes (instant, up to a keyframe interval
     // off) unless switched off; several seek exactly, for their sync.
     bool keyframeSeek_{true};
@@ -2275,6 +2895,11 @@ private:
     int pressedChip_{-1};
     int hotPillPane_{-1};
     int pressedPillPane_{-1};
+    // Each pane's Skip button as last drawn, none where there is nothing
+    // to skip; the pane whose is under the pointer, and pressed.
+    PaneArray<OverlayRect> paneSkipRects_{};
+    int hotSkipPane_{-1};
+    int pressedSkipPane_{-1};
     int hotRailPane_{-1};
     int hotVolumePane_{-1};
     bool seekHot_{};
@@ -2325,14 +2950,25 @@ private:
     POINT panelPressPoint_{};
     float panelPressScroll_{};
     float panelThumbGrab_{};
+    // The docked sheet's edge under the pointer (sheetEdgeAt), and while it
+    // is dragged how far right of the edge it was grabbed, the width then
+    // (the settings' value, for a drag that is called off), where it was
+    // pressed and whether it has moved from there.
+    bool sheetEdgeHot_{};
+    float sheetEdgeGrab_{};
+    float sheetEdgeFrom_{};
+    int sheetEdgePressX_{};
+    bool sheetEdgeMoved_{};
     // The browser the right edge opened closes itself; one F6 opened stays.
     bool embyBrowserByEdge_{};
     bool embyEdgeArmed_{true};
     ULONGLONG embyEdgeLeftSince_{};
     // What the pressed row was, so a release on a row that was rebuilt
-    // underneath the pointer does not act on a different item.
+    // underneath the pointer does not act on a different item -- or, on a
+    // row of buttons, on a different button: its caption.
     SettingId pressedPanelId_{SettingId::None};
     int pressedPanelParam_{-1};
+    std::wstring pressedPanelCaption_;
     // The menu that is open, the sheet's drop-down or one over the picture:
     // its items, what it hangs from -- the row and box of the sheet
     // (SettingId::None at a point), or a bar button, a pane's pill or a
@@ -2417,6 +3053,11 @@ private:
     std::optional<OpenSyncPanel> syncPanel_;
     // Where the last click let go, for the double-click that follows it.
     std::optional<RepeatControl> releasedControl_;
+    // The pane whose picture the last left press fell on, -1 when it fell on
+    // anything else: the double-click that follows is that video's, whatever
+    // the first click brought up or took away under the pointer. Not cleared
+    // with the capture, which goes at every release.
+    int pressPicturePane_{-1};
     // The settings window. Its scroll is the shown tab's own
     // (settingsTabScroll_), and it has no text boxes.
     struct SettingsWindow {
@@ -2457,11 +3098,50 @@ private:
             ULONGLONG caretTick{};
         };
         std::optional<SpinEdit> spinEdit;
+        // The search box over the tabs: what it holds with its caret and
+        // selection; whether it has the typing, when its caret last moved,
+        // for its blink, and the first half of a surrogate pair typed; the
+        // results' own scroll; and whether a hidden system caret stands at
+        // its caret for the input method.
+        TextFieldState search;
+        bool searchFocused{};
+        ULONGLONG searchCaretTick{};
+        wchar_t searchHighSurrogate{};
+        float searchScroll{};
+        bool searchSystemCaret{};
+        // Where each result row's setting is, by the row's `param`: its tab,
+        // its row there by id, param and label, and the video whose card it
+        // is on (-1 for none).
+        struct SearchResult {
+            SettingsTab tab{SettingsTab::Playback};
+            SettingId id{SettingId::None};
+            int param{-1};
+            std::wstring label;
+            int video{-1};
+        };
+        std::vector<SearchResult> results;
+        // A result chosen: its row on its tab, brought into view once and
+        // lit until `until`; `row` where it stands among the rows now.
+        struct Reveal {
+            SearchResult target;
+            bool scrolled{};
+            int row{-1};
+            ULONGLONG until{};
+        };
+        std::optional<Reveal> reveal;
         enum class Drag { None, Slider, Scroll, Scrollbar };
         Drag drag{Drag::None};
         int dragRow{-1};
         // The band of an Equalizer row being dragged.
         int dragPart{-1};
+        // What the dragged slider's row is, by which it is found again among
+        // the rows built each frame (followSettingsSliderDrag): its id and
+        // param, or for a row about one video (PanelRow::video) its id and
+        // the pane that video is in -- its place on the screen, which the
+        // param is, is another video's once one closes.
+        SettingId dragId{SettingId::None};
+        int dragParam{-1};
+        int dragPane{-1};
         float dragFraction{};
         // The drop-down open: the row it hangs from, by its place, id and
         // param; its lines and their card, in the list window's own
@@ -2494,6 +3174,16 @@ private:
         WindowSurface listSurface;
         // Where the last click let go, for the double-click that follows it.
         std::optional<RepeatControl> released;
+        // The slider the last press took, by its row's id, its part and its
+        // param: the only one a double-click sets back to its middle. Kept
+        // past the release; every press and putting the window away end it.
+        std::optional<RepeatControl> pressedSlider;
+        // The last press, in the window or on its header or frame, closed the
+        // open list or menu: the second of two quick clicks, which the class
+        // makes a double-click, is a press, as after a press one of the
+        // player's menus took (menuTookPress_). Only a left double-click
+        // reads it; every left press in the window writes it again.
+        bool pressClosedList{};
         // The pointer in its client while it is over it; hotSince is when
         // what it lights last changed, for the tooltip's delay.
         POINT pointer{-1, -1};
@@ -2510,9 +3200,16 @@ private:
         WindowSurface surface;
     };
     SettingsWindow settingsWindow_;
+    // What the settings search finds for `query` (panelSearchQuery) in every
+    // tab, each video's card of the Audio and Subtitles tabs among them: a
+    // line a setting, its path from its tab, and where it is, in `results`.
+    std::vector<PanelRow> buildSettingsSearchRows(const std::wstring& query,
+                                                  std::vector<SettingsWindow::SearchResult>& results) const;
     int panelDragRow_{-1};
     std::wstring noticeText_;
     ULONGLONG noticeUntil_{};
+    // The level the notice shows after its text, 0 to 1; below 0 for none.
+    float noticeLevel_{-1.0F};
     // A build is yet to be said, should it be on WARP not chosen
     // (noticeWarpFallbackWhenClear).
     bool warpFallbackNoticeDue_{};

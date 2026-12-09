@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <string_view>
+#include <utility>
 
 namespace quaddeck {
 
@@ -51,6 +52,10 @@ constexpr UINT kSpinRepeatMs = 40;
 // A spin box's number is typed in whole digits, three at most: the volume's
 // limit runs to 200.
 constexpr std::size_t kSpinBoxDigits = 3;
+// A search result chosen is lit on its tab this long, fading out over the
+// last part.
+constexpr ULONGLONG kRevealMs = 1600;
+constexpr ULONGLONG kRevealFadeMs = 700;
 
 // The digits of `text` a spin box takes, as ASCII: a full-width digit, as an
 // input method may give, is one too; anything else is left out.
@@ -96,6 +101,8 @@ void App::openSettingsWindow() {
         // Whether the file types are QuadDeck's is looked up whenever the
         // General tab may come into view.
         refreshFileTypesStatus();
+        // So is what the Emby pictures on disk take.
+        embyMeasureImageCache();
         // And the cards and displays the Video tab lists.
         refreshVideoDevices();
     }
@@ -120,8 +127,13 @@ void App::closeSettingsWindow() {
     keyCapture_.reset();
     closeSettingsDropDown();
     endSpinEdit(true);
+    // A search goes with the window: it opens again on its tab.
+    clearSettingsSearch(true);
+    settings.reveal.reset();
     settingsWindowCancelPress();
     settings.released.reset();
+    settings.pressedSlider.reset();
+    settings.pressClosedList = false;
     settings.pointerInside = false;
     settings.hotKind = PanelHitKind::None;
     settings.hotRow = settings.hotPart = -1;
@@ -162,9 +174,10 @@ bool App::createSettingsWindow() {
         return false;
     }
     darkCaptionlessFrame(window);
-    // No input method, ever: its letters are shortcuts or keys for a key box,
-    // and its only typed text, a spin box's number, is digits key by key. An
-    // input method in its native mode would make them VK_PROCESSKEY.
+    // No input method but while the search box has the typing: its letters
+    // are shortcuts or keys for a key box, and a spin box's number is digits
+    // key by key. An input method in its native mode would make them
+    // VK_PROCESSKEY (settingsSearchSyncIme).
     ImmAssociateContextEx(window, nullptr, 0);
     settingsWindow_.scale = static_cast<float>(windowDpi(window)) / 96.0F;
     // A modal dialog over the player holds this window too.
@@ -227,29 +240,44 @@ LRESULT App::handleSettingsWindowMessage(UINT message, WPARAM wParam, LPARAM lPa
     case WM_LBUTTONDBLCLK: {
         // The class asks for double-clicks, so the second of two quick
         // clicks comes here. With a drop-down's list open it only closes
-        // it, as a press does; on a band of the equalizer it sets the band back
-        // to 0 dB. On the stepper, rail or scrollbar the first let go on,
-        // it is a second click like the first; elsewhere nothing.
-        if (settingsWindow_.dropDown) {
+        // it, as a press does; after a press that only closed one it is a
+        // press, as that click would have gone to a Windows list's own
+        // window; on the band of the equalizer the first click pressed it
+        // sets the band back to 0 dB. On the stepper, rail or scrollbar the
+        // first let go on, it is a second click like the first; elsewhere
+        // nothing.
+        if (settingsWindow_.dropDown || settingsWindow_.pressClosedList) {
             settingsWindowPress(local());
             return 0;
         }
         const PanelHit hit = settingsWindowHitAt(local());
         // On a spin box's number being typed, all of it chosen, as a word is
-        // in a text box.
+        // in a text box; and so in the search box.
         if (hit.kind == PanelHitKind::Field && settingsWindow_.spinEdit) {
             textFieldSelectAll(settingsWindow_.spinEdit->field);
             settingsWindow_.spinEdit->caretTick = GetTickCount64();
             return 0;
         }
-        // A colour control's slider goes back to 0 the same way.
+        if (hit.kind == PanelHitKind::Search && settingsWindow_.searchFocused) {
+            textFieldSelectAll(settingsWindow_.search);
+            settingsWindow_.searchCaretTick = GetTickCount64();
+            settingsSearchPlaceIme();
+            return 0;
+        }
+        // A colour control's slider goes back to 0 the same way. Only the
+        // slider the first click was pressed on: one that click put under
+        // the pointer -- a result's row shown, the content scrolled, a press
+        // let go over it -- stays as it is, and the click is swallowed.
         if (hit.kind == PanelHitKind::Slider && hit.row >= 0 && hit.row < static_cast<int>(settingsWindow_.rows.size()) &&
             (settingsWindow_.rows[static_cast<std::size_t>(hit.row)].kind == PanelRowKind::Equalizer ||
              settingsWindow_.rows[static_cast<std::size_t>(hit.row)].id == SettingId::VideoColor)) {
-            const PanelRow row = settingsWindow_.rows[static_cast<std::size_t>(hit.row)];
-            applyPanelSlider(row, 0.5F, hit.part);
-            scheduleAppSettingsSave();
-            updateTitle();
+            if (const auto control = panelRepeatControl(hit, settingsWindow_.rows);
+                control && control == settingsWindow_.pressedSlider) {
+                const PanelRow row = settingsWindow_.rows[static_cast<std::size_t>(hit.row)];
+                applyPanelSlider(row, 0.5F, hit.part);
+                scheduleAppSettingsSave();
+                updateTitle();
+            }
             return 0;
         }
         if (const auto control = panelRepeatControl(hit, settingsWindow_.rows);
@@ -272,11 +300,19 @@ LRESULT App::handleSettingsWindowMessage(UINT message, WPARAM wParam, LPARAM lPa
         if (reinterpret_cast<HWND>(lParam) != window) settingsWindowCancelPress();
         return 0;
     case WM_NCLBUTTONDOWN:
-    case WM_NCRBUTTONDOWN:
+    case WM_NCRBUTTONDOWN: {
         // A press on the header or the frame, to move or size the window,
-        // closes a drop-down's list as one in the window does.
+        // closes a drop-down's list as one in the window does. It is a
+        // press for the quick click Windows may pair with it too, which
+        // comes as WM_LBUTTONDBLCLK when it falls just inside the window:
+        // it pressed no slider, and closed a list or did not, whatever an
+        // older press in the window left.
+        const bool listOpen = settingsWindow_.dropDown.has_value();
         closeSettingsDropDown();
+        settingsWindow_.pressedSlider.reset();
+        settingsWindow_.pressClosedList = listOpen;
         return DefWindowProcW(window, message, wParam, lParam);
+    }
     case WM_MOUSEWHEEL:
         // The main loop scrolls it wherever the wheel is sent; this is for
         // one that reaches the window another way.
@@ -300,6 +336,12 @@ LRESULT App::handleSettingsWindowMessage(UINT message, WPARAM wParam, LPARAM lPa
         // text box has (handleMessage).
         if (settingsWindow_.spinEdit && !keyChordLeavesTextBox(keyBindings_, keyChordOf(wParam, alt))) {
             spinEditKey(wParam, keyHeld(VK_CONTROL), keyHeld(VK_SHIFT));
+            return 0;
+        }
+        // And so has the search box with the typing, an input method's
+        // VK_PROCESSKEY among them.
+        if (settingsWindow_.searchFocused && !keyChordLeavesTextBox(keyBindings_, keyChordOf(wParam, alt))) {
+            settingsSearchKey(wParam, keyHeld(VK_CONTROL), keyHeld(VK_SHIFT));
             return 0;
         }
         if (capturingKey()) captureKey(wParam, lParam, alt);
@@ -333,27 +375,40 @@ LRESULT App::handleSettingsWindowMessage(UINT message, WPARAM wParam, LPARAM lPa
         // Play, pause and the tracks act on the player, as from its window.
         return handleMessage(message, wParam, lParam);
     case WM_CHAR:
-        // Not under the number's open menu, which has the keys.
+        // Not under the number's open menu, which has the keys. The search
+        // box's come typed or, finished, from the input method's own window.
         if (settingsWindow_.spinEdit && !settingsWindow_.dropDown) spinEditCharacter(static_cast<wchar_t>(wParam));
+        else if (settingsWindow_.searchFocused && !settingsWindow_.dropDown) {
+            settingsSearchCharacter(static_cast<wchar_t>(wParam));
+        }
         return 0;
+    case WM_IME_STARTCOMPOSITION:
+        // The input method's own window composes at the search box's caret;
+        // what it finishes comes as characters (WM_CHAR).
+        settingsSearchPlaceIme();
+        return DefWindowProcW(window, message, wParam, lParam);
     case WM_SETCURSOR:
-        // An I-beam over a spin box's number, which is typed into.
+        // An I-beam over a spin box's number and the search box, which are
+        // typed into.
         if (LOWORD(lParam) == HTCLIENT && !settingsWindow_.dropDown) {
             POINT pointer{};
             GetCursorPos(&pointer);
             ScreenToClient(window, &pointer);
-            if (settingsWindowHitAt(pointer).kind == PanelHitKind::Field) {
+            const PanelHitKind kind = settingsWindowHitAt(pointer).kind;
+            if (kind == PanelHitKind::Field || kind == PanelHitKind::Search) {
                 SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
                 return TRUE;
             }
         }
         return DefWindowProcW(window, message, wParam, lParam);
     case WM_KILLFOCUS:
-        // A key box stops waiting, a drop-down's list closes and a number
-        // being typed is set, when the keyboard goes elsewhere.
+        // A key box stops waiting, a drop-down's list closes, a number
+        // being typed is set and the search box loses the typing, when the
+        // keyboard goes elsewhere.
         keyCapture_.reset();
         closeSettingsDropDown();
         endSpinEdit(true);
+        blurSettingsSearch();
         return DefWindowProcW(window, message, wParam, lParam);
     case WM_CLOSE:
         closeSettingsWindow();
@@ -388,7 +443,17 @@ void App::refreshSettingsWindowGeometry(const RECT& client) {
     metrics.compactControls = true;
     metrics.windowCaption = true;
     metrics.cards = true;
-    settings.rows = buildSettingsTabRows();
+    // The search box over the tabs; while it looks for anything, what it
+    // finds in place of the tab's rows.
+    metrics.tabSearch = true;
+    metrics.tabSearchClear = !settings.search.text.empty();
+    const std::wstring query = panelSearchQuery(settings.search.text);
+    if (query.empty()) {
+        settings.results.clear();
+        settings.rows = buildSettingsTabRows();
+    } else {
+        settings.rows = buildSettingsSearchRows(query, settings.results);
+    }
     // The spin box being typed shows what was typed; gone with its row --
     // another tab, or greyed -- what was typed is set.
     if (settings.spinEdit) {
@@ -411,24 +476,64 @@ void App::refreshSettingsWindowGeometry(const RECT& client) {
     }
     const float rowWidth = std::max(
         0.0F, width - panelTabColumnWidth(width, settings.scale, metrics) - 2.0F * metrics.pad * settings.scale);
-    // A note on a card is narrower by the card's padding; a pinned one has
-    // the content's width.
+    // A note on a card is narrower by the card's padding; a pinned one, or
+    // one standing on none, has the content's width.
     const float cardRowWidth = std::max(0.0F, rowWidth - 2.0F * panelCardInset(settings.scale, metrics));
     for (auto& row : settings.rows) {
         if (row.kind == PanelRowKind::Note && row.wrapNote) {
-            settings.overlay.measureWrappedNote(row, row.pinned ? rowWidth : cardRowWidth, settings.scale);
+            settings.overlay.measureWrappedNote(row, panelRowStandsOnCard(row) ? cardRowWidth : rowWidth,
+                                                settings.scale);
         }
         if (row.kind == PanelRowKind::Choice || row.kind == PanelRowKind::Buttons) {
             settings.overlay.measureCaptions(row, settings.scale);
+        }
+        // Wrapped in its label's column, which the captions just measured
+        // decide for a compact row.
+        if (!row.description.empty()) {
+            settings.overlay.measureDescription(
+                row, panelDescriptionTextWidth(row, panelRowStandsOnCard(row) ? cardRowWidth : rowWidth,
+                                               settings.scale, metrics),
+                settings.scale);
         }
     }
     // The sheet the whole width of the window, the tabs down its left and
     // the header at the top: no caption strip above it, and nothing to
     // slide in from.
-    float& scroll = settingsTabScroll_[static_cast<std::size_t>(settingsTab_)];
+    float& scroll = settingsScroll();
     settingsPanelLayoutInto(settings.layout, width, height, settings.scale, settings.rows, scroll, 1.0F, metrics,
                             width, 0.0F, kSettingsTabCount);
     scroll = std::clamp(scroll, 0.0F, settings.layout.maxScroll);
+    // A result chosen: its row in the middle of the content once, as far as
+    // the scroll goes, and lit a while (buildSettingsWindowScene).
+    if (settings.reveal) {
+        auto& reveal = *settings.reveal;
+        reveal.row = -1;
+        if (GetTickCount64() >= reveal.until) {
+            settings.reveal.reset();
+        } else if (query.empty() && reveal.target.tab == settingsTab_) {
+            for (std::size_t i = 0; i < settings.rows.size() && i < settings.layout.rows.size(); ++i) {
+                const auto& row = settings.rows[i];
+                if (row.id == reveal.target.id && row.param == reveal.target.param && row.label == reveal.target.label) {
+                    reveal.row = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (reveal.row >= 0 && !reveal.scrolled) {
+                reveal.scrolled = true;
+                const OverlayRect& box = settings.layout.rows[static_cast<std::size_t>(reveal.row)].row;
+                const float wanted = scroll + box.y - settings.layout.content.y -
+                                     std::max(0.0F, settings.layout.content.height - box.height) * 0.5F;
+                const float clamped = std::clamp(wanted, 0.0F, settings.layout.maxScroll);
+                if (std::abs(clamped - scroll) >= 0.5F) {
+                    scroll = clamped;
+                    settingsPanelLayoutInto(settings.layout, width, height, settings.scale, settings.rows, scroll, 1.0F,
+                                            metrics, width, 0.0F, kSettingsTabCount);
+                    scroll = std::clamp(scroll, 0.0F, settings.layout.maxScroll);
+                }
+            }
+        }
+    }
+    followSettingsSliderDrag();
     layoutSettingsDropDown();
 }
 
@@ -454,7 +559,23 @@ void App::buildSettingsWindowScene(const RECT& client) {
         panel.tabs.emplace_back(settingsTabName(static_cast<SettingsTab>(tab)));
         panel.tabGlyphs.push_back(settingsTabGlyph(static_cast<SettingsTab>(tab)));
     }
-    panel.tab = static_cast<int>(settingsTab_);
+    // While the search finds, no tab is chosen and the results have their
+    // own heading.
+    const bool searching = settingsSearching();
+    panel.tab = searching ? -1 : static_cast<int>(settingsTab_);
+    panel.heading = searching ? L"Search results" : L"";
+    panel.search = settingsSearchRow().field;
+    // The row of a result chosen, lit and then fading out.
+    panel.flashRow = -1;
+    panel.flash = 0.0F;
+    if (settings.reveal && settings.reveal->row >= 0) {
+        const ULONGLONG now = GetTickCount64();
+        if (now < settings.reveal->until) {
+            panel.flashRow = settings.reveal->row;
+            panel.flash = std::clamp(static_cast<float>(settings.reveal->until - now) / static_cast<float>(kRevealFadeMs),
+                                     0.0F, 1.0F);
+        }
+    }
     panel.switchCaptions.clear();
     panel.hotKind = settings.hotKind;
     panel.hotRow = settings.hotRow;
@@ -612,6 +733,8 @@ void App::settingsWindowPress(POINT local) {
     auto& settings = settingsWindow_;
     settingsWindowCancelPress();
     settings.released.reset();
+    settings.pressedSlider.reset();
+    settings.pressClosedList = false;
     settings.pointer = local;
     settings.pointerInside = true;
     const auto capture = [&] {
@@ -620,8 +743,10 @@ void App::settingsWindowPress(POINT local) {
     if (settings.dropDown) {
         // The list is a window of its own: a press here only closes it, as
         // one off a list box's does -- on its own box too, which would
-        // otherwise open it again.
+        // otherwise open it again. The quick click after it is a press
+        // (WM_LBUTTONDBLCLK).
         closeSettingsDropDown();
+        settings.pressClosedList = true;
         settingsWindowHover();
         return;
     }
@@ -629,15 +754,37 @@ void App::settingsWindowPress(POINT local) {
     // A press anywhere but on a spin box's number sets what was typed into
     // one, as a box losing the keyboard does, and then does its own.
     if (hit.kind != PanelHitKind::Field) endSpinEdit(true);
+    // And one anywhere but on the search box takes the typing from it,
+    // leaving what it holds.
+    if (hit.kind != PanelHitKind::Search && hit.kind != PanelHitKind::SearchClear) blurSettingsSearch();
     switch (hit.kind) {
     case PanelHitKind::Field:
         // A spin box's number: typed into from here.
         beginSpinEdit(hit.row, static_cast<float>(local.x));
         return;
+    case PanelHitKind::Search:
+        // The search box: typed into from here, the caret where it fell. A
+        // key box stops waiting, as at any click (activateSettingsHit): this
+        // press is the click, and what is typed next is the search's.
+        keyCapture_.reset();
+        focusSettingsSearch(static_cast<float>(local.x));
+        return;
     case PanelHitKind::Slider:
         settings.drag = SettingsWindow::Drag::Slider;
         settings.dragRow = hit.row;
         settings.dragPart = hit.part;
+        // What the row is, not only where, for the drag to find it again
+        // (followSettingsSliderDrag).
+        if (hit.row >= 0 && hit.row < static_cast<int>(settings.rows.size())) {
+            const auto& row = settings.rows[static_cast<std::size_t>(hit.row)];
+            settings.dragId = row.id;
+            settings.dragParam = row.param;
+            settings.dragPane =
+                row.video >= 0 ? static_cast<int>(paneForPosition(static_cast<std::size_t>(row.video))) : -1;
+        }
+        // What it is, for the double-click that may follow: the rows are
+        // built again every frame.
+        settings.pressedSlider = panelRepeatControl(hit, settings.rows);
         capture();
         settingsWindowMove(local, true);
         return;
@@ -653,6 +800,7 @@ void App::settingsWindowPress(POINT local) {
         settings.pressArmed = true;
         break;
     case PanelHitKind::Close:
+    case PanelHitKind::SearchClear:
     case PanelHitKind::Tab:
     case PanelHitKind::Toggle:
     case PanelHitKind::Segment:
@@ -676,7 +824,7 @@ void App::settingsWindowPress(POINT local) {
         return;
     }
     settings.pressPoint = local;
-    settings.pressScroll = settingsTabScroll_[static_cast<std::size_t>(settingsTab_)];
+    settings.pressScroll = settingsScroll();
     capture();
     // A spin box's arrow steps at the press, as Windows' own do, and again
     // while it is held there; it is never a drag of the content.
@@ -878,6 +1026,36 @@ void App::endSpinEdit(bool apply) {
     if (spinBoxValue(edit.id) != typed) setSpinBoxValue(edit.id, typed);
 }
 
+void App::followSettingsSliderDrag() {
+    auto& settings = settingsWindow_;
+    if (settings.drag != SettingsWindow::Drag::Slider) return;
+    const int was = settings.dragRow;
+    settings.dragRow = -1;
+    for (std::size_t i = 0; i < settings.rows.size() && i < settings.layout.rows.size(); ++i) {
+        const PanelRow& row = settings.rows[i];
+        if (row.id != settings.dragId ||
+            (row.kind != PanelRowKind::Slider && row.kind != PanelRowKind::Equalizer)) continue;
+        if (settings.dragPane >= 0) {
+            // A video's row: the same video, whatever its place is now.
+            if (row.video < 0) continue;
+            const std::size_t pane = paneForPosition(static_cast<std::size_t>(row.video));
+            if (static_cast<int>(pane) != settings.dragPane || !sources_[pane]) continue;
+        } else if (row.video >= 0 || row.param != settings.dragParam) {
+            continue;
+        }
+        // A band is read against its column's place up and down the window:
+        // at another place among the rows it would jump to wherever the
+        // pointer now stands against it, at the release too. Its drag sets
+        // nothing more; letting the button go ends it as any other.
+        if (row.kind == PanelRowKind::Equalizer && static_cast<int>(i) != was) {
+            settings.dragId = SettingId::None;
+            return;
+        }
+        settings.dragRow = static_cast<int>(i);
+        return;
+    }
+}
+
 void App::settingsWindowMove(POINT local, bool leftDown) {
     auto& settings = settingsWindow_;
     settings.pointer = local;
@@ -887,9 +1065,12 @@ void App::settingsWindowMove(POINT local, bool leftDown) {
         settingsWindowHover();
         return;
     }
-    float& scroll = settingsTabScroll_[static_cast<std::size_t>(settingsTab_)];
+    float& scroll = settingsScroll();
     switch (settings.drag) {
     case SettingsWindow::Drag::Slider:
+        // Its row as the rows stand, and for a video's row the video it was
+        // pressed on: one may have closed since the rows were built.
+        followSettingsSliderDrag();
         if (settings.dragRow >= 0 && settings.dragRow < static_cast<int>(settings.layout.rows.size()) &&
             settings.dragRow < static_cast<int>(settings.rows.size())) {
             const auto index = static_cast<std::size_t>(settings.dragRow);
@@ -949,6 +1130,8 @@ void App::settingsWindowRelease(POINT local) {
         const bool slider = settings.drag == SettingsWindow::Drag::Slider;
         settings.drag = SettingsWindow::Drag::None;
         settings.dragRow = settings.dragPart = -1;
+        settings.dragId = SettingId::None;
+        settings.dragParam = settings.dragPane = -1;
         if (settings.window && GetCapture() == settings.window) ReleaseCapture();
         if (slider) {
             scheduleAppSettingsSave();
@@ -962,12 +1145,20 @@ void App::settingsWindowRelease(POINT local) {
     const int part = settings.pressedPart;
     const SettingId id = settings.pressedId;
     const int param = settings.pressedParam;
+    // A press on no control -- the blank, a heading, a row's label, a greyed
+    // row -- is armed with no kind (settingsWindowPress, Sheet).
+    const bool sheetPress = settings.pressArmed && kind == PanelHitKind::None;
     settings.pressedKind = PanelHitKind::None;
     settings.pressedRow = settings.pressedPart = -1;
     settings.pressedId = SettingId::None;
     settings.pressedParam = -1;
     settings.pressArmed = false;
     if (settings.window && GetCapture() == settings.window) ReleaseCapture();
+    // Let go without having become a scroll, it is a click too, and ends a
+    // key box's wait as a click on a control does (activateSettingsHit). Not
+    // the release that follows a double-click's second click, which pressed
+    // nothing: the box the first click made wait goes on waiting.
+    if (sheetPress) keyCapture_.reset();
     if (kind == PanelHitKind::None || spun) return;
     const PanelHit hit = settingsWindowHitAt(local);
     if (hit.kind != kind || hit.row != row || hit.part != part) return;
@@ -988,6 +1179,8 @@ void App::settingsWindowCancelPress() {
     stopSettingsSpin();
     settings.drag = SettingsWindow::Drag::None;
     settings.dragRow = settings.dragPart = -1;
+    settings.dragId = SettingId::None;
+    settings.dragParam = settings.dragPane = -1;
     settings.pressedKind = PanelHitKind::None;
     settings.pressedRow = settings.pressedPart = -1;
     settings.pressedId = SettingId::None;
@@ -1016,7 +1209,7 @@ void App::scrollSettingsWindow(int wheelDelta) {
         }
         return;
     }
-    float& scroll = settingsTabScroll_[static_cast<std::size_t>(settingsTab_)];
+    float& scroll = settingsScroll();
     scroll = std::clamp(scroll - static_cast<float>(wheelDelta) / WHEEL_DELTA * 56.0F * settingsWindow_.scale, 0.0F,
                         settingsWindow_.layout.maxScroll);
 }
@@ -1031,7 +1224,16 @@ void App::activateSettingsHit(const PanelHit& hit) {
         closeSettingsWindow();
         return;
     case PanelHitKind::Tab:
-        if (hit.part >= 0 && hit.part < kSettingsTabCount) selectSettingsTab(static_cast<SettingsTab>(hit.part));
+        // A tab chosen ends a search, which stood in its place.
+        if (hit.part >= 0 && hit.part < kSettingsTabCount) {
+            clearSettingsSearch(true);
+            selectSettingsTab(static_cast<SettingsTab>(hit.part));
+        }
+        return;
+    case PanelHitKind::SearchClear:
+        // Emptied, the box keeps the typing for what comes next.
+        clearSettingsSearch(false);
+        focusSettingsSearch(-1.0F);
         return;
     case PanelHitKind::DropDown:
         openSettingsDropDown(hit.row);
@@ -1132,6 +1334,16 @@ void App::layoutSettingsDropDown() {
         PanelMenu menu;
         for (std::size_t i = 0; i < row.options.size(); ++i) {
             menu.option(static_cast<unsigned>(i + 1), row.options[i], row.selected == static_cast<int>(i));
+        }
+        // A press is on what its line said: lines that changed under it -- a
+        // card or display come or gone between the press and its release --
+        // leave it choosing nothing.
+        if (open.pressed >= 0) {
+            const auto pressed = static_cast<std::size_t>(open.pressed);
+            if (pressed >= menu.items.size() || pressed >= open.items.size() ||
+                menu.items[pressed].label != open.items[pressed].label) {
+                open.pressed = -1;
+            }
         }
         open.items = std::move(menu.items);
     }
@@ -1359,7 +1571,12 @@ void App::settingsDropDownKey(WPARAM key) {
 
 bool App::settingsWindowShortcut(WPARAM key, LPARAM lParam, bool alt) {
     if (keyActionFor(keyBindings_, keyChordOf(key, alt)) == KeyAction::Back) {
-        if (!(lParam & (1LL << 30))) closeSettingsWindow();
+        // Back from a search's results is to the tab; from a tab, the
+        // window is put away.
+        if (!(lParam & (1LL << 30))) {
+            if (!settingsWindow_.search.text.empty()) clearSettingsSearch(true);
+            else closeSettingsWindow();
+        }
         return true;
     }
     return runShortcut(key, lParam, alt);
@@ -1389,6 +1606,312 @@ LRESULT App::settingsWindowFrameHit(POINT screen) const {
     case WindowFrameHit::TopRight: return HTTOPRIGHT;
     default: return HTCLIENT;
     }
+}
+
+// ---------------------------------------------------------------------------
+// The search
+
+bool App::settingsSearching() const { return !panelSearchQuery(settingsWindow_.search.text).empty(); }
+
+float& App::settingsScroll() {
+    return settingsSearching() ? settingsWindow_.searchScroll
+                               : settingsTabScroll_[static_cast<std::size_t>(settingsTab_)];
+}
+
+std::vector<PanelRow> App::buildSettingsSearchRows(const std::wstring& query,
+                                                   std::vector<SettingsWindow::SearchResult>& results) const {
+    results.clear();
+    std::vector<PanelRow> found;
+    const std::wstring step = L" \x203A ";
+    // A tab's rows as it shows them, each under the header over it; with
+    // `video` set, only those of that video's card.
+    const auto look = [&](SettingsTab tab, const std::vector<PanelRow>& rows, int video) {
+        std::wstring header;
+        for (const auto& row : rows) {
+            if (row.kind == PanelRowKind::Header) {
+                header = row.label;
+                continue;
+            }
+            if (video >= 0 && row.video != video) continue;
+            if (!panelSearchable(row) || !panelSearchMatches(row, query)) continue;
+            PanelRow line;
+            line.kind = PanelRowKind::Item;
+            line.id = SettingId::SettingsSearchResult;
+            line.param = static_cast<int>(results.size());
+            line.crumb = true;
+            line.label = settingsTabName(tab) + step + (header.empty() ? std::wstring() : header + step) +
+                         panelSearchName(row, query);
+            line.hint = row.hint;
+            // A video's setting says whose by its tag, as on its card.
+            if (row.video >= 0) {
+                line.video = row.video;
+                line.videoTag = true;
+            }
+            found.push_back(std::move(line));
+            results.push_back({tab, row.id, row.param, row.label, row.video});
+        }
+    };
+    for (int index = 0; index < kSettingsTabCount; ++index) {
+        const auto tab = static_cast<SettingsTab>(index);
+        const auto rows = buildSettingsTabRows(tab, -1);
+        look(tab, rows, -1);
+        // A tab that shows one video's card at a time: the others' too,
+        // each from the tab as it shows that one.
+        const auto header = std::find_if(rows.begin(), rows.end(),
+                                         [](const PanelRow& row) { return row.id == SettingId::SettingsVideo; });
+        if (header == rows.end()) continue;
+        for (std::size_t part = 0; part < header->tileParams.size(); ++part) {
+            if (static_cast<int>(part) == header->selected) continue;
+            const int video = header->tileParams[part];
+            look(tab, buildSettingsTabRows(tab, video), video);
+        }
+    }
+    if (found.empty()) {
+        PanelRowAppender add(found);
+        add.note(L"No setting has \x201C" + panelSearchQuery(settingsWindow_.search.text) + L"\x201D in its name, "
+                 L"what it says, its choices or its keys.");
+        found.back().offCard = true;
+    }
+    return found;
+}
+
+PanelRow App::settingsSearchRow() const {
+    const auto& settings = settingsWindow_;
+    PanelRow row;
+    row.kind = PanelRowKind::TextField;
+    row.field.edit = settings.search;
+    textFieldClamp(row.field.edit);
+    row.field.placeholder = L"Find a setting";
+    row.field.magnifier = true;
+    row.field.clearable = true;
+    row.field.focused = settings.searchFocused;
+    // Solid just after a key, then blinking at the system's rate, and only
+    // while the window has the keyboard.
+    const UINT blink = GetCaretBlinkTime();
+    const ULONGLONG since = GetTickCount64() - settings.searchCaretTick;
+    row.field.caretShown = settings.searchFocused && settings.window && GetFocus() == settings.window &&
+                           (blink == 0 || blink == INFINITE || (since / blink) % 2 == 0);
+    return row;
+}
+
+PanelRowGeometry App::settingsSearchGeometry() const {
+    PanelRowGeometry geometry;
+    geometry.row = geometry.control = settingsWindow_.layout.search;
+    geometry.trailing = settingsWindow_.layout.searchClear;
+    return geometry;
+}
+
+void App::focusSettingsSearch(float x) {
+    auto& settings = settingsWindow_;
+    TextFieldState& field = settings.search;
+    textFieldClamp(field);
+    const bool already = settings.searchFocused;
+    settings.searchFocused = true;
+    // A press once it has the typing puts the caret where it fell, measured
+    // as the painter draws the text (estimated where no font is ready).
+    if (already && x >= 0.0F && settings.layout.search.visible()) {
+        const PanelRow row = settingsSearchRow();
+        const OverlayRect box = panelTextFieldTextBox(row, settingsSearchGeometry(), settings.scale);
+        const auto widthOf = [&](std::size_t count) {
+            const std::wstring part = field.text.substr(0, std::min(count, field.text.size()));
+            const float measured = settings.overlay.measureText(part, OverlayTextStyle::Body, settings.scale);
+            return measured > 0.0F || part.empty() ? measured : panelTextWidthEstimate(part) * settings.scale;
+        };
+        const float scroll = textFieldScroll(widthOf(field.caret), widthOf(field.text.size()), box.width,
+                                             panelTextFieldCaretWidth(settings.scale));
+        textFieldMoveTo(field, textFieldIndexAt(field.text, x - box.x + scroll, widthOf), false);
+    } else if (!already) {
+        // Taking the typing, all of it chosen, so what is typed looks anew.
+        textFieldSelectAll(field);
+    }
+    settings.searchCaretTick = GetTickCount64();
+    settingsSearchSyncIme();
+    settingsSearchPlaceIme();
+}
+
+void App::blurSettingsSearch() {
+    auto& settings = settingsWindow_;
+    if (!settings.searchFocused) return;
+    settings.searchFocused = false;
+    settings.searchHighSurrogate = L'\0';
+    // What the input method was composing goes with the typing.
+    if (settings.window) {
+        if (HIMC context = ImmGetContext(settings.window)) {
+            ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            ImmReleaseContext(settings.window, context);
+        }
+    }
+    if (settings.searchSystemCaret) {
+        DestroyCaret();
+        settings.searchSystemCaret = false;
+    }
+    settingsSearchSyncIme();
+}
+
+void App::clearSettingsSearch(bool blur) {
+    auto& settings = settingsWindow_;
+    if (blur) blurSettingsSearch();
+    if (settings.search.text.empty()) return;
+    settings.search = {};
+    settingsSearchEdited();
+}
+
+void App::settingsSearchEdited() {
+    auto& settings = settingsWindow_;
+    // New text, new results from their top; a result lit before is done.
+    settings.searchScroll = 0.0F;
+    settings.reveal.reset();
+    settings.searchCaretTick = GetTickCount64();
+}
+
+void App::settingsSearchKey(WPARAM key, bool ctrl, bool shift) {
+    auto& settings = settingsWindow_;
+    if (!settings.searchFocused) return;
+    TextFieldState& field = settings.search;
+    textFieldClamp(field);
+    const std::wstring before = field.text;
+    const auto apply = [&](TextFieldEdit edit) {
+        // The clipboard is read for a paste only.
+        const std::wstring pasted =
+            edit == TextFieldEdit::Paste ? textFieldPasted(fieldClipboard(settings.window)) : std::wstring();
+        std::wstring copied;
+        textFieldApplyEdit(field, edit, false, pasted, copied);
+        fieldSetClipboard(copied, settings.window);
+    };
+    switch (key) {
+    case VK_LEFT: textFieldStep(field, -1, ctrl, shift); break;
+    case VK_RIGHT: textFieldStep(field, 1, ctrl, shift); break;
+    case VK_HOME: textFieldMoveTo(field, 0, shift); break;
+    case VK_END: textFieldMoveTo(field, field.text.size(), shift); break;
+    case VK_BACK: textFieldErase(field, -1, ctrl); break;
+    case VK_DELETE:
+        // Shift+Delete cuts, as in Windows' edit box.
+        if (shift && !ctrl && textFieldHasSelection(field)) apply(TextFieldEdit::Cut);
+        else textFieldErase(field, 1, ctrl);
+        break;
+    case VK_INSERT:
+        if (ctrl && !shift) apply(TextFieldEdit::Copy);
+        else if (shift && !ctrl) apply(TextFieldEdit::Paste);
+        break;
+    case 'A':
+        if (ctrl) apply(TextFieldEdit::SelectAll);
+        break;
+    case 'C':
+        if (ctrl) apply(TextFieldEdit::Copy);
+        break;
+    case 'X':
+        if (ctrl) apply(TextFieldEdit::Cut);
+        break;
+    case 'V':
+        if (ctrl) apply(TextFieldEdit::Paste);
+        break;
+    case VK_ESCAPE:
+        // Emptied, back to the tab, and the keys are shortcuts again; the
+        // window stays.
+        clearSettingsSearch(true);
+        return;
+    default:
+        break;
+    }
+    if (field.text != before) settingsSearchEdited();
+    settings.searchCaretTick = GetTickCount64();
+    settingsSearchPlaceIme();
+}
+
+void App::settingsSearchCharacter(wchar_t character) {
+    auto& settings = settingsWindow_;
+    // A character past the first 65536 comes as the two halves of its
+    // surrogate pair, which go in together or not at all, as a box's.
+    const wchar_t high = std::exchange(settings.searchHighSurrogate, L'\0');
+    if (!settings.searchFocused) return;
+    // Backspace, Enter, Esc and Ctrl's letters come as characters too,
+    // after the keys that acted on them.
+    if (character < 0x20 || character == 0x7F) return;
+    if (textFieldHighSurrogate(character)) {
+        settings.searchHighSurrogate = character;
+        return;
+    }
+    const wchar_t pair[2]{high, character};
+    std::wstring_view typed(&character, 1);
+    if (textFieldLowSurrogate(character)) {
+        if (high == L'\0') return;
+        typed = std::wstring_view(pair, 2);
+    }
+    if (textFieldInsert(settings.search, typed)) settingsSearchEdited();
+    settings.searchCaretTick = GetTickCount64();
+    settingsSearchPlaceIme();
+}
+
+std::optional<OverlayRect> App::settingsSearchCaretBox() {
+    auto& settings = settingsWindow_;
+    if (!settings.searchFocused || !settings.layout.search.visible()) return std::nullopt;
+    const PanelRow row = settingsSearchRow();
+    const OverlayRect box = panelTextFieldTextBox(row, settingsSearchGeometry(), settings.scale);
+    const std::wstring& text = row.field.edit.text;
+    const auto widthOf = [&](std::size_t count) {
+        const std::wstring part = text.substr(0, std::min(count, text.size()));
+        const float measured = settings.overlay.measureText(part, OverlayTextStyle::Body, settings.scale);
+        return measured > 0.0F || part.empty() ? measured : panelTextWidthEstimate(part) * settings.scale;
+    };
+    const float caretWidth = panelTextFieldCaretWidth(settings.scale);
+    const float caretX = widthOf(row.field.edit.caret);
+    const float scroll = textFieldScroll(caretX, widthOf(text.size()), box.width, caretWidth);
+    const float height = 20.0F * settings.scale;
+    return OverlayRect{std::clamp(box.x + caretX - scroll, box.x, box.right()), box.y + (box.height - height) * 0.5F,
+                       caretWidth, height};
+}
+
+void App::settingsSearchPlaceIme() {
+    auto& settings = settingsWindow_;
+    const HWND window = settings.window;
+    if (!window || !settings.searchFocused || GetFocus() != window) return;
+    const auto caret = settingsSearchCaretBox();
+    if (!caret) return;
+    const POINT top{static_cast<LONG>(std::lround(caret->x)), static_cast<LONG>(std::lround(caret->y))};
+    const LONG height = std::max(1L, static_cast<LONG>(std::lround(caret->height)));
+    // A hidden system caret where the drawn one is: some input methods
+    // place their windows by it rather than by what they are told below.
+    if (!settings.searchSystemCaret) settings.searchSystemCaret = CreateCaret(window, nullptr, 1, height) != FALSE;
+    if (settings.searchSystemCaret) SetCaretPos(top.x, top.y);
+    HIMC context = ImmGetContext(window);
+    if (!context) return;
+    LOGFONTW font{};
+    font.lfHeight = -std::max(1L, static_cast<LONG>(std::lround(14.0F * settings.scale)));
+    font.lfCharSet = DEFAULT_CHARSET;
+    wcscpy_s(font.lfFaceName, L"Segoe UI");
+    ImmSetCompositionFontW(context, &font);
+    // Its own window composes at the caret, its candidates under it.
+    COMPOSITIONFORM composition{};
+    composition.dwStyle = CFS_POINT;
+    composition.ptCurrentPos = top;
+    ImmSetCompositionWindow(context, &composition);
+    CANDIDATEFORM candidate{};
+    candidate.dwIndex = 0;
+    candidate.dwStyle = CFS_CANDIDATEPOS;
+    candidate.ptCurrentPos = {top.x, top.y + height + static_cast<LONG>(std::lround(6.0F * settings.scale))};
+    ImmSetCandidateWindow(context, &candidate);
+    ImmReleaseContext(window, context);
+}
+
+void App::settingsSearchSyncIme() {
+    // On only while the search box has the typing: anywhere else in the
+    // window a letter is a shortcut or a key box's key (createSettingsWindow).
+    if (const HWND window = settingsWindow_.window) {
+        ImmAssociateContextEx(window, nullptr, settingsWindow_.searchFocused ? IACE_DEFAULT : 0);
+    }
+}
+
+void App::revealSettingsResult(int index) {
+    auto& settings = settingsWindow_;
+    if (index < 0 || static_cast<std::size_t>(index) >= settings.results.size()) return;
+    const SettingsWindow::SearchResult target = settings.results[static_cast<std::size_t>(index)];
+    // Its tab in place of the results, on the card of its video.
+    clearSettingsSearch(true);
+    if (target.video >= 0 && (target.tab == SettingsTab::Audio || target.tab == SettingsTab::Subtitles)) {
+        settingsVideo_ = target.video;
+    }
+    selectSettingsTab(target.tab);
+    settings.reveal = SettingsWindow::Reveal{target, false, -1, GetTickCount64() + kRevealMs};
 }
 
 }  // namespace quaddeck

@@ -37,6 +37,7 @@ void App::embyOpenSearch() {
     // (emby::searchableUnder says which do hold what they list).
     if (embyPages_.size() > 1 && embyPages_.back().kind == EmbyPage::Kind::Search) {
         embyCloseDetails();
+        embyResumeList();
     } else {
         EmbyPage page;
         page.kind = EmbyPage::Kind::Search;

@@ -10,8 +10,11 @@
 // and not sized. While it is up the player is disabled, as under a Windows
 // dialog, and goes on playing; the wheel scrolls only this window. Esc, its
 // close and Cancel give the deletion up; only Delete, pressed with the
-// pointer, goes on with it -- no key does. With no renderer it is state
-// alone: open or not, what it says, its layout and its hits, but no window.
+// pointer, goes on with it -- no key does -- and Delete takes no press
+// until the window has been up for the system's double-click time, 500 ms
+// at least (EmbyDeleteWindow::shownAt, embyDeleteConfirmArmed). With no
+// renderer it is state alone: open or not, what it says, its layout and
+// its hits, but no window.
 
 #include "App.hpp"
 #include "AppInternal.hpp"
@@ -33,6 +36,9 @@ namespace {
 constexpr wchar_t kEmbyDeleteWindowClass[] = L"QuadDeckEmbyDeleteWindow";
 // The share of the work area's height it grows to before its list scrolls.
 constexpr float kEmbyDeleteWindowTallest = 0.8F;
+// The least time the window is up before its Delete takes a press; a
+// double click's time when that is longer.
+constexpr ULONGLONG kEmbyDeleteArmMs = 500;
 
 }  // namespace
 
@@ -60,6 +66,8 @@ bool App::openEmbyDeleteWindow() {
         ShowWindow(window, SW_SHOW);
         SetForegroundWindow(window);
     }
+    // From here its Delete waits (embyDeleteConfirmArmed).
+    dialog.shownAt = GetTickCount64();
     return true;
 }
 
@@ -294,6 +302,11 @@ DeleteDialogHit App::embyDeleteWindowHitAt(POINT local) const {
     return deleteDialogHitTest(dialog.layout, static_cast<float>(local.x), static_cast<float>(local.y));
 }
 
+bool App::embyDeleteConfirmArmed(ULONGLONG now) const {
+    const auto& dialog = embyDeleteWindow_;
+    return dialog.open && now - dialog.shownAt >= std::max<ULONGLONG>(kEmbyDeleteArmMs, GetDoubleClickTime());
+}
+
 void App::embyDeleteWindowHover() {
     auto& dialog = embyDeleteWindow_;
     const DeleteDialogHit hit = dialog.pointerInside ? embyDeleteWindowHitAt(dialog.pointer) : DeleteDialogHit::None;
@@ -320,9 +333,14 @@ void App::embyDeleteWindowPress(POINT local) {
         dialog.thumbDrag = true;
         break;
     }
+    case DeleteDialogHit::Confirm:
+        // The window came up under a pointer that may have been in the
+        // middle of a click for the player: Delete, which cannot be undone,
+        // takes no press yet. Cancel and the close delete nothing.
+        if (!embyDeleteConfirmArmed(GetTickCount64())) return;
+        [[fallthrough]];
     case DeleteDialogHit::Close:
     case DeleteDialogHit::Cancel:
-    case DeleteDialogHit::Confirm:
         dialog.pressed = hit;
         break;
     default:

@@ -62,10 +62,6 @@ bool textSubtitleStream(const AVStream* stream) {
 // launch's arrival, for a launch bringing that video.
 constexpr ULONGLONG kExternalSubtitleWaitMs = 750;
 
-bool isSessionFile(const std::wstring& path) {
-    return _wcsicmp(std::filesystem::path(path).extension().c_str(), L".qdeck") == 0;
-}
-
 // A folder the list shows: not one Explorer hides, such as a drive's recycle
 // bin, and, walked for All videos, not a link to a folder elsewhere, which
 // can lead back above itself.
@@ -263,7 +259,7 @@ bool App::localListHolds(const std::wstring& path) const {
 void App::listLocalFolder(const std::wstring& directory, bool force) {
     if (directory.empty()) return;
     const bool sameFolder = sameLocalDirectory(directory, localDirectory_);
-    const bool flat = embyBrowser_.flat;
+    const bool flat = localFolderFlat(directory);
     // Read with the folders, the folder is not read for every video under
     // it, nor the other way round.
     if (!force && sameFolder && flat == localListRequestFlat_ &&
@@ -352,8 +348,10 @@ void App::applyLocalList(std::uint64_t serial, std::wstring directory, std::vect
         return;
     }
     // A folder row is its place among the folders: one pressed must not
-    // come to open another when a folder appears ahead of it.
-    if (folders != localFolders_ && settingsOpen_ && embyBrowserOpen_ && browserSource_ == BrowserSource::Local) {
+    // come to open another when a folder appears ahead of it. The chooser
+    // of a full deck shows no folder: a press on it stands.
+    if (folders != localFolders_ && !localPendingPlay_ && settingsOpen_ && embyBrowserOpen_ &&
+        browserSource_ == BrowserSource::Local) {
         panelPressArmed_ = false;
         pressedPanelKind_ = PanelHitKind::None;
     }
@@ -442,7 +440,8 @@ void App::applyLocalProbes(std::uint64_t serial, std::wstring directory,
 void App::orderLocalList() {
     const auto previous = std::move(localList_);
     localList_ = localEntries_;
-    orderLocalEntries(localList_, emby::sortKeyFromIndex(embyBrowser_.sort), embyBrowser_.descending,
+    const auto sort = localFolderSort(localDirectory_);
+    orderLocalEntries(localList_, emby::sortKeyFromIndex(sort.sort), sort.descending,
                       sessionSeed_ ^ std::hash<std::wstring>{}(localDirectory_));
     const bool sameOrder = previous.size() == localList_.size() &&
         std::equal(previous.begin(), previous.end(), localList_.begin(), [](const LocalEntry& left, const LocalEntry& right) {
@@ -450,7 +449,11 @@ void App::orderLocalList() {
         });
     // Lengths arrive asynchronously. A pressed index must not become a
     // different file before release when one of those lengths changes sort.
-    if (!sameOrder && settingsOpen_ && embyBrowserOpen_ && browserSource_ == BrowserSource::Local) {
+    // While the chooser of a full deck is up the rows name panes and Cancel,
+    // not files: a press on one stands, and its release checks the row's id
+    // and pane (releasePanelPress).
+    if (!sameOrder && !localPendingPlay_ && settingsOpen_ && embyBrowserOpen_ &&
+        browserSource_ == BrowserSource::Local) {
         panelPressArmed_ = false;
         pressedPanelKind_ = PanelHitKind::None;
     }
@@ -496,14 +499,54 @@ void App::retryLocalList() {
     listLocalFolder(localDirectory_, true);
 }
 
-// Shared with the Emby browser's All videos, as the view and the sort are:
-// the folder is read again for the other arrangement, from its top.
+FolderSort App::localFolderSort(const std::wstring& folder) const {
+    if (ownFolderSorts_) {
+        if (const auto* own = findFolderSort(folderSorts_, localFolderSortKey(folder))) return *own;
+    }
+    return lastChosenSort();
+}
+
+void App::localSetSort(int sort, const std::wstring& folder) {
+    sort = std::clamp(sort, 0, emby::kSortKeyCount - 1);
+    const auto key = emby::sortKeyFromIndex(sort);
+    const auto next = chosenFolderSort(localFolderSort(folder), sort, key != emby::SortKey::Random,
+                                       emby::sortDescendsByDefault(key));
+    // A hidden Emby page with no sort of its own shows the sort chosen last,
+    // which this is now; it is asked for again when it next shows, as an
+    // Emby choice made while hidden has it (embySetSort).
+    const bool embyPage = embyPages_.size() > 1;
+    const auto before = embyPage ? embyPageSort(embyPages_.back()) : FolderSort{};
+    embyBrowser_.sort = next.sort;
+    embyBrowser_.descending = next.descending;
+    recordFolderSort(folderSorts_, localFolderSortKey(folder), next);
+    if (embyPage && embyPageSort(embyPages_.back()) != before) {
+        if (embyDetails_) embyCloseDetails();
+        embyRetireHiddenList();
+    }
+}
+
+// Shared with the Emby browser's All videos, as the view is, unless each
+// folder keeps its own, as the sort is: the folder is read again for the
+// other arrangement, from its top.
 void App::localSetFlat(bool flat) {
-    if (flat == embyBrowser_.flat) return;
+    if (flat == localFolderFlat(localDirectory_)) return;
+    const bool embyPage = embyPageAcceptsFlat();
+    const bool embyBefore = embyPage && embyPageFlat(embyPages_.back());
+    // The folder's own while each folder keeps its own, and the one chosen
+    // last, which every folder shows with the switch off.
+    if (ownFolderSorts_) recordFolderFlat(folderFlats_, localFolderSortKey(localDirectory_), flat);
     embyBrowser_.flat = flat;
-    // The Emby page behind this list asks for the choice when it next shows.
-    if (embyPageAcceptsFlat()) embyRetireHiddenList();
+    // The Emby page behind this list asks for the choice when it next shows,
+    // where it is the page's too.
+    if (embyPage && embyPageFlat(embyPages_.back()) != embyBefore) embyRetireHiddenList();
     listLocalFolder(localDirectory_);
+}
+
+bool App::localFolderFlat(const std::wstring& folder) const {
+    // A folder never switched to All videos shows its folders, whatever was
+    // chosen last elsewhere.
+    if (ownFolderSorts_) return folderShownFlat(folderFlats_, localFolderSortKey(folder));
+    return embyBrowser_.flat;
 }
 
 void App::localToolbarAction(int part) {
@@ -515,16 +558,19 @@ void App::localToolbarAction(int part) {
         return;
     }
     if (part == 2) {
-        localSetFlat(!embyBrowser_.flat);
+        localSetFlat(!localFolderFlat(localDirectory_));
         return;
     }
-    const auto key = emby::sortKeyFromIndex(embyBrowser_.sort);
+    const auto key = emby::sortKeyFromIndex(localFolderSort(localDirectory_).sort);
     const int selected = std::max(0, localSortChoice(key));
     PanelMenu menu;
     for (int choice = 0; choice < kLocalSortCount; ++choice) {
         menu.option(static_cast<unsigned>(choice + 1), localSortName(choice), choice == selected);
     }
-    openPanelMenu(std::move(menu), SettingId::LocalToolbar, part, -1, [this](unsigned command) {
+    openPanelMenu(std::move(menu), SettingId::LocalToolbar, part, -1, [this, folder = localDirectory_](unsigned command) {
+        // Chosen later: a video ending may have moved the list to another
+        // folder, whose own sort this choice is not.
+        if (ownFolderSorts_ && folder != localDirectory_ && !sameLocalDirectory(folder, localDirectory_)) return;
         // The checked key chosen again reverses it; Random reshuffles.
         // sortListBy saves for itself.
         if (command >= 1 && command <= kLocalSortCount) {
@@ -609,9 +655,10 @@ void App::localPlayItem(const std::wstring& path, const std::vector<LocalEntry>&
                 legacy.queue.push_back(LocalEntry{legacyPath});
                 const std::uint64_t serial = ++localQueueLoadSerial_;
                 legacy.queueLoadSerial = serial;
-                const auto sort = emby::sortKeyFromIndex(embyBrowser_.sort);
-                const bool descending = embyBrowser_.descending;
                 const std::wstring directory = localDirectory(legacyPath);
+                const auto folderSort = localFolderSort(directory);
+                const auto sort = emby::sortKeyFromIndex(folderSort.sort);
+                const bool descending = folderSort.descending;
                 const auto seed = sessionSeed_ ^ std::hash<std::wstring>{}(directory);
                 std::thread([queue = mainQueue_, this, path = legacyPath, directory, serial, sort, descending, seed] {
                     auto entries = scanLocalFolder(directory);
@@ -635,14 +682,17 @@ void App::localPlayItem(const std::wstring& path, const std::vector<LocalEntry>&
     // Unlike Emby resolution, a local source can enable audio during open.
     // Clear only this bit first so an Add can never start an audible voice.
     if (add) setAudioMask(audioMask_ & ~(1U << pane));
+    // Before the file opens: opening it sets its sound's tempo from the
+    // speed (prepareSourceAudio), and put back to 1x only afterwards, a file
+    // played after a video at 2x sounded an octave low for its whole length.
+    startDelays_[pane] = 0.0;
+    playbackRates_[pane] = 1.0;
+    audio_.setRate(pane, 1.0F);
     openSource(pane, file);
     LocalPanePlayback state;
     state.queue = std::move(capturedQueue);
     state.addedMuted = add || retainedMute;
     localPanes_[pane] = std::move(state);
-    startDelays_[pane] = 0.0;
-    playbackRates_[pane] = 1.0;
-    audio_.setRate(pane, 1.0F);
     // The unchanged master clock/barrier carries All pause. A separate
     // pane pause here would survive the viewer's later All Play action.
     sourcePaused_[pane] = false;
@@ -1030,8 +1080,9 @@ void App::processExternalFiles() {
         }
         std::vector<LocalEntry> queue;
         const bool queueCached = localListHolds(path);
-        const auto queueSort = emby::sortKeyFromIndex(embyBrowser_.sort);
-        const bool queueDescending = embyBrowser_.descending;
+        const auto folderSort = localFolderSort(localDirectory(path));
+        const auto queueSort = emby::sortKeyFromIndex(folderSort.sort);
+        const bool queueDescending = folderSort.descending;
         if (queueCached) {
             queue = localList_;
         } else {
@@ -1093,9 +1144,32 @@ void App::localCancelReplacement() {
     localPendingPlay_.reset();
     panelPressArmed_ = false;
     pressedPanelKind_ = PanelHitKind::None;
+    // A drag of the chooser's content or of its thumb goes with it: what
+    // stands there next -- the list it covered, or no sheet at all -- is not
+    // what was grabbed, and is not scrolled by it.
+    if (controlDrag_ == ControlDrag::PanelScroll || controlDrag_ == ControlDrag::PanelScrollbar) endControlDrag(false);
+    if (external) embyAskRetiredList();
     // Dropping only this batch leaves later independently accepted launches
     // intact. Their next chooser is created by a later frame, never here.
     if (external) completeExternalBatch();
+}
+
+void App::localWithdrawExternalChooser() {
+    if (!localPendingPlay_ || !localPendingPlay_->external) return;
+    settingsOpen_ = localPendingPlay_->sheetOpen;
+    embyBrowserOpen_ = localPendingPlay_->browserOpen;
+    embyBrowserByEdge_ = localPendingPlay_->browserByEdge;
+    browserSource_ = localPendingPlay_->browserSource;
+    settingsScroll_ = localPendingPlay_->scroll;
+    localPendingPlay_.reset();
+    panelPressArmed_ = false;
+    pressedPanelKind_ = PanelHitKind::None;
+    // A drag of its content or of its thumb goes with it, as when it is
+    // cancelled: the sheet put back is not what was grabbed.
+    if (controlDrag_ == ControlDrag::PanelScroll || controlDrag_ == ControlDrag::PanelScrollbar) endControlDrag(false);
+    // The batch stays at the file the chooser was for: the next pass of
+    // processExternalFiles opens it in a pane freed meanwhile, or asks
+    // again.
 }
 
 void App::localConfirmReplacement(std::size_t pane) {
@@ -1112,6 +1186,7 @@ void App::localConfirmReplacement(std::size_t pane) {
     localPendingPlay_.reset();
     panelPressArmed_ = false;
     pressedPanelKind_ = PanelHitKind::None;
+    if (pending.external) embyAskRetiredList();
     if (pending.external) {
         if (const int existing = externalLocalPane(pending.path); existing >= 0) {
             focusExternalPane(static_cast<std::size_t>(existing));
@@ -1287,24 +1362,29 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
     const PanelMetrics metrics;
     const float innerWidth = std::max(0.0F, sheetWidth - 2.0F * metrics.pad * uiScale_);
 
+    // The way there dim, the folder bright, as the Emby browser's crumb.
     add.header(localDirectory_.empty() ? std::wstring(L"Folder") : localFolderCrumb(localDirectory_));
+    rows.back().crumb = true;
     // Up stays away at the top of a drive or a share, the others in their
-    // places.
+    // places; toolbars as the Emby browser's, Up and Refresh their arrows.
     add.buttons(SettingId::LocalNav,
-                {localParentFolder(localDirectory_).empty() ? L"" : L"\x2191 Up", L"Emby\x2026", L"Refresh"})
-        .buttonMinWidth = kEmbyNavButtonWidth;
+                {localParentFolder(localDirectory_).empty() ? L"" : L"\x2191", L"Emby\x2026", L"\x21BB"})
+        .toolbar = true;
     {
-        const auto key = emby::sortKeyFromIndex(embyBrowser_.sort);
+        const auto folderSort = localFolderSort(localDirectory_);
+        const auto key = emby::sortKeyFromIndex(folderSort.sort);
         std::wstring sort = localSortName(std::max(0, localSortChoice(key)));
-        if (key != emby::SortKey::Random) sort += embyBrowser_.descending ? L" \x2193" : L" \x2191";
+        if (key != emby::SortKey::Random) sort += folderSort.descending ? L" \x2193" : L" \x2191";
         // Sort opens its drop-down; Thumbnails and All videos switch at once,
         // lit while they are on, as the Emby browser's filters do.
         PanelRow& toolbar = add.buttons(SettingId::LocalToolbar, {L"Thumbnails", sort + L" \x25BE", L"All videos"});
-        toolbar.buttonsOn = {embyBrowser_.view != 0, false, embyBrowser_.flat};
+        toolbar.buttonsOn = {embyBrowser_.view != 0, false, localFolderFlat(localDirectory_)};
+        toolbar.toolbar = true;
     }
     // The folder, the way around and the view stay under the header while
     // the list scrolls, as in the Emby browser.
     for (auto& row : rows) row.pinned = true;
+    const std::size_t pinnedRows = rows.size();
     // The folders of a folder listed with them; every video under it lists
     // none.
     const std::size_t folders = localListFlat_ ? 0 : localFolders_.size();
@@ -1333,6 +1413,9 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
                      L" are listed. Open a folder further in for the rest.");
         }
     }
+    // What the folder says above its list is about all of it: a list on
+    // cards (browserListOnCards) has it on none.
+    for (std::size_t index = pinnedRows; index < rows.size(); ++index) rows[index].offCard = true;
 
     // The folder is not made row by row: a run says where its rows go and
     // which files they name, and fillLocalRowContent gives a row its text,

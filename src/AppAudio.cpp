@@ -453,9 +453,12 @@ void App::appendAudioMenu(PanelMenu& menu) const {
     PanelMenu outputs;
     outputs.option(CmdAudioOutputFirst, L"Windows default  (" + audioOutputName(defaultAudioOutput_) + L")",
                    audioSettings_.deviceId.empty());
+    // Kept for the command the menu returns, as a pane's audio tracks are.
+    audioMenuOutputs_.clear();
     for (std::size_t index = 0; index < audioOutputs_.size() && index + 1 < kAudioOutputMenuLimit; ++index) {
         outputs.option(CmdAudioOutputFirst + static_cast<unsigned>(index + 1), audioOutputs_[index].name,
                        audioOutputs_[index].id == audioSettings_.deviceId);
+        audioMenuOutputs_.push_back(audioOutputs_[index]);
     }
     if (!audioSettings_.deviceId.empty() && !audioOutputListed(audioSettings_.deviceId)) {
         outputs.option(CmdAudioOutputFirst + static_cast<unsigned>(kAudioOutputMenuLimit - 1),
@@ -520,9 +523,15 @@ bool App::handleAudioCommand(unsigned command, int pane) {
     const bool validPane = pane >= 0 && pane < static_cast<int>(kMaxPanes);
     const auto index = validPane ? static_cast<std::size_t>(pane) : std::size_t{0};
     if (command >= CmdAudioOutputFirst && command <= CmdAudioOutputLast) {
+        // The output the menu's line named, not the one now at its place;
+        // one that has gone since is not chosen.
         const std::size_t choice = command - CmdAudioOutputFirst;
         if (choice == 0) chooseAudioOutput({});
-        else if (choice - 1 < audioOutputs_.size()) chooseAudioOutput(audioOutputs_[choice - 1].id);
+        else if (choice - 1 < audioMenuOutputs_.size()) {
+            const AudioDeviceInfo& output = audioMenuOutputs_[choice - 1];
+            if (audioOutputListed(output.id)) chooseAudioOutput(output.id);
+            else showNotice(output.name + L" is not connected");
+        }
     } else if (command == CmdAudioSpeakersStereo || command == CmdAudioSpeakersDevice) {
         setAudioDeviceChannels(command == CmdAudioSpeakersDevice);
     } else if (command == CmdAudioEqualizer) {
@@ -587,7 +596,7 @@ bool App::handleAudioKey(KeyAction action) {
 // ---------------------------------------------------------------------------
 // The Audio tab
 
-void App::appendAudioSettingsRows(std::vector<PanelRow>& rows) const {
+void App::appendAudioSettingsRows(std::vector<PanelRow>& rows, int chosenVideo) const {
     PanelRowAppender add(rows);
     // A volume, muted from the button at its end.
     const auto volume = [&](SettingId id, int param, const std::wstring& label, float value01,
@@ -596,10 +605,8 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows) const {
         row.trailingToggle = true;
         row.trailingOn = muted;
     };
-    const auto withKey = [&](const std::wstring& label, KeyAction action) {
-        const std::wstring key = shortcut(action);
-        return key.empty() ? label : label + L"  (" + key + L")";
-    };
+    // The key that does what the row does, in a cap after its label.
+    const auto keyed = [&](KeyAction action) { rows.back().keys = shortcutKeys({action}); };
 
     // The rail spans what the volume may reach; its value is the level.
     volume(SettingId::MasterVolume, -1, L"Volume", audio_.volume() / maxMasterVolume(), percent(audio_.volume()),
@@ -613,21 +620,26 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows) const {
                            static_cast<float>(kAudioMaxVolumeMost - kAudioMaxVolumeLeast);
     rows.back().hint = L"From 100% to 200%. Past 100% the sound is amplified, and a limiter keeps it from clipping.";
 
-    // Each video's own: whether it is heard, how loud, which of its tracks
-    // and how late against its picture, named in its colour.
-    bool videos = false;
+    // A video's own, on a card under its tag: whether it is heard, how
+    // loud, which of its tracks and how late against its picture. One card
+    // at a time, the one the Videos header's switch shows.
+    std::vector<int> videos;
     for (std::size_t position = 0; position < kMaxPanes; ++position) {
+        if (sources_[paneForPosition(position)]) videos.push_back(static_cast<int>(position));
+    }
+    const int shownVideo = panelShownVideo(videos, chosenVideo);
+    if (shownVideo >= 0) {
+        panelVideosHeader(add, videos, shownVideo);
+        const auto position = static_cast<std::size_t>(shownVideo);
         const auto pane = paneForPosition(position);
-        if (!sources_[pane]) continue;
-        if (!videos) add.header(L"Videos");
-        videos = true;
-        const int video = static_cast<int>(position);
-        const std::wstring name = L"V" + std::to_wstring(position + 1);
-        add.toggle(SettingId::PaneAudio, video, withKey(name + L" sound", static_cast<KeyAction>(
-                       static_cast<std::size_t>(KeyAction::AudioV1) + position)), audioPaneEnabled(pane));
+        const int video = shownVideo;
+        add.toggle(SettingId::PaneAudio, video, L"Sound", audioPaneEnabled(pane));
+        keyed(static_cast<KeyAction>(static_cast<std::size_t>(KeyAction::AudioV1) + position));
         rows.back().video = video;
+        rows.back().videoTag = true;
+        rows.back().newCard = true;
         rows.back().hint = L"Several videos can be heard at once.";
-        volume(SettingId::PaneVolume, video, name + L" volume", audio_.paneVolume(pane), percent(audio_.paneVolume(pane)),
+        volume(SettingId::PaneVolume, video, L"Volume", audio_.paneVolume(pane), percent(audio_.paneVolume(pane)),
                audio_.paneMuted(pane));
         rows.back().video = video;
         std::vector<std::wstring> tracks;
@@ -637,12 +649,12 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows) const {
             tracks.push_back(audioTrackLabel(track));
         }
         const bool any = !tracks.empty();
-        add.choice(SettingId::PaneAudioTrack, video, name + L" audio track",
+        add.choice(SettingId::PaneAudioTrack, video, L"Audio track",
                    std::move(tracks), chosen, true);
         rows.back().value = L"No audio track";
         rows.back().enabled = any;
         rows.back().video = video;
-        add.buttons(SettingId::PaneAudioDelay, video, name + L" sound timing", {L"Earlier", L"Later", L"In step"},
+        add.buttons(SettingId::PaneAudioDelay, video, L"Sound timing", {L"Earlier", L"Later", L"In step"},
                     audioDelayText(audioDelays_[pane]), paneLogicallyLoaded(pane));
         rows.back().video = video;
         rows.back().hint = L"Its sound against its picture, 50 ms a press.";
@@ -662,8 +674,8 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows) const {
             outputs.push_back(audioSettings_.deviceName + L"  (not connected)");
             selected = static_cast<int>(outputs.size() - 1);
         }
-        add.choice(SettingId::AudioDevice, -1, withKey(L"Output device", KeyAction::AudioOutputNext), std::move(outputs),
-                   selected, true);
+        add.choice(SettingId::AudioDevice, -1, L"Output device", std::move(outputs), selected, true);
+        keyed(KeyAction::AudioOutputNext);
     }
     {
         std::wostringstream playing;
@@ -681,7 +693,8 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows) const {
                            L"kept from clipping.";
             }
         }
-        add.note(playing.str());
+        // Under the device, what it plays on.
+        rows.back().description = playing.str();
     }
     add.choice(SettingId::AudioSpeakers, -1, L"Speakers",
                {L"Stereo", L"Every speaker  (" + std::to_wstring(audio_.deviceChannelCount()) + L")"},
@@ -693,14 +706,14 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows) const {
     rows.back().hint = L"For an output that is late itself, such as Bluetooth headphones: 50 ms a press.";
 
     add.header(L"Sound");
-    add.toggle(SettingId::AudioNormalize, -1, withKey(L"Normalize loudness", KeyAction::Normalizer),
-               audioSettings_.effects.normalize);
+    add.toggle(SettingId::AudioNormalize, -1, L"Normalize loudness", audioSettings_.effects.normalize);
+    keyed(KeyAction::Normalizer);
     rows.back().hint = L"Quiet and loud videos come out at much the same level.";
     {
         std::vector<std::wstring> strengths;
         for (int strength = 0; strength < kAudioStrengthCount; ++strength) strengths.emplace_back(audioStrengthLabel(strength));
-        add.choice(SettingId::AudioNightMode, -1, withKey(L"Night mode", KeyAction::NightMode), strengths,
-                   audioSettings_.effects.compression);
+        add.choice(SettingId::AudioNightMode, -1, L"Night mode", strengths, audioSettings_.effects.compression);
+        keyed(KeyAction::NightMode);
         rows.back().hint = L"Loud scenes are brought down and quiet speech up, for listening at low volume.";
         std::vector<std::wstring> modes;
         for (int mode = 0; mode < kAudioStereoModeCount; ++mode) {
@@ -710,8 +723,8 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows) const {
                    true);
         rows.back().hint = L"Swapped " + shortcut(KeyAction::SwapChannels) + L", voice removal " +
                            shortcut(KeyAction::VoiceRemoval) + L": what is in the middle cancels out.";
-        add.toggle(SettingId::AudioVoice, -1, withKey(L"Voice emphasis", KeyAction::VoiceEmphasis),
-                   audioSettings_.effects.voiceEmphasis);
+        add.toggle(SettingId::AudioVoice, -1, L"Voice emphasis", audioSettings_.effects.voiceEmphasis);
+        keyed(KeyAction::VoiceEmphasis);
         add.toggle(SettingId::AudioCrossfeed, -1, L"Headphone crossfeed", audioSettings_.effects.crossfeed);
         rows.back().hint = L"Each ear hears a little of the other side, as from speakers: less tiring on headphones.";
         add.choice(SettingId::AudioWidening, -1, L"Stereo widening", std::move(strengths), audioSettings_.effects.widening);
@@ -728,7 +741,8 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows) const {
     }
 
     add.header(L"Equalizer");
-    add.toggle(SettingId::Equalizer, -1, withKey(L"Use the equalizer", KeyAction::Equalizer), audioSettings_.effects.equalizer);
+    add.toggle(SettingId::Equalizer, -1, L"Use the equalizer", audioSettings_.effects.equalizer);
+    keyed(KeyAction::Equalizer);
     {
         std::vector<std::wstring> presets;
         for (const auto& preset : kEqualizerPresets) presets.emplace_back(preset.name);

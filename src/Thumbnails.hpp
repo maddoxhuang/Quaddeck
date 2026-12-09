@@ -6,7 +6,8 @@
 // Direct2D bitmaps of its own, which a lost device throws away while these
 // bytes stay. A failed fetch is kept as an empty entry so it is not asked
 // for again every frame. Beside the pictures it keeps the shape of the
-// videos they were taken from, which the Overlay draws them in.
+// videos they were taken from, which the Overlay draws them in. What it
+// pushes out, and what an earlier run showed, ImageDiskCache has on disk.
 
 #include <cmath>
 #include <cstddef>
@@ -15,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace quaddeck {
@@ -92,6 +94,7 @@ public:
         order_.clear();
         bytes_ = 0;
         shapes_.clear();
+        remembered_.clear();
     }
 
     // What an item's video looks like, as the server answered: kept apart
@@ -99,10 +102,32 @@ public:
     // An answer with no video in it is kept too, so it is asked once.
     void setVideoShape(const std::string& itemId, VideoShape shape) {
         if (itemId.empty()) return;
-        if (shapes_.size() >= kMaximumShapes && !shapes_.contains(itemId)) shapes_.clear();
+        if (shapes_.size() >= kMaximumShapes && !shapes_.contains(itemId)) {
+            shapes_.clear();
+            remembered_.clear();
+        }
         shapes_[itemId] = shape;
+        remembered_.erase(itemId);
     }
-    bool knowsVideoShape(const std::string& itemId) const { return shapes_.contains(itemId); }
+    // A shape remembered from an earlier run (ImageDiskCache): the item's
+    // pictures are drawn in it until the server answers, and it is no
+    // answer -- the item is still asked about, and what the server says
+    // replaces it. Nothing for an item already answered.
+    void rememberVideoShape(const std::string& itemId, VideoShape shape) {
+        if (itemId.empty() || shapes_.size() >= kMaximumShapes) return;
+        if (const auto known = shapes_.find(itemId); known != shapes_.end()) {
+            if (remembered_.contains(itemId)) known->second = shape;
+            return;
+        }
+        shapes_[itemId] = shape;
+        remembered_.insert(itemId);
+    }
+    bool knowsVideoShape(const std::string& itemId) const {
+        return shapes_.contains(itemId) && !remembered_.contains(itemId);
+    }
+    // Takes a remembered shape as the answer, the server having given
+    // none: the item is not asked about again. False when none is remembered.
+    bool settleRememberedShape(const std::string& itemId) { return remembered_.erase(itemId) != 0; }
     std::size_t videoShapes() const { return shapes_.size(); }
 
     // The width over height the picture under `key` is drawn at, given its
@@ -146,6 +171,8 @@ private:
 
     std::unordered_map<std::string, std::shared_ptr<const std::string>> entries_;
     std::unordered_map<std::string, VideoShape> shapes_;
+    // The items whose shape is only remembered, not yet answered.
+    std::unordered_set<std::string> remembered_;
     std::deque<std::pair<std::string, std::shared_ptr<const std::string>>> order_;
     std::size_t bytes_{};
 };

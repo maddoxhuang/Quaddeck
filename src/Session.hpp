@@ -3,6 +3,7 @@
 #include "AudioSettings.hpp"
 #include "Core.hpp"
 #include "EmbyLibraryPrefs.hpp"
+#include "FolderSorts.hpp"
 #include "KeyBindings.hpp"
 #include "VideoOutput.hpp"
 
@@ -74,10 +75,25 @@ struct AppSettings {
     VideoEnhancementSettings rtxVideo;
     EmbyBrowserPrefs embyBrowser;
     EmbyLibraryPrefs embyLibraries;
+    // Whether each folder shows the sort last chosen in it, rather than the
+    // one last chosen anywhere, and All videos only where it was turned on
+    // in it; and those folders' sorts and the folders shown as All videos,
+    // kept while off.
+    bool ownFolderSorts{};
+    FolderSorts folderSorts;
+    FolderFlats folderFlats;
     // Whether a right-click offers to delete a video from the Emby server.
     bool embyDelete{};
+    // Never RepeatList: that is InOrder with the list looping.
     PlayOrder playOrder{PlayOrder::InOrder};
+    bool loopList{};
     bool keyframeSeek{true};
+    // The seek bar: a thin line at the bottom while the controls are hidden,
+    // the time counted down to the end, and a picture of the point a rail
+    // would seek to under the pointer.
+    bool progressLine{};
+    bool remainingTime{};
+    bool seekThumbnails{true};
     SubtitleSettings subtitles;
     AudioSettings audio;
     VideoOutputSettings video;
@@ -197,7 +213,21 @@ inline bool readStyle(std::wistream& input, StyleState& state) {
 // defaults; a newer version it leaves alone.
 // 26 adds to the `embybrowser` line whether a person's page opens
 // information pages.
-inline constexpr int kAppSettingsVersion = 26;
+// 27 adds to the `playorder` line whether the list loops, the switch that
+// replaces the order "Repeat the list". An older file's "Repeat the list"
+// reads as "Next, then stop" with the list looping.
+// 28 adds the `seekbar` line: the progress line while the controls are
+// hidden, the remaining time and the seek thumbnails.
+// 29 adds to the `embybrowser` line the docked browser's width, as its edge
+// was dragged to; 0, and an older file, for a quarter of the window.
+// 30 adds the `foldersorts` line and its `foldersort` lines: whether each
+// folder keeps its own sort, and the sorts of those folders it was chosen
+// in, the most recent first, each folder named by a hash (FolderSorts.hpp).
+// 31 adds the `folderflats` line and its `folderflat` lines: the folders
+// shown as All videos while each folder keeps its own, the most recent
+// first, named as 30 names them. The switch is still the `foldersorts`
+// line's.
+inline constexpr int kAppSettingsVersion = 31;
 
 // The keys of the actions whose keys differ from their defaults, as
 // keyBindingsFrom takes them; nothing for keys that are not a table.
@@ -222,7 +252,10 @@ inline int appSettingsVersion(std::wistream& input) {
 }
 
 inline bool writeAppSettings(std::wostream& output, const AppSettings& state) {
-    if (!validateEmbyLibraryPrefs(state.embyLibraries)) return false;
+    if (!validateEmbyLibraryPrefs(state.embyLibraries) || !validateFolderSorts(state.folderSorts) ||
+        !validateFolderFlats(state.folderFlats)) {
+        return false;
+    }
     const auto keys = chosenKeys(state.keys);
     if (!keys) return false;
     output << L"QCONFIG " << kAppSettingsVersion << L'\n';
@@ -247,8 +280,10 @@ inline bool writeAppSettings(std::wostream& output, const AppSettings& state) {
     const auto browser = clampEmbyBrowserPrefs(state.embyBrowser);
     output << L"embybrowser " << browser.view << L' ' << browser.sort << L' ' << browser.descending
            << L' ' << browser.unplayed << L' ' << browser.flat << L' ' << browser.favorites
-           << L' ' << browser.personDetails << L'\n';
-    output << L"playorder " << static_cast<int>(state.playOrder) << L'\n';
+           << L' ' << browser.personDetails << L' ' << static_cast<int>(browser.dockWidth) << L'\n';
+    const bool repeatList = state.playOrder == PlayOrder::RepeatList;
+    output << L"playorder " << static_cast<int>(repeatList ? PlayOrder::InOrder : state.playOrder) << L' '
+           << (state.loopList || repeatList) << L'\n';
     output << L"keyframeseek " << state.keyframeSeek << L'\n';
     const auto subtitles = clampSubtitleSettings(state.subtitles);
     output << L"subtitles " << subtitles.shown << L' ' << subtitles.language << L' '
@@ -293,6 +328,17 @@ inline bool writeAppSettings(std::wostream& output, const AppSettings& state) {
     output << L"videocolor " << video.color.brightness << L' ' << video.color.contrast << L' '
            << video.color.saturation << L' ' << video.color.hue << L' ' << video.color.gamma << L'\n';
     output << L"embydelete " << state.embyDelete << L'\n';
+    output << L"seekbar " << state.progressLine << L' ' << state.remainingTime << L' '
+           << state.seekThumbnails << L'\n';
+    // In the order kept, the most recently chosen first; not sorted, so the
+    // order that decides which is forgotten survives a save.
+    output << L"foldersorts " << state.ownFolderSorts << L' ' << state.folderSorts.entries.size() << L'\n';
+    for (const auto& entry : state.folderSorts.entries) {
+        output << L"foldersort " << utf8ToWideText(entry.key) << L' ' << entry.sort.sort << L' '
+               << entry.sort.descending << L' ' << entry.sort.ownOrder << L'\n';
+    }
+    output << L"folderflats " << state.folderFlats.keys.size() << L'\n';
+    for (const auto& key : state.folderFlats.keys) output << L"folderflat " << utf8ToWideText(key) << L'\n';
     return writeStyle(output, state.style);
 }
 
@@ -309,9 +355,16 @@ inline bool readAppSettings(std::wistream& input, AppSettings& state) {
     state.rtxVideo = VideoEnhancementSettings{};
     state.embyBrowser = EmbyBrowserPrefs{};
     state.embyLibraries = EmbyLibraryPrefs{};
+    state.ownFolderSorts = false;
+    state.folderSorts = FolderSorts{};
+    state.folderFlats = FolderFlats{};
     state.embyDelete = false;
     state.playOrder = PlayOrder::InOrder;
+    state.loopList = false;
     state.keyframeSeek = true;
+    state.progressLine = false;
+    state.remainingTime = false;
+    state.seekThumbnails = true;
     state.audio = AudioSettings{};
     state.video = VideoOutputSettings{};
     state.keys = defaultKeyBindings();
@@ -365,12 +418,26 @@ inline bool readAppSettings(std::wistream& input, AppSettings& state) {
     // Older files predate the person page's switch; its titles open their
     // information pages as their libraries say.
     if (version >= 26 && !(input >> state.embyBrowser.personDetails)) return false;
+    // Older files predate the docked browser's edge; it is a quarter of the
+    // window.
+    if (version >= 29) {
+        int dockWidth{};
+        if (!(input >> dockWidth)) return false;
+        state.embyBrowser.dockWidth = static_cast<float>(dockWidth);
+    }
     state.embyBrowser = clampEmbyBrowserPrefs(state.embyBrowser);
     // Older files predate the playback order; a single video plays on in order.
     if (version >= 9) {
         int order{};
         if (!(input >> key) || key != L"playorder" || !(input >> order)) return false;
         state.playOrder = clampPlayOrder(order);
+        // Older files predate the switch; the list loops only where the
+        // order was "Repeat the list".
+        if (version >= 27 && !(input >> state.loopList)) return false;
+        if (state.playOrder == PlayOrder::RepeatList) {
+            state.playOrder = PlayOrder::InOrder;
+            state.loopList = true;
+        }
     }
     // Older files predate the choice; one video seeks to keyframes.
     if (version >= 10 && (!(input >> key) || key != L"keyframeseek" || !(input >> state.keyframeSeek)))
@@ -498,6 +565,52 @@ inline bool readAppSettings(std::wistream& input, AppSettings& state) {
     // Older files predate deleting from the server, which stays off.
     if (version >= 23) {
         if (!(input >> key) || key != L"embydelete" || !(input >> state.embyDelete)) return false;
+    }
+    // Older files predate the line: no progress line, the elapsed time and
+    // thumbnails.
+    if (version >= 28) {
+        if (!(input >> key) || key != L"seekbar" ||
+            !(input >> state.progressLine >> state.remainingTime >> state.seekThumbnails))
+            return false;
+    }
+    // Older files predate each folder's own sort: off, and none kept.
+    if (version >= 30) {
+        long long count{};
+        if (!(input >> key) || key != L"foldersorts" || !(input >> state.ownFolderSorts >> count) || count < 0 ||
+            count > static_cast<long long>(kMaxFolderSorts))
+            return false;
+        FolderSorts sorts;
+        sorts.entries.reserve(static_cast<std::size_t>(count));
+        for (long long index = 0; index < count; ++index) {
+            std::wstring name;
+            FolderSortEntry entry;
+            if (!(input >> key) || key != L"foldersort" ||
+                !(input >> name >> entry.sort.sort >> entry.sort.descending >> entry.sort.ownOrder))
+                return false;
+            entry.key = wideToUtf8Text(name);
+            sorts.entries.push_back(std::move(entry));
+        }
+        // A key, a sort or a folder twice that this build would not write.
+        if (!validateFolderSorts(sorts)) return false;
+        state.folderSorts = std::move(sorts);
+    }
+    // Older files predate each folder's own All videos: none kept, so every
+    // folder shows its folders while the switch is on.
+    if (version >= 31) {
+        long long count{};
+        if (!(input >> key) || key != L"folderflats" || !(input >> count) || count < 0 ||
+            count > static_cast<long long>(kMaxFolderFlats))
+            return false;
+        FolderFlats flats;
+        flats.keys.reserve(static_cast<std::size_t>(count));
+        for (long long index = 0; index < count; ++index) {
+            std::wstring name;
+            if (!(input >> key) || key != L"folderflat" || !(input >> name)) return false;
+            flats.keys.push_back(wideToUtf8Text(name));
+        }
+        // A key or a folder twice that this build would not write.
+        if (!validateFolderFlats(flats)) return false;
+        state.folderFlats = std::move(flats);
     }
     if (!readStyle(input, state.style) || !std::isfinite(state.volume)) return false;
     state.decode = static_cast<DecodeMode>(std::clamp(decode, 0, 2));

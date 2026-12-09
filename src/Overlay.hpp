@@ -16,6 +16,7 @@
 #include "DeleteDialog.hpp"
 #include "OverlayLayout.hpp"
 #include "PanelMenu.hpp"
+#include "SeekThumbnails.hpp"
 #include "SettingsPanel.hpp"
 #include "Thumbnails.hpp"
 
@@ -34,6 +35,28 @@
 #include <wrl/client.h>
 
 namespace quaddeck {
+
+// How far a rail has played, kept along the bottom edge as a thin line while
+// the controls are hidden (progressLineRect, progressLineLook).
+struct OverlayProgressLine {
+    // The whole line, its track; invisible for none.
+    OverlayRect track{};
+    float position01{};
+    float alpha{};
+    // The place whose colour fills it, -1 for the accent's.
+    int position{-1};
+};
+
+// A picture over a rail under the pointer (seekPreviewRects): the video's
+// keyframe at the point a seek there reaches, framed in its colour. The
+// frame stands empty while the picture is still being decoded.
+struct OverlaySeekPreview {
+    OverlayRect rect{};
+    std::shared_ptr<const SeekThumbnail> picture;
+    int position{-1};
+    // The pane it is of, whose bitmap is kept for it.
+    int pane{-1};
+};
 
 struct OverlayPaneScene {
     bool active{};
@@ -65,8 +88,14 @@ struct OverlayPaneScene {
     float position01{};
     // End of the NAS cache's buffered range, 0 when there is none.
     float buffered01{};
+    // Where the video's chapters begin along its rail, as shares of it.
+    std::vector<float> railMarks;
     bool railHot{};
     bool railDragging{};
+    // An Independent video's line along its own bottom edge.
+    OverlayProgressLine progressLine;
+    // Over its rail, above the time there.
+    OverlaySeekPreview railPreview;
     // The row's time.
     std::wstring timeText;
     // Over the rail while it is pointed at or dragged: the time there and
@@ -79,6 +108,13 @@ struct OverlayPaneScene {
     int pressedChip{-1};
     bool pillHot{};
     bool pillPressed{};
+    // Its Skip button (paneSkipButtonRect) and what it says; invisible
+    // while there is nothing to skip. Not part of the chrome: it shows
+    // whether or not the pointer moves.
+    OverlayRect skip{};
+    std::wstring skipText;
+    bool skipHot{};
+    bool skipPressed{};
     float volume01{1.0F};
     bool volumeHot{};
     bool volumeDragging{};
@@ -102,6 +138,9 @@ struct OverlayPaneScene {
 struct OverlayPanelScene {
     float alpha{};
     std::wstring title{L"Settings"};
+    // Small and dim after the title, on its line: how many the face holds
+    // ("4 sets"); empty for none. A sheet with tabs shows none.
+    std::wstring titleNote;
     PanelLayout layout{};
     std::vector<PanelRow> rows;
     // App's own layout and rows, which the scene points at rather than
@@ -117,6 +156,16 @@ struct OverlayPanelScene {
     // heads the rows.
     std::vector<std::wstring> tabs;
     int tab{-1};
+    // Heads the rows in place of a tab's caption while no tab is chosen:
+    // the settings window's search results. Empty for none.
+    std::wstring heading;
+    // The search box over the tabs, where the layout has one
+    // (PanelLayout::search): what it holds, its caret and its placeholder.
+    PanelTextField search;
+    // A row lit over its own face, fading as `flash` goes from 1 to 0: the
+    // setting a search result led to. -1 for none.
+    int flashRow{-1};
+    float flash{};
     // One icon a tab, beside its caption (settingsTabGlyph), drawn where the
     // icon face is installed; empty for none.
     std::wstring tabGlyphs;
@@ -137,6 +186,9 @@ struct OverlayPanelScene {
     int dragPart{-1};
     bool scrollbarHot{};
     bool scrollbarDragging{};
+    // The docked browser's edge under the pointer or being dragged: drawn
+    // in the accent, wider, as a grip (App::sheetEdgeAt).
+    bool edgeHot{};
     // The videos being played, where the list shows them, marked across the
     // scrollbar: sorted by `y`, those of one row side by side.
     std::vector<PanelScrollMark> scrollMarks;
@@ -233,6 +285,8 @@ struct OverlayScene {
     // it, by its place on the screen, as a share of the rail; negative for
     // none marked (no video there, or one that ends with the rail).
     PaneArray<float> seekEnds{-1.0F, -1.0F, -1.0F, -1.0F, -1.0F};
+    // While it is one video's own: where that video's chapters begin.
+    std::vector<float> seekMarks;
     // The Sync key: lit while the videos share one timeline.
     bool syncLinked{};
     // The video sets' key: lit while a set plays, and Previous and Next go
@@ -247,6 +301,11 @@ struct OverlayScene {
     float seekHoverX{-1.0F};
     std::wstring seekHoverText;
     std::wstring timeText;
+    // The bar's rail along the window's bottom edge while the bar is hidden.
+    OverlayProgressLine progressLine;
+    // Over its rail, above the time there: a picture for each video a seek
+    // there shows; those with no rectangle are not shown.
+    PaneArray<OverlaySeekPreview> seekPreviews{};
     int hotBarItem{-1};
     int pressedBarItem{-1};
 
@@ -278,6 +337,9 @@ struct OverlayScene {
 
     std::wstring notice;
     float noticeAlpha{};
+    // A level drawn in the notice after its text, 0 to 1, as the volume's;
+    // below 0 for none.
+    float noticeLevel{-1.0F};
 
     std::wstring tooltip;
     OverlayRect tooltipAnchor{};
@@ -344,6 +406,11 @@ public:
 
     // Opt-in wrapped notes use the same layout for measurement and paint.
     void measureWrappedNote(PanelRow& row, float rowWidth, float scale);
+
+    // A row's description wrapped `textWidth` wide, as it is painted
+    // (panelDescriptionTextWidth gives the width); left to its estimate where
+    // no font is ready.
+    void measureDescription(PanelRow& row, float textWidth, float scale);
 
     // A Choice or Buttons row's caption, label and value widths, in the
     // styles a compact row is drawn in, for panelCompactRow; left to its
@@ -472,6 +539,14 @@ private:
     // What is being played, or the tab being shown: tinted in the video's
     // colour with a bar at its left.
     void currentMark(const OverlayRect& box, int video, float alpha, float scale);
+    // A video's tag, "V1": a pill in its colour, its place in white. A note
+    // about one video starts with it, as does a row's label (PanelRow::
+    // videoTag) and the list's item being played.
+    void videoTag(const OverlayRect& box, int video, float alpha);
+    // A row's label in its box: the video's tag first, if it has one; then
+    // its words in `color`, and what it says in brackets after two spaces --
+    // a key, "(Alt+H)", or a word on it -- dim after them.
+    void rowLabel(const PanelRow& row, const OverlayRect& box, D2D1_COLOR_F color, float alpha, float scale);
     // A window's caption button: square, edge to edge, Close turning red.
     void captionButton(const OverlayRect& box, wchar_t code, const wchar_t* fallback, bool close, bool hot,
                        bool pressed, float alpha);
@@ -479,6 +554,9 @@ private:
     // is under the pointer or dragged.
     void scrollThumb(float right, float y, float height, bool active, float alpha, float scale);
     // Filled to the playhead in the accent, or in the video's colour.
+    // Chapter marks across a rail drawn with the same band and inset.
+    void railMarks(const OverlayRect& band, float inset, float thickness, const std::vector<float>& marks,
+                   float position01, float alpha);
     void rail(const OverlayRect& band, float inset, float thickness, float position01,
               float buffered01, bool showThumb, float thumbRadius, float alpha, int video = -1);
     // A rail standing up: 0 at the bottom, 1 at the top. The volume popup,
@@ -513,6 +591,9 @@ private:
     // `clear` (transparent) to `dark`.
     void fillScrim(const OverlayRect& band, float clear, float dark, float alpha);
     void drawPanes(const OverlayScene& scene);
+    void drawProgressLines(const OverlayScene& scene);
+    void progressLine(const OverlayProgressLine& line);
+    void seekPreview(const OverlaySeekPreview& preview, float alpha, float scale);
     void drawBar(const OverlayScene& scene);
     // The caption's scrim lies under the sheet; its title and buttons over it.
     void drawCaptionBand(const OverlayScene& scene);
@@ -595,6 +676,13 @@ private:
         std::vector<SubtitlePieceSurface> pieces;
     };
     PaneArray<SubtitleSurface> subtitleSurfaces_{};
+    // Each pane's seek preview as a bitmap, made again when its picture is
+    // another.
+    struct SeekPreviewSurface {
+        std::shared_ptr<const SeekThumbnail> source;
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
+    };
+    PaneArray<SeekPreviewSurface> seekPreviewSurfaces_{};
     // Decoded browser pictures by cache key; an entry with no bitmap
     // remembers bytes that would not decode. After every frame, shown sheet
     // or not, the least recently drawn go while they are past

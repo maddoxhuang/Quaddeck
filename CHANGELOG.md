@@ -2,6 +2,274 @@
 
 Public releases start at 1.0.0. See [README.md](README.md) for current usage and [ARCHITECTURE.md](ARCHITECTURE.md) for implementation and file-format details.
 
+## 1.8.0 (2026-12-09)
+
+This release adds what other Emby clients have and QuadDeck lacked: played
+marks, Next up and each library's latest on the home page, chapters, Skip
+intro and Skip credits, filters, and trailers, extras and similar titles on
+an information page. The browser keeps its pictures on disk and returns to
+a page with Back as it was left. The seek bar shows a picture of the point
+under the pointer, the list can loop, each folder can keep its own sort and
+All videos, and the settings window has a search box. Settings move to
+`QCONFIG 31`, which 1.7.0 and earlier cannot read; styles stay `QSTYLE 4`
+and video sets `QSETS 1`.
+
+### Seek bar and time
+
+- Show a picture of the point under the pointer above the time over the
+  bottom bar's seek bar or a pane's: the keyframe at or before that point,
+  160 wide (scaled with the interface), in the video's shape and rotation,
+  edged in its pane's colour. In a Linked group every video with a picture
+  at that moment shows one, side by side. Each pane decodes keyframes alone
+  in a separate software decoder that does not touch playback, maps HDR
+  simply to SDR, and lets the file go after about 10 seconds unused. Turn it
+  off with `Preview pictures over the seek bar` in `F5 → General`.
+- Add `Progress line at the bottom while the controls are hidden` in
+  `F5 → General`, off by default: a 2-pixel line along the window's lower
+  edge while the bar is hidden, one across the window for a single video or
+  a Linked group, one under each pane in Independent mode.
+- Thicken that line to 4 pixels for about 1.5 s after `←` or `→`, whether or
+  not it is on, under only the moved pane in Independent mode.
+- Draw a volume bar after the `Volume N%` notice.
+- Click the time on the bottom bar or a pane's strip to switch every time
+  between `0:42 / 10:00` and the time left, `0:42 / −9:18`. The window title
+  is unchanged.
+
+### Playback order
+
+- Add `Loop the list` under `When a video ends` in `F5 → Playback` and at the
+  end of the right-click menu's `When a video ends`: the last video is
+  followed by the first, Next on the last goes to the first and Previous on
+  the first to the last, for a folder, the F6 list, an Emby list and an Emby
+  series' episodes. With `Repeat it` the video still repeats and only the
+  manual steps wrap; with `Stop` or `Shuffle` only the manual steps change.
+- Stop at either end of a local folder or the F6 list with
+  `First video in the list` or `Last video in the list`, as Emby lists
+  already did, while `Loop the list` is off (the default). Local steps used
+  to wrap always; turn the switch on for that.
+- Drop `Repeat the list` from `When a video ends`: it was `Next, then stop`
+  with the list looping, and settings that chose it are read as exactly
+  that. The video sets keep their own `Repeat the list`, which the switch
+  does not affect.
+
+### Folders and sorting
+
+- Add `Each folder keeps its own sort and All videos` to `F5 → General`, off
+  by default. When on, each Emby library, folder, playlist, favorites page
+  and person page, and each local folder in F6, keeps the sort and
+  direction last chosen in it, and a playlist whether it is in its own
+  order; a folder never sorted shows the sort chosen last. Search results
+  use the sort chosen last, and series and seasons the server's order.
+- With the same switch, each local folder and each Emby library or folder
+  page keeps its own `All videos`: only folders where it was turned on list
+  every video beneath them, so going up from an expanded folder no longer
+  expands its parent, and F6 and Emby no longer share the choice. With the
+  switch off, F6 and Emby share one `All videos` as before.
+- Keep up to 1,000 sorted folders and 1,000 expanded ones, the most recently
+  chosen first, as hashes: no path, server or account is written. Turning
+  the switch off keeps them for when it is turned on again.
+- With the switch on, apply a sort key pressed while the browser shows no
+  folder to the playing local video's folder (the F6 folder where the F6
+  list holds it), and order the queue made by opening a video from
+  Explorer, and the previous and next file, by the folder's own sort.
+- Re-sort the F6 list when a sort is chosen in the Emby browser's Sort menu,
+  as a sort key already did, so the list, its steps and Explorer's queue
+  match its caption.
+- Leave queues in the server's own order alone when a sort key is pressed:
+  those played from a series, a season, an information page or the home
+  page's shelves, a whole series fetched for an episode played from no
+  list, and a playlist in its own order when the key is pressed on another
+  page. Next and Previous used to follow an order no page showed.
+- Sort a queue played from search results or a person's page within its
+  groups (movies, series, episodes, videos, photos), as its page shows them.
+- Take the server's order for a re-sorted playing list when its page comes
+  back in that sort and holds every entry, so Next keeps to the order the
+  page shows; a reply short of an entry is still refused.
+- Ask again for an Emby page a sort key changed under the chooser of a pane
+  to replace once the chooser closes; it used to stay empty until `Ctrl+E`.
+  The home page, the page sorted and the chooser itself keep their places.
+
+### Emby browsing
+
+- Mark a video, series or season played or unplayed: `Mark played` and
+  `Mark unplayed` in the browser's right-click menu, and a `✓` button on an
+  information page, lit when played. The list, the information page and the
+  playing queue change when the server confirms, and a series or season
+  marks its episodes.
+- List `Next up` (up to 12) under `Continue watching` on the home page, and
+  under the libraries a `Latest in <library>` shelf of the 6 newest items in
+  each movie, series, home video and mixed library. Empty shelves are not
+  shown. `Next up` is asked with every reading of the home page, the latest
+  shelves on opening it, on `↻` and at most every five minutes otherwise.
+- Show the home page as pictures always, each shelf in its own shape, as
+  Emby's own home page does: `Continue watching`, `Next up` and `Libraries`
+  as 16:9 tiles showing a backdrop, the movie and series libraries' latest
+  as 2:3 posters, and other libraries' latest in the shape most of their
+  pictures have. The home page has no `View` button and no line repeating
+  `Emby` under the title; other pages keep their `View`.
+- Name the signed-in account beside the sheet's title on the home page,
+  `Emby  user · server`, in place of its own line; other pages show their
+  count of videos there.
+- Add `Filter ▾` to a library's toolbar: `Genre`, `Year`, `Tag` and
+  `Studio` submenus list the values the library has, one of each may be
+  chosen together, and `Clear filters` removes them. The server filters,
+  together with the sort, `Unplayed` and `♥`; a library browsed by folder
+  lists the matching videos of every folder beneath it. The filter is not
+  saved.
+- List `Trailers` (trailer files stored with the title), `Special features`
+  and `More like this` (up to 12 similar movies and series) under the cast
+  on movie and series information pages. Trailers and extras play as
+  episodes do; a similar title opens its information page, and `←` goes
+  back through up to 16 of them. Trailers known only by an address, such as
+  a YouTube link, are not listed.
+- Show a season's episodes as 16:9 thumbnails on a series information page,
+  with the length, played mark or progress, favorite heart and the playing
+  pane's edge, the episode's number and name underneath, and `+ Add` on the
+  picture. Click to play or resume; `Play from beginning` and
+  `Add from beginning` are in the thumbnail's right-click menu. A series of
+  one season shows no season buttons.
+- Keep the browser's pictures on disk between runs in
+  `%LOCALAPPDATA%\QuadDeck\cache\emby-images`, a folder per server, up to
+  2 GB for all of them; past that the pictures shown least recently are
+  removed. A changed picture is fetched anew, signing out keeps them, and a
+  failed download is not kept. The shapes of videos whose pictures are
+  stretched are kept too, so they are drawn right at once.
+  `Emby pictures on disk` at the end of `F5 → General` shows what they take
+  and clears them with `Clear`.
+- Return with `Back` to a page as it was left, with its order, place and
+  later pages, without asking the server again; changes made since (a
+  favorite, a played mark, a deletion) show on it. A fixed-order list of up
+  to 2,000 items last asked for more than 30 seconds earlier is refreshed in
+  place afterwards, and at once when something was played or marked
+  meanwhile. Up to 40,000 items are kept over all pages. A changed sort,
+  filter or switch still asks again, at the place that was left.
+- Land `Back` on search results, and on long lists asked for again, where
+  they were left, asking at the length that was left (up to 20,000 items)
+  instead of the first 300.
+- Carry on, once an information page closes, with what it stopped: later
+  pages, a first page still to come, or a refresh. On the home page this
+  includes the libraries, latest shelves and subtitle marks.
+- Skip a title deleted on a page opened over another when going `Back`, and
+  take it out of the pages beneath; a played mark or favorite set on such a
+  page shows on the pages `Back` returns to.
+- Say a later page's failure under the list, where `Show more` was, with a
+  `Retry` that asks for that page alone.
+- Ask for no further pages of a long list under the chooser of a pane to
+  replace, and stop chasing a playing video through a list narrowed by
+  `Unplayed`, favorites or a filter it is no longer in.
+- Keep the known libraries when the home page's reply cannot be read, never
+  treat collections, playlists or the folders view as a movie's library,
+  and remember only movie and series libraries, the oldest forgotten first.
+  A large library could fill the memory and stop information pages opening
+  from favorites or a person's page.
+- Add up the presses of Previous and Next on an Emby video with no list (a
+  restored session, an `emby://` link) while the server finds its
+  neighbour, saying `Finding the next item…`, and stop at either end.
+- Let an episode that ended stay where it is when, while the next one is
+  found, it was dragged back, stopped or set to `Play one` or `Repeat one`.
+- Ask again about subtitles for the home page's shelves on `↻` and when the
+  home page is opened again.
+
+### Settings window, browser and video sets
+
+- Turn a setting of four or more options into a drop-down: `When a video
+  ends`, `Preferred language`, `Arrangement` and `Pixel shader`.
+- Write a setting's description in small text under its name, as Windows 11
+  does, with its control centred beside both, and its keys as key caps after
+  the name, following the keys chosen on the Keys tab.
+- Show one video's card at a time on the Audio and Subtitles tabs, under a
+  `Videos` header with `V1`, `V2`… in their colours to choose it. Both tabs
+  share the choice, which is not saved.
+- Add a `Find a setting` search box over the tabs. It lists every setting
+  whose name, description, options or keys hold the text, with its place
+  (`Audio › Sound › Night mode`), one per video for a video's setting; a
+  result opens its tab and video and flashes the row. Keys-tab actions and
+  keys are found too. Input methods work in the box only.
+- Title every group in the text's colour, bold, instead of the accent.
+- Tag a video's rows with its coloured `V1`… and a short name (`Sound`,
+  `Volume`, `Offset`), and edge every button.
+- Give the browser and F6 list the same look: a dim path with its last step
+  bright, the list's count beside the title, small edged toolbar buttons
+  (`←`, `↑`, `↻` and `♥` as glyphs) that fit more on a line, the list on a
+  rounded card, and the playing item marked with its pane's `V1` tag.
+- Drag the left edge of the docked browser or F6 list to change its width,
+  from 320 to two thirds of the window; the top item stays put and a
+  double-click restores a quarter of the window. The width is saved and
+  shared by both.
+- Title the video sets list `Video sets`, with the number of sets beside it
+  (it read `Emby`). `Add what plays`, `Import…` and `Export…` share a line,
+  and `When a set ends` has a line of its own whose button names the choice.
+  Each set stands on a card: its name with `Play` and `⋯`, a dim line with
+  its place, videos and arrangement, then each video after its coloured tag;
+  the playing set's card is edged in the accent.
+
+### Presses and clicks
+
+- End a key box's wait on the Keys tab at a click anywhere in the settings
+  window's content; a key pressed next was taken as that action's key.
+- Act on the quick click after one that closed a settings drop-down, and set
+  back a slider at a double-click only when the first click was pressed on
+  it.
+- Keep a settings slider's drag on the row and video it was pressed on, and
+  set nothing once that row is gone.
+- Choose the graphics card, full-screen display or audio output a list
+  line or `Audio → Output` menu line named, not the one now in its place
+  after a device came or went; a line whose text changed before the release
+  chooses nothing.
+- Ignore a press on a button whose caption changed before its release, such
+  as `Show more (N)` becoming `Loading more...`, and a pressed tile on an
+  information page whose title moved.
+- Keep a click held while the Emby home page is asked for again, and the
+  first click on the chooser of a pane to replace while its folder list
+  changes; end a drag on that chooser when it goes.
+- Give a double-click to what its first click was pressed on: the picture
+  under a bar or title strip that the first click brought up, a pane's
+  `Close` or `Skip`, the bar's fullscreen and the title strip's maximise
+  act once, and a click outside a floating panel only closes it.
+- Take no `Delete` in the Emby delete window until it has been up for the
+  system's double-click time, half a second at least.
+
+### Several videos
+
+- Import a `.qdeck` dropped on the window as video sets, as a double-click
+  and `Import…` do; it was opened as a video.
+- Start videos dropped into an empty window from 0:00, and play them, as
+  Open does; a file dropped after all videos were closed opened at the old
+  clock's time.
+- Clear the master A-B loop with the last video, or the only video's file.
+  With F6 or Emby videos there is no shared time: `[`, `]` and `\` set and
+  toggle the selected video's own A-B loop, and `Master A-B loop` is greyed.
+- Keep `Skip intro` and `Skip credits` still while the bar and a pane's strip
+  fade in, so a click on them no longer lands on Stop, Mute or Close.
+- Move the clock, not the offset, when the only video changes speed or
+  resumes from its own pause, so `Home` shows a picture at once.
+- Select the video shown alone with Solo from F6 or Emby videos, so the
+  keys act on it.
+- Send Linked F6 and Emby videos back to the start together with `Home` or
+  `R`, each to its offset.
+- Put an F6 pane back to 1x before its next file opens; the sound of a pane
+  that had been at 2x played an octave low.
+- Start a file opened or dropped beside F6 or Emby videos at its own 0:00.
+- Move a pane's offset and video set with its video when panes are swapped.
+- Keep a video set's sound on the pane chosen when the next set has a video
+  there, else on `V1`.
+- Keep the sheet open on the face asked for when `Ctrl+O` or the bar's video
+  sets button is pressed under the chooser of a pane to replace, and the
+  lists' places as they were. Keep a file opened from Explorer when the Emby
+  sign-in expires under that chooser, and open it in the pane that frees.
+- Put a page that arrives behind another face of the sheet at its own place,
+  without moving the face shown.
+
+### Settings files
+
+- Settings are `QCONFIG 31`: 27 adds `Loop the list` to the `playorder` line
+  (a saved `Repeat the list` is read as `Next, then stop` with the loop on),
+  28 the `seekbar` line, 29 the docked browser's width on the `embybrowser`
+  line, 30 the `foldersorts` and `foldersort` lines, and 31 the
+  `folderflats` and `folderflat` lines. 1.8.0 reads 1.7.0's `QCONFIG 26`;
+  1.7.0 and earlier cannot read 1.8.0's file. Styles stay `QSTYLE 4` and
+  video sets `QSETS 1`.
+
 ## 1.7.0 (2026-11-26)
 
 This release shows HDR10 and HLG video as HDR on an HDR display and

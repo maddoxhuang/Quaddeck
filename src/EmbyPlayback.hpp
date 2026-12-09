@@ -6,6 +6,7 @@
 #include "EmbyApi.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,7 +17,45 @@ struct PlaybackQueue {
     std::vector<Item> items;
     int cursor{-1};
     std::string page;
+    // The sort a key put the list in here, by QuadDeck's own reckoning,
+    // which is not always the server's (its random draw, its sort names):
+    // its page's first answer in that sort that still holds every entry,
+    // when it comes, is the exact order (sortedHereAs); one short of an
+    // entry is refused and leaves the mark. None for a list taken from a
+    // page or adopted.
+    std::optional<SortKey> sortedHere;
+    bool sortedHereDescending{};
 };
+
+// A list a sort key put in an order here takes its page's answer in that
+// order as its own, which adoptQueue's allowReorder lets it.
+inline bool sortedHereAs(const PlaybackQueue& queue, SortKey sort, bool descending) {
+    return queue.sortedHere == sort && (sort == SortKey::Random || queue.sortedHereDescending == descending);
+}
+
+// The page of a series' whole run of episodes, which Next and Previous take
+// from the server for an episode played from no list: one restored with
+// the session, or opened from an emby:// locator.
+inline std::string wholeSeriesPage(const std::string& seriesId) {
+    return "series-episodes:" + seriesId;
+}
+
+// A list in an order of the server's own, which no sort changes: a series'
+// (its seasons, or its whole run of episodes) or a season's, an
+// information page's (its season, extras, trailers and similar titles), or
+// the home page's (its list, its shelves and the resume row). A sort key
+// leaves a list taken from one in that order: re-sorted, Next would step
+// through an order its page never shows.
+inline bool queueHasFixedOrder(const std::string& page) {
+    return page == "home" || page == "resume" || page.starts_with("home:") || page.starts_with("series:") ||
+           page.starts_with("series-episodes:") || page.starts_with("season:") || page.starts_with("detail-");
+}
+
+// A search's results and a person's titles play in the sections they are
+// shown in (groupSearchResults), each section in the order chosen.
+inline bool queueShownInSections(const std::string& page) {
+    return page.starts_with("search:") || page.starts_with("person:");
+}
 
 inline PlaybackQueue takeQueue(const std::vector<Item>& list, int chosen, const std::string& page) {
     PlaybackQueue queue;

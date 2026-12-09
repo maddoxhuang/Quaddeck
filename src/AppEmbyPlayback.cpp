@@ -111,12 +111,13 @@ void App::embyRequestPlay(const emby::Item& item, const emby::PlaybackQueue& que
 
 void App::embyAddItem(int param) {
     if (embyLoading_ && !embyPages_.empty() && embyPages_.back().kind == EmbyPage::Kind::Search) return;
-    const auto& list = param < 0 ? embyResume_ : embyItems_;
-    const int index = param < 0 ? -param - 1 : param;
-    if (index < 0 || static_cast<std::size_t>(index) >= list.size()) return;
-    const auto item = list[static_cast<std::size_t>(index)];
+    std::size_t index = 0;
+    std::string page;
+    const auto* list = embyParamList(param, index, &page);
+    if (!list) return;
+    const auto item = (*list)[index];
     if (!emby::isPlayableVideo(item)) return;
-    embyRequestPlay(item, emby::takeQueue(list, index, param < 0 || embyPages_.empty() ? "resume" : embyPageKey(embyPages_.back())), true);
+    embyRequestPlay(item, emby::takeQueue(*list, static_cast<int>(index), page), true);
 }
 
 void App::embyCancelReplacement() {
@@ -124,6 +125,8 @@ void App::embyCancelReplacement() {
     settingsScroll_ = embyPendingPlay_->scroll;
     embyPendingPlay_.reset();
     panelPressArmed_ = false; pressedPanelKind_ = PanelHitKind::None;
+    // As localCancelReplacement: a drag of the chooser ends with it.
+    if (controlDrag_ == ControlDrag::PanelScroll || controlDrag_ == ControlDrag::PanelScrollbar) endControlDrag(false);
 }
 
 void App::embyConfirmReplacement(std::size_t pane) {
@@ -286,6 +289,8 @@ void App::embyItemArrived(std::uint64_t serial, const EmbyClient::Response& resp
                     item->indexNumber, item->productionYear};
     state.imageKey = emby::imageKey(*item, 400);
     state.runTimeTicks = item->runTimeTicks;
+    state.chapters = emby::shownChapters(item->chapters, item->runTimeTicks);
+    state.skip = emby::skipMarks(item->chapters, item->runTimeTicks);
     if (state.seriesId.empty()) state.seriesId = item->seriesId;
     state.seasonId = item->seasonId;
     if (state.parentId.empty()) state.parentId = item->parentId;
@@ -350,6 +355,11 @@ void App::embyStartResolved(std::size_t pane, const emby::Item& item, const emby
     state.playSessionId = info.playSessionId;
     state.streams = source->streams;
     if (source->runTimeTicks > 0) state.runTimeTicks = source->runTimeTicks;
+    // The version played has the last word on its chapters, where it names any.
+    if (!source->chapters.empty()) {
+        state.chapters = emby::shownChapters(source->chapters, state.runTimeTicks);
+        state.skip = emby::skipMarks(source->chapters, state.runTimeTicks);
+    }
     const auto session = emby_.session();
     const std::string streamPath = emby::streamPath(state.itemId, state.mediaSourceId, state.playSessionId);
     SourceOptions options;
@@ -429,25 +439,46 @@ void App::embyStartPhoto(std::size_t pane, const emby::Item& item) {
     updateControls();
 }
 
-void App::embyOpenAdjacent(std::size_t pane, int step, bool selectTarget) {
+void App::embyOpenAdjacent(std::size_t pane, int step, bool selectTarget, bool atEnd) {
     if (!embyPaneAccountMatches(pane)) return;
     const auto session = emby_.session();
     if (!session.signedIn()) return;
-    const auto& state = *embyPanes_[pane];
+    auto& state = *embyPanes_[pane];
+    // The server is already being asked for this item's neighbours: the
+    // press, or the end, adds to that question. Asked again, its answer
+    // would find the pane moved on by the first answer and be dropped.
+    if (state.neighbourStep && state.neighbourStep->serial == state.serial) {
+        auto& asked = *state.neighbourStep;
+        if (!atEnd) asked.step += step;
+        asked.atEnd = asked.atEnd || atEnd;
+        asked.selectTarget = asked.selectTarget || selectTarget;
+        // A key that waits says so; presses that cancelled out wait for
+        // nothing.
+        if (!atEnd && asked.step != 0) {
+            showNotice(asked.step > 0 ? L"Finding the next item\x2026" : L"Finding the previous item\x2026");
+        }
+        return;
+    }
     // The list the item was chosen from comes first: the browser's order,
     // search results included. Past its ends the server's neighbours take over.
+    // Its ends meet when the list loops.
     if (const int playing = embyPlaylistIndex(state.itemId, pane); playing >= 0) {
-        const long long next = static_cast<long long>(playing) + step;
-        if (next < 0 || next >= static_cast<long long>(state.queue.items.size())) {
+        const int next = stepFileIndex(playing, static_cast<int>(state.queue.items.size()), step, loopList_);
+        if (next < 0 || next == playing) {
             showNotice(step > 0 ? L"Last item in the list" : L"First item in the list");
             return;
         }
-        embyPlayFromPlaylist(static_cast<int>(next), pane, selectTarget);
+        embyPlayFromPlaylist(next, pane, selectTarget);
         return;
     }
     std::string path;
+    // The list taken is the page it plays from: a series' whole run is in
+    // the series' own order, which no sort key changes
+    // (emby::queueHasFixedOrder); a folder's videos have no page.
+    std::string page;
     if (!state.seriesId.empty()) {
         path = emby::episodesPath(state.seriesId, session.userId);
+        page = emby::wholeSeriesPage(state.seriesId);
     } else if (!state.parentId.empty()) {
         emby::ItemsQuery query;
         query.parentId = state.parentId;
@@ -461,9 +492,29 @@ void App::embyOpenAdjacent(std::size_t pane, int step, bool selectTarget) {
     }
     const std::string currentId = state.itemId;
     const std::uint64_t serial = state.serial;
-    emby_.request("GET", path, "", [this, serial, currentId, step, selectTarget](const EmbyClient::Response& response) {
+    // The keys count from the item playing; the end is asked beside them.
+    state.neighbourStep = EmbyPane::NeighbourStep{serial, atEnd ? 0 : step, atEnd, selectTarget};
+    emby_.request("GET", path, "", [this, serial, currentId, page](const EmbyClient::Response& response) {
         const auto found = embyPaneWithSerial(serial);
         if (!found) return;
+        const std::size_t target = *found;
+        // What was asked while the server was, taken now: whatever happens
+        // below, the next press asks again.
+        const auto asked = std::exchange(embyPanes_[target]->neighbourStep, std::nullopt);
+        if (!asked || asked->serial != serial) return;
+        int step = asked->step;
+        // Presses that cancelled out ask for nothing. The end, with no key
+        // beside it, goes on to the next only while it still would
+        // (embyEndStillAdvances): a video the viewer took back meanwhile
+        // stays theirs, the answer dropped quietly as runPendingFolderStep
+        // drops a local one. A key pressed while the end waits is asked
+        // for, and counts from the item that ended.
+        if (step == 0 && !(asked->atEnd && embyEndStillAdvances(target))) {
+            if (response.status == 401) embySessionExpired();
+            return;
+        }
+        if (step == 0) step = 1;
+        const bool selectTarget = asked->selectTarget;
         if (!response.ok) {
             showNotice(L"Emby: " + utf8ToWideText(response.error));
             if (response.status == 401) embySessionExpired();
@@ -475,7 +526,8 @@ void App::embyOpenAdjacent(std::size_t pane, int step, bool selectTarget) {
         for (auto& entry : list->items) {
             if (emby::isPlayableVideo(entry) || emby::isPhoto(entry)) playable.push_back(std::move(entry));
         }
-        const int next = emby::adjacentIndex(playable, currentId, step);
+        // The switch as it is when the server answers.
+        const int next = emby::adjacentIndex(playable, currentId, step, loopList_);
         if (next < 0) {
             showNotice(step > 0 ? L"Last item" : L"First item");
             return;
@@ -486,8 +538,8 @@ void App::embyOpenAdjacent(std::size_t pane, int step, bool selectTarget) {
             showNotice(L"Already open in V" + std::to_wstring(positionForPane(static_cast<std::size_t>(existing)) + 1));
             return;
         }
-        embyPlayItem(item, *found, false, false, selectTarget);
-        embyTakePlaylist(playable, next, *found);
+        embyPlayItem(item, target, false, false, selectTarget);
+        embyTakePlaylist(playable, next, target, page);
     });
 }
 

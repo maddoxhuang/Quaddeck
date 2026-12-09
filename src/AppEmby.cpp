@@ -113,7 +113,10 @@ void App::embyConfigure(const emby::Session& session) {
         embyCloseDetails();
         ++embyAccountSerial_;
         ++embyRequestSerial_;
+        embyReturnPlace_.reset();
+        embyListDropped_ = {};
         embyItemLibraries_.clear();
+        embyItemLibraryOrder_.clear();
         embyLibraryLookups_.clear();
         embyLibraryUnknown_.clear();
         // Those out are dropped by the account serial when they come.
@@ -130,6 +133,7 @@ void App::embyConfigure(const emby::Session& session) {
         // A favorite change still out was the old account's; its answer is
         // dropped by the account serial.
         embyFavoriteAsking_.clear();
+        embyPlayedAsking_.clear();
     }
     emby_.configure(session);
     embyImages_.setAccept("image/*");
@@ -141,14 +145,76 @@ void App::embyConfigure(const emby::Session& session) {
         embyImages_.clearPending();
         embyImagesInFlight_.clear();
         thumbnails_.clear();
+        // Nor are those on disk: each server has a folder of its own.
+        embyDiskReads_.clear();
+        embyNotOnDisk_.clear();
+        embyOpenImageCache();
     }
 }
 
-// The home page's account line; signed out, the sign-in page has its own.
-std::wstring App::embyStatusLine() const {
+void App::embyOpenImageCache() {
     const auto& session = emby_.session();
-    return L"Signed in as " + utf8ToWideText(session.userName) + L" on " +
-           utf8ToWideText(session.serverName.empty() ? session.serverUrl : session.serverName) + L".";
+    const auto scope = imagecache::scopeName(session.serverId, session.serverUrl);
+    if (embyImageCacheRoot_.empty() || !session.signedIn() || scope.empty()) {
+        embyImageCache_.close();
+        return;
+    }
+    embyImageCache_.open(embyImageCacheRoot_, scope,
+                         [this, account = embyAccountSerial_](const ImageDiskCache::Shapes& shapes) {
+        if (account != embyAccountSerial_) return;
+        for (const auto& [itemId, shape] : shapes) thumbnails_.rememberVideoShape(itemId, shape);
+    });
+}
+
+void App::embyMeasureImageCache() {
+    if (embyImageCacheRoot_.empty() || embyImageCacheMeasuring_ || embyImageCacheClearing_) return;
+    embyImageCacheMeasuring_ = true;
+    embyImageCache_.measure(embyImageCacheRoot_, [this](const ImageDiskCache::Usage& usage) {
+        embyImageCacheMeasuring_ = false;
+        // A clear asked for since says what is left itself.
+        if (!embyImageCacheClearing_) embyImageCacheUsage_ = usage;
+    });
+}
+
+std::wstring App::embyImageCacheNote() const {
+    const std::wstring what = L"Posters, thumbnails and backdrops kept between runs";
+    if (embyImageCacheClearing_) return what + L": clearing\x2026";
+    if (!embyImageCacheUsage_) return what + L".";
+    if (embyImageCacheUsage_->pictures == 0) return what + L": none now.";
+    return what + L": " + formatFileSize(embyImageCacheUsage_->bytes) + L" in " +
+           std::to_wstring(embyImageCacheUsage_->pictures) +
+           (embyImageCacheUsage_->pictures == 1 ? L" picture." : L" pictures.");
+}
+
+void App::embyClearImageCache() {
+    if (embyImageCacheRoot_.empty() || embyImageCacheClearing_) return;
+    embyImageCacheClearing_ = true;
+    // The pictures in memory stay shown; from here each is looked for on
+    // disk again when memory lets it go, found gone, and asked of the server.
+    embyImageCache_.clear(embyImageCacheRoot_, [this](const ImageDiskCache::Usage& left) {
+        embyImageCacheClearing_ = false;
+        embyImageCacheUsage_ = left;
+        showNotice(left.pictures == 0 ? L"Emby pictures cleared from disk"
+                                      : L"Some Emby pictures could not be removed from disk");
+    });
+}
+
+// Who is signed in and where, as the home page's title says it beside
+// "Emby": the account's name, then the server's -- its address where it
+// gave no name.
+std::wstring App::embyAccountText() const {
+    const auto& session = emby_.session();
+    const std::wstring user = utf8ToWideText(session.userName);
+    const std::wstring server = utf8ToWideText(session.serverName.empty() ? session.serverUrl : session.serverName);
+    return user.empty() || server.empty() ? user + server : user + L" \x00B7 " + server;
+}
+
+std::wstring App::embyTitleNote() const {
+    // The home page lists no one thing to count, and says whose it is.
+    if (emby_.session().signedIn() && !embyPendingPlay_ && !embyDetails_ && embyPages_.size() <= 1) {
+        return embyAccountText();
+    }
+    return embyListCountText();
 }
 
 bool App::embySignInPage() const {
@@ -244,6 +310,9 @@ void App::embySignIn(const std::string& serverUrl, const std::string& userName, 
     embyPages_.clear();
     embyItems_.clear();
     embyResume_.clear();
+    embyShelves_.clear();
+    embyFilterOptions_.clear();
+    embyLatestAskedTick_ = 0;
     embyViews_.clear();
     embyNote_ = L"Connecting to " + utf8ToWideText(session.serverUrl) + L"\x2026";
     embyNoteError_ = false;
@@ -343,6 +412,9 @@ void App::embyForgetAccount(bool logOut) {
     session.userId.clear();
     embyConfigure(session);
     embySaveAuth();
+    // Explorer's chooser goes first, so the face it covered decides below,
+    // and its file waits for the panes this account's videos just freed.
+    localWithdrawExternalChooser();
     // The sheet showing the browser closes: there is no settings face
     // behind it to fall back on any more.
     if (settingsOpen_ && embyBrowserOpen_) closeSettingsPanel();
@@ -350,6 +422,9 @@ void App::embyForgetAccount(bool logOut) {
     embyPages_.clear();
     embyItems_.clear();
     embyResume_.clear();
+    embyShelves_.clear();
+    embyFilterOptions_.clear();
+    embyLatestAskedTick_ = 0;
     embyViews_.clear();
     embyLoading_ = false;
     embyLoadingMore_ = false;
@@ -455,7 +530,10 @@ void App::embyReport(std::size_t pane, const char* kind, const std::string& even
     // What the list says of this video -- how far it was watched, when it
     // was last played -- has just changed on the server. The request goes
     // out behind the report, on the same queue.
-    if (stopped || what == "playing") embyWantRefresh(250);
+    if (stopped || what == "playing") {
+        embyListsChanged();
+        embyWantRefresh(250);
+    }
 }
 
 void App::embyReportStoppedAtExit() {
@@ -469,6 +547,7 @@ void App::embyTick() {
     emby_.pump();
     // The pictures' replies too; without this pump no thumbnail ever lands.
     embyImages_.pump();
+    embyImageCache_.pump();
     embySubtitles_.pump();
     localThumbnails_.pump();
     embyRefreshWhenDue(GetTickCount64());

@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cwchar>
+#include <filesystem>
 #include <iomanip>
 #include <optional>
 #include <sstream>
@@ -35,6 +36,11 @@ inline constexpr unsigned kMaximumSettingsSaveRetries = 1;
 // it, for the text boxes (AppTextFields.cpp) and a spin box's number.
 std::wstring clipboardText(HWND owner);
 void setClipboardText(HWND owner, const std::wstring& text);
+// A list of video sets, by its name: added to the sets wherever it is given,
+// never opened as a video.
+inline bool isSessionFile(const std::wstring& path) {
+    return _wcsicmp(std::filesystem::path(path).extension().c_str(), L".qdeck") == 0;
+}
 // The characters an Open dialog's path may take: the longest path Windows
 // has, not MAX_PATH, past which the dialog returns as if it were cancelled
 // and a file deep in its folders could not be picked at all.
@@ -274,6 +280,7 @@ enum ContextCommand : unsigned {
     CmdSubtitleCycle, CmdSubtitleLoad,
     CmdSubtitleEarlier, CmdSubtitleLater, CmdSubtitleSyncReset,
     CmdPlayOrderFirst, CmdPlayOrderLast = CmdPlayOrderFirst + kPlayOrderCount - 1,
+    CmdLoopList,
     CmdSubtitleFirst, CmdSubtitleLast = CmdSubtitleFirst + 63,
     CmdAudioTrackFirst, CmdAudioTrackLast = CmdAudioTrackFirst + 31,
     // An Emby item marked or unmarked as a favorite: a pane's, or the
@@ -306,6 +313,13 @@ enum ContextCommand : unsigned {
     // The browser item a right-click was on, or a pane's video, deleted
     // from the server.
     CmdEmbyDelete,
+    // The information page's episode a right-click was on, from its
+    // beginning: into the video the browser plays into, or added.
+    CmdEmbyPlayFromBeginning, CmdEmbyAddFromBeginning,
+    // The browser item a right-click was on, marked played or unplayed.
+    CmdEmbyPlayed,
+    // A chapter of a pane's video, by its place in the menu's list.
+    CmdChapterFirst, CmdChapterLast = CmdChapterFirst + 127,
     // A text box's right-click menu (AppTextFields.cpp), and a spin box's
     // in the settings window.
     CmdFieldCut, CmdFieldCopy, CmdFieldPaste, CmdFieldDelete, CmdFieldSelectAll
@@ -406,6 +420,22 @@ inline std::wstring formatTime(double seconds) {
     const int length = hours > 0 ? std::swprintf(text, std::size(text), L"%lld:%02lld:%02lld", hours, minutes, secs)
                                  : std::swprintf(text, std::size(text), L"%lld:%02lld", minutes, secs);
     return length > 0 ? std::wstring(text, static_cast<std::size_t>(length)) : std::wstring();
+}
+
+// The time left after `position`, counted down with a minus: "−9:18". In
+// the whole seconds the two times show, so 0:42 of 10:00 leaves 9:18 and
+// the two always add up. The media's own seconds, not the playing speed's.
+inline std::wstring remainingTimeText(double position, double duration) {
+    const double whole = std::floor(std::max(0.0, duration));
+    const double played = std::floor(std::clamp(position, 0.0, whole));
+    return L"\x2212" + formatTime(whole - played);
+}
+
+// A bar's or a strip's time: "0:42 / 10:00", or with the time left "0:42 /
+// −9:18" once the viewer has clicked it.
+inline std::wstring timeAndLengthText(double position, double duration, bool remaining) {
+    return formatTime(position) + L" / " +
+           (remaining ? remainingTimeText(position, duration) : formatTime(std::max(0.0, duration)));
 }
 
 inline SeekBarrier::AudioState barrierAudioState(AudioDecodeState state) {
