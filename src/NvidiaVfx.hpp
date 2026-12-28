@@ -21,30 +21,47 @@ public:
     NvidiaVfx(const NvidiaVfx&) = delete;
     NvidiaVfx& operator=(const NvidiaVfx&) = delete;
 
-    bool open(const std::filesystem::path& dllDir, int cudaDevice, int width, int height,
-              bool rgb10, bool wantVfg, bool wantDenoise) {
+    struct Format {
+        int width, height;
+        DXGI_FORMAT input;
+        bool generate, clean;
+        int outputWidth, outputHeight;
+        bool hdr;
+        bool scale() const { return outputWidth > width || outputHeight > height; }
+        DXGI_FORMAT output() const { return hdr ? DXGI_FORMAT_R10G10B10A2_UNORM : input; }
+        bool operator==(const Format&) const = default;
+    };
+
+    bool open(const std::filesystem::path& dllDir, int cudaDevice, const Format& f) {
         close();
         error_.clear();
-        if (!wantVfg && !wantDenoise) return false;
-        if (!dllDir.is_absolute() || width <= 0 || width > INT_MAX / 4 || height <= 0 || cudaDevice < 0) {
+        if (!f.generate && !f.clean) return false;
+        if (!dllDir.is_absolute() || f.width <= 0 || f.outputWidth > INT_MAX / 4 || f.height <= 0 ||
+            f.outputWidth < f.width || f.outputHeight < f.height || cudaDevice < 0 ||
+            (f.hdr && f.input != DXGI_FORMAT_R8G8B8A8_UNORM)) {
             error_ = "Invalid VFX configuration";
             return false;
         }
-        width_ = static_cast<unsigned>(width);
-        height_ = static_cast<unsigned>(height);
+        width_ = static_cast<unsigned>(f.width);
+        height_ = static_cast<unsigned>(f.height);
+        outputWidth_ = static_cast<unsigned>(f.outputWidth);
+        outputHeight_ = static_cast<unsigned>(f.outputHeight);
         if (!load(images_, dllDir, "NVCVImage.dll") ||
             !load(core_, dllDir, "NVVideoEffects.dll") || !bindApi()) return false;
-        const auto format = rgb10 ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM;
-        if (!check(fromDxgi_(format, &format_, &type_, &layout_), "Pixel format") ||
+        const bool rgb10 = f.input == DXGI_FORMAT_R10G10B10A2_UNORM;
+        if (!check(fromDxgi_(f.input, &input_.pixel, &input_.type, &input_.layout), "Pixel format") ||
+            !check(fromDxgi_(f.output(), &output_.pixel, &output_.type, &output_.layout), "Output pixel format") ||
             !check(setS32_(nullptr, "GPU", cudaDevice), "GPU")) return false;
-        for (auto& image : descriptors_) {
+        for (std::size_t i = 0; i < descriptors_.size(); ++i) {
             // Have NvCV allocate its own opaque descriptor. Drop its initial
             // 1-pixel CPU buffer before wrapping a borrowed CUDA pointer.
-            if (!check(createImage_(1, 1, format_, type_, layout_, 0, 1, &image), "Image descriptor"))
+            auto& image = descriptors_[i];
+            const auto& fmt = i == hdrOutput ? output_ : input_;
+            if (!check(createImage_(1, 1, fmt.pixel, fmt.type, fmt.layout, 0, 1, &image), "Image descriptor"))
                 return false;
             deallocImage_(image);
         }
-        if (wantVfg && load(vfgModule_, dllDir, "nvVFXVideoFrameGeneration.dll")) {
+        if (f.generate && load(vfgModule_, dllDir, "nvVFXVideoFrameGeneration.dll")) {
             if (!create(vfg_, "VideoFrameGeneration") ||
                 !check(setU32_(vfg_, "InputWidth", width_), "VFG width") ||
                 !check(setU32_(vfg_, "InputHeight", height_), "VFG height") ||
@@ -53,20 +70,50 @@ public:
                 !check(loadEffect_(vfg_), "VFG load") ||
                 !check(setU32_(vfg_, "FrameMultiplier", 0), "VFG timestep mode")) disable(vfg_);
         }
-        if (wantDenoise && load(ngxModule_, dllDir, "nvngx_vsr.dll") &&
-            load(vsrModule_, dllDir, "nvVFXVideoSuperRes.dll")) {
+        const bool haveVsr = (f.clean || f.scale()) && load(ngxModule_, dllDir, "nvngx_vsr.dll") &&
+            load(vsrModule_, dllDir, "nvVFXVideoSuperRes.dll");
+        if (f.clean && haveVsr) {
             if (!create(vsr_, "VideoSuperRes") ||
                 !check(setU32_(vsr_, "ImageEncodingMode", rgb10 ? 1u : 0u), "VSR encoding") ||
                 !check(setU32_(vsr_, "QualityLevel", 9), "VSR Denoise Medium") ||
                 !check(loadEffect_(vsr_), "VSR load")) disable(vsr_);
         }
-        return hasVfg() || hasDenoise();
+        if (!hasVfg() && !hasDenoise()) return false;
+        if (f.scale() && (!haveVsr || !create(scale_, "VideoSuperRes") ||
+            !check(setU32_(scale_, "ImageEncodingMode", rgb10 ? 1u : 0u), "VSR encoding") ||
+            !check(setU32_(scale_, "QualityLevel", 2), "VSR Medium") ||
+            !check(loadEffect_(scale_), "VSR scale load"))) return false;
+        if (f.hdr && (!load(ngxHdrModule_, dllDir, "nvngx_truehdr.dll") ||
+            !load(hdrModule_, dllDir, "nvVFXTrueHDR.dll") || !create(hdr_, "TrueHDR") ||
+            !check(setU32_(hdr_, "Contrast", 100), "HDR contrast") ||
+            !check(setU32_(hdr_, "Saturation", 100), "HDR saturation") ||
+            !check(setU32_(hdr_, "MiddleGray", 50), "HDR middle gray") ||
+            !check(setU32_(hdr_, "Luminance", 650), "HDR luminance") ||
+            !check(setU32_(hdr_, "DebandingOff", 0), "HDR debanding") ||
+            !check(loadEffect_(hdr_), "TrueHDR load"))) return false;
+        return true;
+    }
+
+    bool finish(void*& pixels, void* scaled, void* pq) {
+        if (scale_) {
+            if (!bindImage(scale_, "SrcImage0", scaleInput, pixels) ||
+                !bindImage(scale_, "DstImage0", scaleOutput, scaled) ||
+                !check(run_(scale_, 0), "VSR scale")) return false;
+            pixels = scaled;
+        }
+        if (hdr_) {
+            if (!bindImage(hdr_, "SrcImage0", hdrInput, pixels) ||
+                !bindImage(hdr_, "DstImage0", hdrOutput, pq) ||
+                !check(run_(hdr_, 0), "TrueHDR")) return false;
+            pixels = pq;
+        }
+        return true;
     }
 
     bool denoise(void* input, void* output) {
         if (!vsr_ || !input || !output || input == output) return false;
-        if (bindImage(vsr_, "SrcImage0", descriptors_[3], input) &&
-            bindImage(vsr_, "DstImage0", descriptors_[4], output) &&
+        if (bindImage(vsr_, "SrcImage0", denoiseInput, input) &&
+            bindImage(vsr_, "DstImage0", denoiseOutput, output) &&
             check(run_(vsr_, 0), "VSR denoise")) return true;
         disable(vsr_);
         return false;
@@ -76,9 +123,9 @@ public:
         if (!vfg_ || !a || !b || !output || a == output || b == output || !(t > 0 && t < 1)) return false;
         // VFG must see both inputs re-registered even when a reused buffer
         // happens to be at the same address as a previous pair.
-        if (bindImage(vfg_, "SrcImage0", descriptors_[0], a) &&
-            bindImage(vfg_, "SrcImage1", descriptors_[1], b) &&
-            bindImage(vfg_, "DstImage0", descriptors_[2], output) &&
+        if (bindImage(vfg_, "SrcImage0", vfgFirst, a) &&
+            bindImage(vfg_, "SrcImage1", vfgSecond, b) &&
+            bindImage(vfg_, "DstImage0", vfgOutput, output) &&
             check(setF32_(vfg_, "Timestep", t), "VFG timestep") &&
             check(run_(vfg_, 0), "VFG interpolate")) return true;
         disable(vfg_);
@@ -92,6 +139,10 @@ public:
 private:
     struct Image;
     struct Effect;
+    enum Binding : std::size_t {
+        vfgFirst, vfgSecond, vfgOutput, denoiseInput, denoiseOutput,
+        scaleInput, scaleOutput, hdrInput, hdrOutput, bindingCount
+    };
 
     bool load(HMODULE& module, const std::filesystem::path& dir, const char* name) {
         module = LoadLibraryExW((dir / name).c_str(), nullptr,
@@ -140,10 +191,15 @@ private:
                check(setStream_(effect, "CudaStream", nullptr), "CUDA stream");
     }
 
-    bool bindImage(Effect* effect, const char* name, Image* image, void* buffer) {
+    bool bindImage(Effect* effect, const char* name, Binding binding, void* buffer) {
         constexpr unsigned cudaMemory = 1;
-        return check(initImage_(image, width_, height_, static_cast<int>(width_) * 4, buffer,
-                                format_, type_, layout_, cudaMemory), "VFX CUDA image") &&
+        const bool fullSize = binding == scaleOutput || binding == hdrInput || binding == hdrOutput;
+        const auto w = fullSize ? outputWidth_ : width_;
+        const auto h = fullSize ? outputHeight_ : height_;
+        const auto& fmt = binding == hdrOutput ? output_ : input_;
+        auto* image = descriptors_[binding];
+        return check(initImage_(image, w, h, static_cast<int>(w) * 4, buffer,
+                                fmt.pixel, fmt.type, fmt.layout, cudaMemory), "VFX CUDA image") &&
                check(setImage_(effect, name, image), name);
     }
 
@@ -152,24 +208,28 @@ private:
     }
 
     void close() noexcept {
+        disable(hdr_);
+        disable(scale_);
         disable(vsr_);
         disable(vfg_);
         for (auto& image : descriptors_) {
             if (image) destroyImage_(std::exchange(image, nullptr));
         }
-        for (auto* module : {&vsrModule_, &ngxModule_, &vfgModule_, &core_, &images_}) {
+        for (auto* module : {&hdrModule_, &ngxHdrModule_, &vsrModule_, &ngxModule_, &vfgModule_, &core_, &images_}) {
             if (*module) FreeLibrary(std::exchange(*module, nullptr));
         }
     }
 
     HMODULE images_{}, core_{}, vfgModule_{}, ngxModule_{}, vsrModule_{};
+    HMODULE ngxHdrModule_{}, hdrModule_{};
+    Effect *scale_{}, *hdr_{};
     Effect* vfg_{};
     Effect* vsr_{};
-    std::array<Image*, 5> descriptors_{};
+    std::array<Image*, bindingCount> descriptors_{};
     std::string error_;
-    unsigned width_{}, height_{};
-    int format_{}, type_{};
-    unsigned char layout_{};
+    unsigned width_{}, height_{}, outputWidth_{}, outputHeight_{};
+    struct Pixels { int pixel{}, type{}; unsigned char layout{}; };
+    Pixels input_, output_;
 
     int (*fromDxgi_)(DXGI_FORMAT, int*, int*, unsigned char*){};
     int (*createImage_)(unsigned, unsigned, int, int, unsigned, unsigned, unsigned, Image**){};

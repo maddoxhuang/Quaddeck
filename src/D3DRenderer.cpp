@@ -1898,7 +1898,7 @@ void D3DRenderer::retryBackBuffer() {
 }
 
 bool D3DRenderer::createSlotResources(
-    std::size_t slot, const HardwareVideoFrame& frame, const SurfaceSize& requested) {
+    std::size_t slot, const HardwareVideoFrame& frame, const SurfaceSize& requested, DXGI_FORMAT vfxInput) {
     auto& target = slots_[slot];
     if (!videoDevice_ || !videoContext_) {
         error_ = "No D3D11 video processor on this device";
@@ -1922,7 +1922,8 @@ bool D3DRenderer::createSlotResources(
     // The processor stands a picture stored on its side or on its head
     // upright where it can: `requested` is then the upright picture's size.
     const int turns = processorTurns(frame);
-    if (target.texture && target.inputWidth == frame.width && target.inputHeight == frame.height &&
+    if (target.texture && (vfxInput == DXGI_FORMAT_UNKNOWN || target.outputFormat == vfxInput) &&
+        target.inputWidth == frame.width && target.inputHeight == frame.height &&
         target.turned == turns &&
         target.inputFormat == inputDescription.Format && target.outputWidth == outputWidth &&
         target.outputHeight == outputHeight && target.hdrOutputMode == hdrOutput_ &&
@@ -2010,7 +2011,9 @@ bool D3DRenderer::createSlotResources(
     target.inputHeight = frame.height;
     target.outputWidth = outputWidth;
     target.outputHeight = outputHeight;
-    applyStreamExtensions(slot, hdrSource);
+    // The dedicated VFX input processor does colour conversion and rotation
+    // only. The worker applies SR and TrueHDR once, after interpolation.
+    if (vfxInput == DXGI_FORMAT_UNKNOWN) applyStreamExtensions(slot, hdrSource);
     // Some drivers accept the SDR/PQ colour-space pair but merely copy SDR
     // codes when TrueHDR is disabled/refused. Use a known SDR processor output
     // plus our explicit presentation transform in that case, for both decode
@@ -2074,9 +2077,10 @@ bool D3DRenderer::createSlotResources(
         appendDiagnostic("RTX Super Resolution on the 10-bit SDR output: its pane's picture is 8-bit, "
                          "the driver writes 10-bit as PQ");
     }
-    const bool canFallBack = !pqOutput && !toneMap && tenBitSdr;
+    const bool canFallBack = !pqOutput && !toneMap && tenBitSdr && vfxInput == DXGI_FORMAT_UNKNOWN;
     DXGI_FORMAT outputFormat = pqOutput || toneMap || tenBitSdr ? DXGI_FORMAT_R10G10B10A2_UNORM
                                                                 : DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (vfxInput != DXGI_FORMAT_UNKNOWN && !pqOutput && !toneMap) outputFormat = vfxInput;
     if (!outputSupported(outputFormat, !canFallBack)) {
         if (!canFallBack) return false;
         outputFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -2286,9 +2290,9 @@ bool D3DRenderer::runToneMapPass(std::size_t slot, float peakNits) {
 }
 
 bool D3DRenderer::convertSurface(
-    std::size_t slot, const HardwareVideoFrame& frame, const SurfaceSize& requested) {
+    std::size_t slot, const HardwareVideoFrame& frame, const SurfaceSize& requested, DXGI_FORMAT vfxInput) {
     auto& target = slots_[slot];
-    if (!createSlotResources(slot, frame, requested)) return false;
+    if (!createSlotResources(slot, frame, requested, vfxInput)) return false;
     // Metadata belongs to each decoded frame, not the cached texture geometry.
     const auto color = videoColorDescription(frame.ownerFrame, frame.width, frame.height);
     if (target.pqOutput || target.toneMapped) {
@@ -2423,7 +2427,7 @@ bool D3DRenderer::secondFieldWanted(std::size_t slot, const HardwareVideoFrame& 
 }
 
 bool D3DRenderer::convertSoftwareSurface(
-    std::size_t slot, const HardwareVideoFrame& frame, const SurfaceSize& requested) {
+    std::size_t slot, const HardwareVideoFrame& frame, const SurfaceSize& requested, DXGI_FORMAT vfxInput) {
     if (!videoDevice_ || !videoContext_ || !frame.ownerFrame) return false;
     // An 8-bit SDR frame goes in as NV12; an HDR one deeper than that as
     // P010, which keeps ten of its bits where its BGRA copy keeps eight.
@@ -2484,7 +2488,7 @@ bool D3DRenderer::convertSoftwareSurface(
     uploaded.height = source.height;
     uploaded.quarterTurns = frame.quarterTurns;
     uploaded.serial = frame.serial;
-    if (!convertSurface(slot, uploaded, requested)) return fail();
+    if (!convertSurface(slot, uploaded, requested, vfxInput)) return fail();
     // A processor that does not hand an HDR surface over as PQ would leave
     // it to the SDR approximation; its BGRA copy is tone-mapped instead.
     if (deep && !hdrOutput_ && !slots_[slot].toneMapped) {
@@ -2693,29 +2697,40 @@ void D3DRenderer::drawOutputPass(ID3D11ShaderResourceView* view, int width, int 
     context_->Draw(4, 0);
 }
 
-ID3D11ShaderResourceView* D3DRenderer::enhancedView(std::size_t index, const HardwareVideoFrame& frame,
-    const SurfaceSize& requested, const VfxPlayback& play) {
+bool D3DRenderer::enhancedView(std::size_t index, const HardwareVideoFrame& frame, const SurfaceSize& source,
+    const SurfaceSize& requested, bool throughProcessor, const VfxPlayback& play) {
     if (play.pane != static_cast<int>(index) || !enhancementStatus_.nvidiaAdapter || vfxStartFailed_ ||
-        (!enhancements_.frameGeneration && !enhancements_.aiDenoise)) return nullptr;
+        (!enhancements_.frameGeneration && !enhancements_.aiDenoise)) return false;
     if (frame.seekPreview || !std::isfinite(frame.pts) || !std::isfinite(play.seconds) ||
         !std::isfinite(play.rate) || play.rate <= 0 ||
         (frame.ownerFrame && (frame.ownerFrame->flags & AV_FRAME_FLAG_INTERLACED))) {
         if (vfx_) vfx_->idle();
-        return nullptr;
+        return false;
     }
     try {
         if (!vfx_) vfx_ = std::make_unique<VfxPipeline>(device_.Get(), deviceMutex_);
         auto& slot = slots_[index];
+        const auto color = videoColorDescription(frame.ownerFrame, frame.width, frame.height);
+        const bool hdr = throughProcessor && hdrOutput_ && enhancements_.rtxHdr && !color.hdr();
+        const bool scale = throughProcessor && enhancements_.superResolution &&
+            requested.width >= source.width && requested.height >= source.height &&
+            (requested.width > source.width || requested.height > source.height);
+        const auto size = scale ? requested : source;
+        const bool deep = throughProcessor ? color.hdr() || (tenBitOutput_ && !scale) :
+            color.hdr() && toneMapShader_ && (!hdrOutput_ || color.hlg);
+        const auto input = hdr ? DXGI_FORMAT_R8G8B8A8_UNORM :
+            deep ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM;
+        const NvidiaVfx::Format format{source.width, source.height, input, enhancements_.frameGeneration,
+            enhancements_.aiDenoise, size.width, size.height, hdr};
         auto capture = [&](const HardwareVideoFrame& src, VfxSurface& surface, VfxPacking& packing) {
-            if (src.serial == frame.serial)
-                return surface.capture(context_.Get(), slot.texture.Get(), slot.view.Get(), packing);
             if (src.width != frame.width || src.height != frame.height || src.hardware != frame.hardware ||
                 src.quarterTurns != frame.quarterTurns || src.seekGeneration != frame.seekGeneration ||
                 (src.ownerFrame && (src.ownerFrame->flags & AV_FRAME_FLAG_INTERLACED))) return false;
-            // Ahead frames use their own processor and upload. Neither may replace
-            // the drawable original, even if a conversion or model fails.
+            const auto srcColor = videoColorDescription(src.ownerFrame, src.width, src.height);
+            if (srcColor.hdr() != color.hdr() || srcColor.hlg != color.hlg) return false;
+            // Both endpoints use the same source-sized processor. Keep the
+            // ordinary playback slot available during model startup or failure.
             auto& upload = softwareUploads_[index];
-            const auto previous = enhancementStatus_;
             auto previousError = error_;
             auto swapProcessor = [&] {
                 std::swap(slot, aheadSlot_);
@@ -2724,29 +2739,41 @@ ID3D11ShaderResourceView* D3DRenderer::enhancedView(std::size_t index, const Har
             bool converted = false;
             swapProcessor();
             try {
-                converted = src.hardware ? convertSurface(index, src, requested) :
-                    (aheadSlot_.hardware ? convertSoftwareSurface(index, src, requested)
-                                         : uploadSoftwareFrame(index, src));
+                converted = src.hardware ? convertSurface(index, src, source, input) :
+                    (throughProcessor ? convertSoftwareSurface(index, src, source, input)
+                                      : uploadSoftwareFrame(index, src));
             } catch (...) {
                 swapProcessor();
                 throw;
             }
             swapProcessor();
-            enhancementStatus_ = previous;
             if (!deviceLost_) error_ = std::move(previousError);
-            return converted && aheadSlot_.outputFormat == slot.outputFormat &&
-                aheadSlot_.turned == slot.turned && aheadSlot_.hdrSource == slot.hdrSource &&
-                aheadSlot_.pqOutput == slot.pqOutput && aheadSlot_.rtxHdrApplied == slot.rtxHdrApplied &&
-                aheadSlot_.hlg == slot.hlg && aheadSlot_.toneMapped == slot.toneMapped &&
+            return converted && aheadSlot_.outputFormat == input &&
                 surface.capture(context_.Get(), aheadSlot_.texture.Get(), aheadSlot_.view.Get(), packing);
         };
-        return vfx_->select(context_.Get(), play, enhancements_, frame, slot.outputWidth, slot.outputHeight,
-                            slot.outputFormat, stats_, capture);
+        auto* view = vfx_->select(context_.Get(), play, frame, format, stats_, capture);
+        if (!view) return false;
+        // A presentation view is never a cached conversion of the decoder
+        // serial. In particular the next seek must request its own picture.
+        slot = {};
+        slot.view = view;
+        slot.outputWidth = size.width;
+        slot.outputHeight = size.height;
+        slot.outputFormat = format.output();
+        slot.turned = throughProcessor ? processorTurns(frame) : 0;
+        slot.hardware = throughProcessor;
+        slot.hdrSource = color.hdr() && hdrOutput_;
+        slot.hlg = color.hlg;
+        slot.toneMapped = color.hdr() && !hdrOutput_ && deep;
+        slot.pqOutput = hdr || slot.hdrSource;
+        enhancementStatus_.rtxHdrApplied = slot.rtxHdrApplied = hdr;
+        enhancementStatus_.superResolutionApplied = slot.superResolutionApplied = scale;
+        return true;
     } catch (...) {
         vfxStartFailed_ = true;
         if (vfx_) vfx_->idle();
         appendDiagnostic("NVIDIA effects could not start. Using original video.");
-        return nullptr;
+        return false;
     }
 }
 
@@ -2899,11 +2926,14 @@ void D3DRenderer::render(
             (storedSideways && !uprightOutput ? cells[index].height : cells[index].width) * paneZoom,
             (storedSideways && !uprightOutput ? cells[index].width : cells[index].height) * paneZoom,
             3840, 8, magnifyForSuperResolution && throughProcessor);
+        const SurfaceSize source{uprightOutput ? sourceHeight : sourceWidth,
+                                 uprightOutput ? sourceWidth : sourceHeight};
         // A frame's second field is another picture of the same serial.
-        if (slots_[index].serial != frame->serial ||
+        if (!enhancedView(index, *frame, source, requested, throughProcessor, vfx) &&
+            (!slots_[index].texture || slots_[index].serial != frame->serial ||
             slots_[index].secondField != secondFieldWanted(index, *frame) ||
             ((frame->hardware || softwareVideoProcessor) && (slots_[index].outputWidth != requested.width ||
-                                 slots_[index].outputHeight != requested.height))) {
+                                 slots_[index].outputHeight != requested.height)))) {
             const auto convertStarted = PerfClock::now();
             const auto previousError = error_;
             bool converted = frame->hardware ? convertSurface(index, *frame, requested)
@@ -2949,15 +2979,9 @@ void D3DRenderer::render(
                 : HdrPicture::Approximated;
             hdrPicture = std::max(hdrPicture, shown);
         }
-        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> original;
-        if (auto* enhanced = enhancedView(index, *frame, requested, vfx)) {
-            original = std::move(slots_[index].view);
-            slots_[index].view = enhanced;
-        }
         const bool softwarePq = hdrOutput_ &&
             slots_[index].outputFormat == DXGI_FORMAT_B8G8R8A8_UNORM && !slots_[index].hdrSource;
         const bool prepared = !softwarePq || prepareSoftwarePqTexture(index);
-        if (softwarePq && original) slots_[index].view = std::move(original);
         if (!prepared) continue;
         // The texture keeps the stored proportions; the picture is shaped by
         // its pixels' width as well, so a 720x576 DVD at 64:45 fills a 16:9
@@ -3035,7 +3059,6 @@ void D3DRenderer::render(
         }
         ID3D11ShaderResourceView* empty = nullptr;
         context_->PSSetShaderResources(0, 1, &empty);
-        if (original) slots_[index].view = std::move(original);
     }
     hdrPicture_ = hdrPicture;
     if (overlay_ && (hdrOutput_ || tenBitOutput_)) {

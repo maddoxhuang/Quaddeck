@@ -75,18 +75,20 @@ void main(uint3 pos : SV_DispatchThreadID) {
 // context's thread. read/write belong to the CUDA thread while it owns the slot.
 class VfxSurface {
 public:
-    bool create(ID3D11Device* device, int width, int height, bool rgb10, bool output) {
+    bool create(ID3D11Device* device, int width, int height, DXGI_FORMAT format, bool output) {
         *this = {};
         if (!device || width <= 0 || height <= 0 ||
             width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) return false;
         const auto w = static_cast<UINT>(width);
         const auto h = static_cast<UINT>(height);
+        const bool rgb10 = format == DXGI_FORMAT_R10G10B10A2_UNORM;
+        format_ = format;
         if (!rgb10 || output) {
             D3D11_TEXTURE2D_DESC d{};
             d.Width = w;
             d.Height = h;
             d.MipLevels = d.ArraySize = d.SampleDesc.Count = 1;
-            d.Format = rgb10 ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM;
+            d.Format = format;
             d.Usage = D3D11_USAGE_DEFAULT;
             if (output) d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
             if (rgb10) d.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
@@ -120,7 +122,7 @@ public:
         if (d.Width != width_ || d.Height != height_ || d.MipLevels != 1 || d.ArraySize != 1 ||
             d.SampleDesc.Count != 1) return false;
         if (!packed_) {
-            if (d.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return false;
+            if (d.Format != format_) return false;
             context->CopyResource(texture_.Get(), original);
             return true;
         }
@@ -165,6 +167,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view_, source_;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> target_;
     UINT width_{}, height_{};
+    DXGI_FORMAT format_{DXGI_FORMAT_UNKNOWN};
     bool needsUnpack_{};
 };
 

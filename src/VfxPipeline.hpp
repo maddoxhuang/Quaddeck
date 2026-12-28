@@ -5,6 +5,7 @@
 #include "VfxSurface.hpp"
 #include "VideoSource.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
@@ -18,11 +19,7 @@ namespace quaddeck {
 // owns a decoder surface, advances the media clock or satisfies a seek.
 class VfxPipeline {
     static constexpr std::size_t depth = 10;
-    struct Format {
-        int width, height;
-        bool rgb10, generate, clean;
-        bool operator==(const Format&) const = default;
-    };
+    using Format = NvidiaVfx::Format;
     struct Image {
         VfxSurface surface;
         std::uint64_t serial{};
@@ -48,19 +45,24 @@ class VfxPipeline {
     // share a source frame, so retain both processed endpoints, keyed by
     // globally unique decoder serial, even across multiple output phases.
     struct Engine {
-        explicit Engine(std::recursive_mutex& mutex) : cuda(mutex) {}
-        VfxCuda cuda;
+        explicit Engine(std::recursive_mutex& mutex) : cuda(mutex), output(mutex) {}
+        VfxCuda cuda, output;
         NvidiaVfx effects;
         struct Cached { std::uint64_t serial{}; void* pixels{}; };
         Cached first, second;
         void* scratch{};
         void* generated{};
+        void* scaled{};
+        void* pq{};
 
         bool open(ID3D11Device* device, const std::filesystem::path& path, Stream& stream) {
             const auto f = stream.format;
             if (!cuda.open(path, device, f.width, f.height) ||
-                !effects.open(path, cuda.ordinal(), f.width, f.height, f.rgb10, f.generate, f.clean))
+                !effects.open(path, cuda.ordinal(), f))
                 return false;
+            if (f.scale() && !output.open(path, device, f.outputWidth, f.outputHeight)) return false;
+            if (f.scale() && !(scaled = output.allocate())) return false;
+            if (f.hdr && !(pq = (f.scale() ? output : cuda).allocate())) return false;
             first.pixels = cuda.allocate();
             if (effects.hasVfg()) {
                 second.pixels = cuda.allocate();
@@ -100,7 +102,8 @@ class VfxPipeline {
                     !effects.generate(first.pixels, second.pixels, job.phase, generated)) return false;
                 result = generated;
             }
-            return job.output->surface.write(cuda, result);
+            return effects.finish(result, scaled, pq) &&
+                   job.output->surface.write(scaled ? output : cuda, result);
         }
     };
 
@@ -110,7 +113,9 @@ class VfxPipeline {
     VfxPacking packing_;
     std::shared_ptr<Stream> stream_;
     std::deque<Task> scheduled_;
-    unsigned lateFrames_{};
+    Picture lastOutput_;
+    double lastOutputTime_{};
+    bool stalled_{};
     std::uint64_t video_{}, generation_{};
     int pane_{-1};
     double anchor_{}, rate_{}, lastTime_{};
@@ -146,13 +151,16 @@ class VfxPipeline {
                     engine = std::make_unique<Engine>(deviceMutex_);
                     if (!engine->open(device_.Get(), directory_, *active)) {
                         active->status = Status::Failed;
-                        appendDiagnostic("NVIDIA VFX unavailable: " + engine->cuda.error() + " " + engine->effects.error());
+                        appendDiagnostic("NVIDIA VFX unavailable: " + engine->cuda.error() + " " +
+                                         engine->output.error() + " " + engine->effects.error());
                         engine.reset();
                     } else {
-                        appendDiagnostic("NVIDIA VFX loaded: " + std::to_string(active->format.width) + "x" +
-                            std::to_string(active->format.height) + (active->format.rgb10 ? " RGB10A2" : " BGRA8") +
+                        const auto& f = active->format;
+                        appendDiagnostic("NVIDIA VFX loaded: " + std::to_string(f.width) + "x" +
+                            std::to_string(f.height) + (engine->effects.hasDenoise() ? " Denoise Medium" : "") +
                             (engine->effects.hasVfg() ? " VFG Medium 60 fps" : "") +
-                            (engine->effects.hasDenoise() ? " Denoise Medium" : ""));
+                            (f.scale() ? " VSR Medium" : "") + (f.hdr ? " TrueHDR" : "") + " -> " +
+                            std::to_string(f.outputWidth) + "x" + std::to_string(f.outputHeight));
                     }
                 } else if (engine && active->status == task->mode) {
                     if (engine->run(*task)) task->ready.store(true, std::memory_order_release);
@@ -161,7 +169,8 @@ class VfxPipeline {
                         engine->updateStatus(*active);
                         if (old == active->status.load()) active->status = Status::Failed;
                         engine->first.serial = engine->second.serial = 0;
-                        appendDiagnostic("NVIDIA VFX frame failed: " + engine->cuda.error() + " " + engine->effects.error());
+                        appendDiagnostic("NVIDIA VFX frame failed: " + engine->cuda.error() + " " +
+                                         engine->output.error() + " " + engine->effects.error());
                     }
                 }
             } catch (...) {
@@ -173,7 +182,8 @@ class VfxPipeline {
 
     void flush() {
         scheduled_.clear();
-        lateFrames_ = 0;
+        lastOutput_.reset();
+        stalled_ = false;
         std::scoped_lock lock(mutex_);
         pending_.clear();
     }
@@ -192,11 +202,13 @@ class VfxPipeline {
     Picture acquire(bool output) {
         auto& pool = output ? stream_->outputs : stream_->inputs;
         for (auto& p : pool) if (p.use_count() == 1) return p;
-        // One job may still be on the GPU after it expires on the CPU.
-        if (pool.size() >= depth + (output ? 1 : 3)) return {};
+        // One expired job can still be on the GPU, and the display may
+        // retain the last completed output across a short gap.
+        if (pool.size() >= depth + (output ? 2 : 3)) return {};
         auto image = std::make_shared<Image>();
         const auto f = stream_->format;
-        if (!image->surface.create(device_.Get(), f.width, f.height, f.rgb10, output)) {
+        if (!image->surface.create(device_.Get(), output ? f.outputWidth : f.width,
+                output ? f.outputHeight : f.height, output ? f.output() : f.input, output)) {
             stream_->status = Status::Failed;
             appendDiagnostic("NVIDIA VFX could not allocate D3D11 staging resources");
             return {};
@@ -273,18 +285,16 @@ public:
 
     const std::wstring& note() const { return note_; }
     bool canPrefetch() const {
-        return !stream_ || stream_->status.load() != Status::Failed;
+        return !stream_ || (stream_->status.load() != Status::Failed && !stalled_);
     }
 
     template<class Capture>
     ID3D11ShaderResourceView* select(ID3D11DeviceContext* context, const VfxPlayback& play,
-            const VideoEnhancementSettings& settings, const HardwareVideoFrame& current,
-            int width, int height, DXGI_FORMAT format, RenderStats& stats, Capture capture) {
+            const HardwareVideoFrame& current, Format f, RenderStats& stats, Capture capture) {
         const bool below60 = current.nominalFps > 0 ? current.nominalFps < 60.0 :
             (current.duration <= 0 || current.duration > 1.0 / 60.0 + 0.00001);
-        const bool generate = settings.frameGeneration && below60;
-        const Format f{width, height, format == DXGI_FORMAT_R10G10B10A2_UNORM, generate, settings.aiDenoise};
-        if (!generate && !f.clean) {
+        f.generate = f.generate && below60;
+        if (!f.generate && !f.clean) {
             idle();
             note_ = L"VFG idle at 60 fps or above.";
             return nullptr;
@@ -299,17 +309,25 @@ public:
             note_ = L"NVIDIA effects unavailable. Check the GPU and nvvfx runtime.";
             return nullptr;
         }
-        const bool vfg = generate && play.playing && status != Status::NoGeneration;
+        const bool vfg = f.generate && play.playing && status != Status::NoGeneration;
         const bool clean = f.clean && status != Status::NoDenoise;
-        if (!vfg && !clean) {
+        if (!vfg && !clean && !f.scale() && !f.hdr) {
             if (pane_ >= 0) { flush(); pane_ = -1; }
             note_ = L"VFG paused.";
             return nullptr;
         }
-        if (pane_ != play.pane || video_ != play.video || generation_ != current.seekGeneration ||
-            play.seconds < lastTime_ - 0.003 || play.seconds > lastTime_ + 0.5 ||
-            rate_ != play.rate || vfg != generating_ || clean != cleaning_) {
+        const bool sameTimeline = pane_ == play.pane && video_ == play.video &&
+            generation_ == current.seekGeneration && play.seconds >= lastTime_ - 0.003 &&
+            play.seconds <= lastTime_ + play.rate;
+        if (!sameTimeline || rate_ != play.rate || vfg != generating_ || clean != cleaning_ ||
+            playing_ != play.playing) {
+            // Pause/resume changes the queue's time keys, not the picture's
+            // colour space. Never carry an image across a seek or pane change.
+            Picture held;
+            if (sameTimeline && play.seconds - lastTime_ <= 0.1 * play.rate)
+                held = std::move(lastOutput_);
             flush();
+            lastOutput_ = std::move(held);
             anchor_ = current.pts;
             pane_ = play.pane;
             video_ = play.video;
@@ -317,8 +335,11 @@ public:
             rate_ = play.rate;
             generating_ = vfg;
             cleaning_ = clean;
+            playing_ = play.playing;
+            lastOutputTime_ = play.seconds;
         }
         lastTime_ = play.seconds;
+        if (stalled_) return nullptr;
         // The phase is measured on a 60 Hz grid, not by halving every pair.
         // E.g. at 24 fps this visits 0, .4, .8, .2, .6 over two intervals.
         const double step = play.rate / 60.0;
@@ -326,11 +347,35 @@ public:
         // original picture never selects the preceding decoder frame.
         const auto tick = vfg ? static_cast<std::int64_t>(std::floor((play.seconds - anchor_ + 0.003) / step))
                               : static_cast<std::int64_t>(current.serial);
-        while (!scheduled_.empty() && scheduled_.front()->tick < tick) scheduled_.pop_front();
+        // The clock keeps advancing even when inference takes more than a tick.
+        // Keep the job in flight until it publishes a result. Discard queued
+        // work that has expired and take the newest completed picture due now.
+        Picture output;
+        bool generated = false;
+        for (auto it = scheduled_.begin(); it != scheduled_.end() && (*it)->tick < tick;) {
+            if ((*it)->ready.load(std::memory_order_acquire)) {
+                output = (*it)->output;
+                generated = (*it)->b != nullptr;
+            } else if (it->use_count() > 1) {
+                ++it;
+                continue;
+            }
+            it = scheduled_.erase(it);
+        }
+        // When inference is behind, spend the next two ticks on work that
+        // can still meet its deadline. Keep completed pictures and the job
+        // already running. A short source queue must always make progress.
+        if (vfg && lastOutput_ && !scheduled_.empty() && scheduled_.back()->tick >= tick + 4 &&
+            (scheduled_.front()->tick < tick || !scheduled_.front()->ready.load(std::memory_order_acquire))) {
+            std::scoped_lock lock(mutex_);
+            std::erase_if(scheduled_, [tick](const Task& task) {
+                return task->tick < tick + 2 && task.use_count() == 1 &&
+                    !task->ready.load(std::memory_order_acquire);
+            });
+        }
         const auto& next = play.upcoming;
         const auto* left = &current;
         std::size_t n = 0;
-        bool needResult = clean;
         for (std::int64_t offset = 0; offset < static_cast<std::int64_t>(depth); ++offset) {
             const HardwareVideoFrame* right = nullptr;
             std::int64_t key = tick + offset;
@@ -339,15 +384,19 @@ public:
                 const double instant = anchor_ + static_cast<double>(key) * step;
                 constexpr double nearPts = 0.0006;
                 while (n < next.size() && next[n]->pts <= instant + nearPts) left = next[n++].get();
-                if (instant < left->pts - nearPts) continue;
+                if (instant < left->pts - nearPts && offset != 0) continue;
                 if (instant > left->pts + nearPts) {
-                    if (n == next.size()) break;
-                    right = next[n].get();
-                    const double gap = right->pts - left->pts;
-                    if (gap <= 0.0 || gap > std::max(0.125, left->duration * 2.5)) break;
-                    phase = static_cast<float>((instant - left->pts) / gap);
-                    if (offset == 0) needResult = true;
-                } else if (!clean) continue;
+                    if (n < next.size()) {
+                        const double gap = next[n]->pts - left->pts;
+                        if (gap > 0.0 && gap <= std::max(0.125, left->duration * 2.5)) {
+                            right = next[n].get();
+                            phase = static_cast<float>((instant - left->pts) / gap);
+                        }
+                    }
+                    // No next endpoint yet. The current source picture must
+                    // still get the same denoise, upscale and HDR treatment.
+                    if (!right && offset != 0) break;
+                }
             } else {
                 if (offset != 0) {
                     if (n == next.size()) break;
@@ -358,38 +407,48 @@ public:
             if (!scheduled_.empty() && scheduled_.back()->tick >= key) continue;
             if (!enqueue(status, key, *left, right, phase, capture)) break;
         }
-        ID3D11ShaderResourceView* result = nullptr;
-        if (!scheduled_.empty() && scheduled_.front()->tick == tick) {
-            auto& job = scheduled_.front();
-            if (job->ready.load(std::memory_order_acquire)) {
-                lateFrames_ = 0;
-                result = job->output->surface.present(context, packing_);
-                if (!result) stream_->status = Status::Failed;
-            } else if (play.playing && ++lateFrames_ >= 2 && scheduled_.size() >= 5) {
-                // A worker just behind the clock could otherwise keep spending
-                // every frame on an image that expires mid-inference. Give it
-                // a short lead again. The display keeps using original frames.
-                lateFrames_ = 0;
-                for (int skipped = 0; skipped < 3 && !scheduled_.front()->ready.load(); ++skipped)
-                    scheduled_.pop_front();
-            }
+        if (!scheduled_.empty() && scheduled_.front()->tick == tick &&
+            scheduled_.front()->ready.load(std::memory_order_acquire)) {
+            output = scheduled_.front()->output;
+            generated = scheduled_.front()->b != nullptr;
         }
+        if (output) {
+            if (output == lastOutput_) generated = false;
+            lastOutput_ = output;
+            lastOutputTime_ = play.seconds;
+        } else if (play.playing && play.seconds - lastOutputTime_ > play.rate) {
+            // A full second without a result is a stall, not an occasional
+            // late tick. Resume only on a new timeline or settings change.
+            flush();
+            stalled_ = true;
+            note_ = L"NVIDIA effects stalled. Playback continues without VFX until a seek or restart.";
+            ++stats.vfxMisses;
+            return nullptr;
+        } else {
+            output = lastOutput_;
+        }
+        auto* result = output ? output->surface.present(context, packing_) : nullptr;
+        if (output && !result) stream_->status = Status::Failed;
         if (status == Status::NoGeneration) note_ = L"VFG unavailable. AI Denoise only.";
         else if (status == Status::NoDenoise) note_ = L"AI Denoise unavailable. VFG only.";
         else if (vfg && clean) note_ = L"AI Denoise + VFG to 60 fps (10-frame buffer).";
         else if (vfg) note_ = L"VFG to 60 fps (10-frame buffer).";
-        else note_ = L"AI Denoise only.";
+        else if (clean) note_ = L"AI Denoise only.";
+        else note_ = L"VFG paused.";
         if (result && clean) ++stats.denoisedFrames;
-        if (result && scheduled_.front()->b) ++stats.vfgFrames;
-        if (needResult && !result) {
+        if (result && generated) ++stats.vfgFrames;
+        if (!result) {
             ++stats.vfxMisses;
-            note_ += L" Showing original frame.";
+            note_ = L"Buffering NVIDIA video effects...";
+        } else {
+            if (f.scale()) note_ += L" VSR Medium.";
+            if (f.hdr) note_ += L" TrueHDR.";
         }
         return result;
     }
 
 private:
-    bool generating_{}, cleaning_{};
+    bool generating_{}, cleaning_{}, playing_{};
 };
 
 }  // namespace quaddeck

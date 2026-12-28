@@ -199,6 +199,9 @@ private:
         if (!device_ || !resource || !gpu) return fail("Invalid CUDA transfer");
         // CUDA interop can submit work through the same immediate context as
         // D3D11VA and Present. Inference and stream waits stay outside this lock.
+        // NvVFX_Run queues work on the default stream. A synchronous copy
+        // inside the mutex must not make rendering wait for that work too.
+        if (!check(sync_(nullptr), "CUDA inference")) return false;
         std::unique_lock lock(deviceMutex_);
         auto* r = registration(resource);
         if (!r) return false;

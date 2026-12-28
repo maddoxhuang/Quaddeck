@@ -367,17 +367,17 @@ private:
     void bindVibranceColorSpace(std::size_t slot);
     bool compositeOverlayLayer();
     bool convertSurface(std::size_t slot, const HardwareVideoFrame& frame,
-                        const SurfaceSize& requested);
+                        const SurfaceSize& requested, DXGI_FORMAT vfxInput = DXGI_FORMAT_UNKNOWN);
     // Whether the picture to make of this frame in this slot is its second
     // field: the pane's time is past the frame's middle, and the frame is
     // an interlaced one that is being deinterlaced.
     bool secondFieldWanted(std::size_t slot, const HardwareVideoFrame& frame) const;
     bool uploadSoftwareFrame(std::size_t slot, const HardwareVideoFrame& frame);
     bool convertSoftwareSurface(std::size_t slot, const HardwareVideoFrame& frame,
-                                const SurfaceSize& requested);
+                                const SurfaceSize& requested, DXGI_FORMAT vfxInput = DXGI_FORMAT_UNKNOWN);
     bool prepareSoftwarePqTexture(std::size_t slot);
     bool createSlotResources(std::size_t slot, const HardwareVideoFrame& frame,
-                             const SurfaceSize& requested);
+                             const SurfaceSize& requested, DXGI_FORMAT vfxInput = DXGI_FORMAT_UNKNOWN);
     void releaseDeviceResources();
     void setError(const char* operation, HRESULT hr);
     // Records the failure and, when it is a lost device, flags it for rebuild.
@@ -525,8 +525,8 @@ private:
     SoftwareUpload aheadUpload_;
     std::unique_ptr<VfxPipeline> vfx_;
     bool vfxStartFailed_{};
-    ID3D11ShaderResourceView* enhancedView(std::size_t index, const HardwareVideoFrame& frame,
-                                         const SurfaceSize& requested, const VfxPlayback& play);
+    bool enhancedView(std::size_t index, const HardwareVideoFrame& frame, const SurfaceSize& source,
+                      const SurfaceSize& requested, bool throughProcessor, const VfxPlayback& play);
     // What render() was last told of each pane's frame: past its middle.
     PaneArray<bool> secondFields_{};
     PaneArray<SoftwarePqTexture> softwarePq_{};
