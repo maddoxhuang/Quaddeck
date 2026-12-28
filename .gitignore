@@ -12,6 +12,7 @@
 *.qauth
 *.qconfig
 *.qdeck
+*.qsets
 *.qstyle
 *.pdb
 *.dmp
