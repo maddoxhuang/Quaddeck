@@ -46,17 +46,24 @@ std::filesystem::path App::embyAuthPath() const {
     return settings.parent_path() / L"emby.qauth";
 }
 
-void App::embyLoadAuth() {
+std::optional<emby::StoredAuth> App::embyStoredAuth() const {
     const auto path = embyAuthPath();
     std::wstring text;
-    if (path.empty() || !readUtf8File(path, text)) return;
+    if (path.empty() || !readUtf8File(path, text)) return std::nullopt;
     std::wistringstream input(text);
     input.imbue(std::locale::classic());
     emby::StoredAuth stored;
     if (!emby::readStoredAuth(input, stored)) {
         appendDiagnostic("Emby: the sign-in file could not be read");
-        return;
+        return std::nullopt;
     }
+    return stored;
+}
+
+void App::embyLoadAuth() {
+    const auto file = embyStoredAuth();
+    if (!file) return;
+    const emby::StoredAuth& stored = *file;
     emby::Session session;
     session.serverUrl = stored.serverUrl;
     session.serverId = stored.serverId;
@@ -74,9 +81,9 @@ void App::embyLoadAuth() {
         : "Emby: server remembered (" + session.serverUrl + "), not signed in");
 }
 
-void App::embySaveAuth() const {
+bool App::embySaveAuth() const {
     const auto path = embyAuthPath();
-    if (path.empty()) return;
+    if (path.empty()) return false;
     const auto& session = emby_.session();
     emby::StoredAuth stored;
     stored.serverUrl = session.serverUrl;
@@ -88,7 +95,7 @@ void App::embySaveAuth() const {
     stored.protectedToken = EmbyClient::protectSecret(session.token);
     if (!session.token.empty() && stored.protectedToken.empty()) {
         appendDiagnostic("Emby: Windows could not protect the token; this sign-in will not be remembered");
-        return;
+        return false;
     }
     std::error_code code;
     std::filesystem::create_directories(path.parent_path(), code);
@@ -96,7 +103,15 @@ void App::embySaveAuth() const {
             return emby::writeStoredAuth(output, stored);
         })) {
         appendDiagnostic("Emby: could not save the sign-in file");
+        return false;
     }
+    return true;
+}
+
+std::wstring App::embyNotSavedReason() const {
+    const DWORD attributes = GetFileAttributesW(embyAuthPath().c_str());
+    const bool readOnly = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY) != 0;
+    return readOnly ? L" (emby.qauth is read-only)" : L"";
 }
 
 void App::embyConfigure(const emby::Session& session) {
@@ -381,22 +396,32 @@ void App::embyAuthenticationArrived(std::uint64_t serial, const EmbyClient::Resp
     if (!auth->userName.empty()) session.userName = auth->userName;
     if (!auth->serverId.empty()) session.serverId = auth->serverId;
     embyConfigure(session);
-    embySaveAuth();
+    const bool saved = embySaveAuth();
     embyNote_.clear();
     embyNoteError_ = false;
     // The password is not kept once it has done its work.
     embySignInForm_.password = TextFieldState{};
     appendDiagnostic("Emby: signed in as " + session.userName + " on " + session.serverUrl);
-    showNotice(L"Emby: signed in as " + utf8ToWideText(session.userName));
+    const auto signedIn = L"Emby: signed in as " + utf8ToWideText(session.userName);
+    if (saved) showNotice(signedIn);
+    else showNotice(signedIn + L", but this could not be saved: the next start will not know it" + embyNotSavedReason(), 6000);
     embyGoHome();
 }
 
 void App::embySignOut() {
-    embyForgetAccount(true);
+    const bool saved = embyForgetAccount(true);
     embyNote_.clear();
     embyNoteError_ = false;
     appendDiagnostic("Emby: signed out");
-    showNotice(L"Emby: signed out");
+    // One left in a file that takes nothing is said. What the next start gets
+    // with it is the server's word: it was told to end it. A file with none
+    // is as good as written.
+    const auto left = saved ? std::nullopt : embyStoredAuth();
+    if (left && !left->protectedToken.empty()) {
+        showNotice(L"Emby: signed out, but the old sign-in is still saved" + embyNotSavedReason(), 6000);
+    } else {
+        showNotice(L"Emby: signed out");
+    }
 }
 
 void App::embySessionExpired() {
@@ -407,7 +432,7 @@ void App::embySessionExpired() {
     showNotice(L"Emby sign-in expired");
 }
 
-void App::embyForgetAccount(bool logOut) {
+bool App::embyForgetAccount(bool logOut) {
     // Whatever plays from this account stops under it; nothing queued for
     // it may run under the next one.
     embyDetachPlayback();
@@ -416,7 +441,7 @@ void App::embyForgetAccount(bool logOut) {
     session.token.clear();
     session.userId.clear();
     embyConfigure(session);
-    embySaveAuth();
+    const bool saved = embySaveAuth();
     // Explorer's chooser goes first, so the face it covered decides below,
     // and its file waits for the panes this account's videos just freed.
     localWithdrawExternalChooser();
@@ -433,6 +458,7 @@ void App::embyForgetAccount(bool logOut) {
     embyViews_.clear();
     embyLoading_ = false;
     embyLoadingMore_ = false;
+    return saved;
 }
 
 void App::embyDetachPlayback() {

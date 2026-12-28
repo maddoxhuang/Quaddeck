@@ -1008,7 +1008,13 @@ private:
     };
     std::filesystem::path embyAuthPath() const;
     void embyLoadAuth();
-    void embySaveAuth() const;
+    // What the sign-in file says, nothing where it is not there or is not one.
+    std::optional<emby::StoredAuth> embyStoredAuth() const;
+    // False where the sign-in as it stands is not in its file: the next
+    // start then has what the file still says.
+    bool embySaveAuth() const;
+    // Why, for a notice, where it can be told.
+    std::wstring embyNotSavedReason() const;
     std::wstring embyAccountText() const;
     std::vector<PanelRow> buildEmbyRows(float clientWidth, std::vector<PanelListRun>* runs = nullptr) const;
     void fillEmbyRowContent(PanelRow& row, const ListRowMarks& marks) const;
@@ -1569,7 +1575,8 @@ private:
     // What signing out and a refused token share: whatever plays from the
     // account stops, its token is forgotten here and on disk, and the
     // browser closes with nothing of it left. `logOut` tells the server too.
-    void embyForgetAccount(bool logOut);
+    // False where its token is forgotten here but not on disk.
+    bool embyForgetAccount(bool logOut);
     // The video sets (AppVideoSets.cpp, VideoSets.hpp): QuadDeck's own list
     // of decks to play whole, kept beside the settings file and shown as
     // the sheet's face of its own. A set is the videos that played together
