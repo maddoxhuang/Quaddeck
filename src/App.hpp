@@ -336,8 +336,8 @@ private:
     // window again.
     bool sheetEdgeAt(POINT local) const;
     // The sheet `width` device pixels wide, kept in 96-DPI units for the
-    // settings; 0 for a quarter of the window. The list's entry at its top
-    // stays there while its lines take more or fewer tiles.
+    // settings; 0 for a quarter of the window. The list keeps its place
+    // (holdListEntry).
     void setEmbyDockWidth(float width);
     // The browser's list stands on cards: a list, not tiles, of an Emby page
     // or a folder.
@@ -383,6 +383,35 @@ private:
     // Once the followed video has changed and the list shows the new one,
     // its row comes to the middle of the list (panelFollowScroll).
     void applyListFollow();
+    // The entry the list shown is held at (HeldEntry); null while the sheet
+    // shows no browser list: closed, on another face, or with an information
+    // page or a chooser of a pane to replace over the list.
+    struct HeldEntry;
+    struct ListShape;
+    std::optional<HeldEntry>* shownHeldEntry();
+    // What a row or tile of the browser shown stands for, by its param: an
+    // Emby item's id or a file's or folder's path, empty for none; and the
+    // param of the list laid out that stands for `key`, the nearest to
+    // `beside` where the list has it more than once.
+    std::wstring listEntryKey(int param) const;
+    std::optional<int> listEntryParam(const std::wstring& key, int beside) const;
+    ListShape shownListShape(float sheetWidth) const;
+    // A list scrolled since it was last laid out -- the wheel, a drag, a
+    // followed step -- is held at what it has come to, read from that
+    // layout before the list is laid out anew or left.
+    void noteHeldEntry();
+    // The sheet just laid out at the scroll `asked`: whether the list, in
+    // another shape than when it was last laid out, moves to where it is
+    // held, for the sheet to be laid out again there. A held entry that says
+    // nothing of the list is let go, and holdListEntry, once the list stands
+    // where it is to, reads another there.
+    bool returnToHeldEntry(float asked, const ListShape& shape);
+    void holdListEntry(const ListShape& shape);
+    // The first video, in `pane`, was opened from the entry `param` (what it
+    // stands for: `key`) of a browser that had the whole window: the entry
+    // comes to the middle of the list, once, when the list is next laid out,
+    // now beside the video. With that gone before, the list is as it was left.
+    void centreFirstVideo(std::size_t pane, int param, std::wstring key);
     void refreshPanelGeometry(const RECT& client);
     // Whether the sheet takes the pointer: only while it is open and
     // drawn. Closing, it still fades out for a moment, but a click, a
@@ -704,6 +733,50 @@ private:
     std::vector<SheetFace> sheetSwitches() const;
     void switchSheet(int part);
     void showSheetFace(SheetFace face);
+    // What a browser's list is laid out for: the sheet's width, its
+    // content's height, the display scale and the view its entries are
+    // drawn in.
+    struct ListShape {
+        float width{};
+        float height{};
+        float scale{};
+        int view{};
+        friend bool operator==(const ListShape&, const ListShape&) = default;
+    };
+    // Where a browser's list is held: its first entry in view when the
+    // viewer last scrolled it. A new layout of the same list -- another
+    // view, width, window or display scale -- goes back to that entry, so
+    // no number of trips out and back moves the list. It counts only while
+    // the scroll is still the one it set (`scroll`) and the same item is
+    // still there, at that scroll; else it is read again where the list
+    // stands and nothing moves, so what else scrolls or changes a list, or
+    // the rows over it, need not know of it.
+    struct HeldEntry {
+        PanelListPlace place;
+        // What the entry is (listEntryKey); empty for no place, with only
+        // `centre` to say.
+        std::wstring key;
+        // Read with the list at its very top, which stays its top. Noted
+        // then and not when the list is put back: one that fits its sheet
+        // for a while is at its top too, and still goes back to its entry.
+        bool atTop{};
+        // The entry the first video was opened from: to the middle, once,
+        // when the list is next laid out, if a pane still has that video
+        // (`video`: its subtitleSerial_). Kept apart from the place, where
+        // the list stays when it has been closed or another took its pane.
+        struct Centre {
+            int param{};
+            std::wstring key;
+            std::uint64_t video{};
+        };
+        std::optional<Centre> centre;
+        float scroll{};
+        // Whether the list stood at the place when last laid out. One that
+        // fits its sheet for a while, or stops at its end, does not, and
+        // what comes or goes over it then says nothing of the place.
+        bool reached{};
+        ListShape shape;
+    };
     // Emby (AppEmby.cpp): one page of the browser, and what a pane playing
     // an Emby item remembers for its progress reports.
     struct EmbyDetails;
@@ -725,6 +798,9 @@ private:
         // place is there when the reply gives it back.
         float scroll{};
         int held{};
+        // The entry it was held at there, for a page come back to in
+        // another view or at another width.
+        std::optional<HeldEntry> entry;
         // The list itself as it was left, which Back shows again without
         // asking; none where it had not come, or where the lists kept ran
         // past what is kept (embyCapKeptLists).
@@ -755,6 +831,7 @@ private:
     struct EmbyReturnTo {
         float place{};
         int held{};
+        std::optional<HeldEntry> entry{};
     };
     // Back's place, and the request it belongs to: applied by that
     // request's reply alone.
@@ -868,6 +945,8 @@ private:
         int sourceChosen{-1};
         std::string sourcePage;
         float sourceScroll{};
+        // The entry of the list beneath it was opened from.
+        std::optional<int> sourceEntry;
         float scroll{};
         bool loading{};
         bool expanded{};
@@ -1684,8 +1763,9 @@ private:
     void fieldsWhenDue(unsigned long long now);
     void embyPlayItem(const emby::Item& item, std::size_t pane, bool fromBeginning = false, bool add = false,
                       bool selectTarget = true);
+    // `listed` is the param of the list's row or tile it was chosen on.
     void embyRequestPlay(const emby::Item& item, const emby::PlaybackQueue& queue,
-                         bool add = false, bool fromBeginning = false);
+                         bool add = false, bool fromBeginning = false, std::optional<int> listed = std::nullopt);
     void embyAddItem(int param);
     std::size_t embyPlaybackTarget() const;
     void embySelectTarget(std::size_t pane);
@@ -2612,6 +2692,10 @@ private:
     int settingsVideo_{-1};
     float embyListScroll_{};
     float localListScroll_{};
+    // The entry each browser's list is held at, shown or not: one changes
+    // the view the other's list is drawn in too.
+    std::optional<HeldEntry> embyHeldEntry_;
+    std::optional<HeldEntry> localHeldEntry_;
     // The place to return to once the page asked for by Back has arrived,
     // with that request's serial: no other reply takes it.
     std::optional<EmbyReturnPlace> embyReturnPlace_;

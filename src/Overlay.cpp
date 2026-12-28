@@ -2250,13 +2250,49 @@ void Overlay::drawPanel(const OverlayScene& scene) {
             const bool playedTag = row.current && row.playingPosition >= 0;
             const bool tagged = playedTag || (row.videoTag && row.video >= 0);
             if (row.current && !playedTag) currentMark(geometry.row, row.playingPosition, alpha, s);
+            const OverlayRect add = geometry.addParts.empty() ? OverlayRect{} : geometry.addParts[0];
+            // On a line, not a picture, Add is a button as a toolbar's,
+            // edged.
+            const auto addButton = [&] {
+                if (!add.visible()) return;
+                const bool hot = row.enabled && hotRow && panel.hotKind == PanelHitKind::Add && panel.hotPart == 0;
+                const bool pressed = row.enabled && pressedRow && panel.pressedKind == PanelHitKind::Add &&
+                                     panel.pressedPart == 0;
+                quietButton(add, hot, pressed, rowAlpha, s, true);
+                text(add.width >= 48.0F * s ? L"+ Add" : L"+", OverlayTextStyle::Small, add, textColor,
+                     DWRITE_TEXT_ALIGNMENT_CENTER, true);
+            };
+            // A narrow browser's: the title alone, and what else there is to
+            // say on a line under it.
+            if (row.twoLine && !row.lineAlone) {
+                const auto boxes = panelTwoLineItem(
+                    geometry.row, add, tagged, measureText(row.value, OverlayTextStyle::Small, s),
+                    row.tag.empty() ? 0.0F : measureText(row.tag, OverlayTextStyle::Small, s) + 14.0F * s,
+                    row.favorite, s);
+                const int tagVideo = row.current ? row.playingPosition : -1;
+                if (tagged) videoTag(boxes.videoTag, playedTag ? row.playingPosition : row.video, rowAlpha);
+                text(row.label, OverlayTextStyle::Body, boxes.title,
+                     row.current && !playedTag ? withAlpha(paneTextColor(row.playingPosition), rowAlpha) : textColor,
+                     DWRITE_TEXT_ALIGNMENT_LEADING, true);
+                text(row.value, OverlayTextStyle::Small, boxes.value, withAlpha(kTextDim, rowAlpha),
+                     DWRITE_TEXT_ALIGNMENT_LEADING, true);
+                if (boxes.tag.visible()) {
+                    fillRound(boxes.tag, boxes.tag.height * 0.5F, withAlpha(paneColor(tagVideo, 0.32F), rowAlpha));
+                    text(row.tag, OverlayTextStyle::Small, boxes.tag, withAlpha(paneInkColor(tagVideo), rowAlpha),
+                         DWRITE_TEXT_ALIGNMENT_CENTER, true);
+                }
+                if (boxes.heart.visible()) {
+                    glyph(kGlyphHeartFill, L"\x2665", boxes.heart, withAlpha(kFavorite, rowAlpha));
+                }
+                addButton();
+                break;
+            }
             const float labelLeft = geometry.row.x + (tagged ? 8.0F + kPanelLabelTagSpace : 8.0F) * s;
             if (tagged) {
                 videoTag(panelLabelTagBox({geometry.row.x + 8.0F * s, geometry.row.y, kPanelNoteTagWidth * s,
                                            geometry.row.height}, s),
                          playedTag ? row.playingPosition : row.video, rowAlpha);
             }
-            const OverlayRect add = geometry.addParts.empty() ? OverlayRect{} : geometry.addParts[0];
             const float textRight = add.visible() ? add.x - 8.0F * s : geometry.row.right();
             const float available = std::max(0.0F, textRight - geometry.row.x);
             // Up to half the room: on a card in a 320-dip sheet a file's
@@ -2314,16 +2350,7 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                                            geometry.row.y + (geometry.row.height - heart) * 0.5F, heart, heart};
                 glyph(kGlyphHeartFill, L"\x2665", heartBox, withAlpha(kFavorite, rowAlpha));
             }
-            // On a line, not a picture, Add is a button as a toolbar's,
-            // edged.
-            if (add.visible()) {
-                const bool hot = row.enabled && hotRow && panel.hotKind == PanelHitKind::Add && panel.hotPart == 0;
-                const bool pressed = row.enabled && pressedRow && panel.pressedKind == PanelHitKind::Add &&
-                                     panel.pressedPart == 0;
-                quietButton(add, hot, pressed, rowAlpha, s, true);
-                text(add.width >= 48.0F * s ? L"+ Add" : L"+", OverlayTextStyle::Small, add, textColor,
-                     DWRITE_TEXT_ALIGNMENT_CENTER, true);
-            }
+            addButton();
             break;
         }
         case PanelRowKind::Tiles:

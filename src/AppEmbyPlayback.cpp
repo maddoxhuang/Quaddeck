@@ -86,7 +86,8 @@ int App::embyPlayingPane(const std::string& itemId) const {
     return -1;
 }
 
-void App::embyRequestPlay(const emby::Item& item, const emby::PlaybackQueue& queue, bool add, bool fromBeginning) {
+void App::embyRequestPlay(const emby::Item& item, const emby::PlaybackQueue& queue, bool add, bool fromBeginning,
+                          std::optional<int> listed) {
     if (!emby_.session().signedIn() || (!emby::isPlayableVideo(item) && !emby::isPhoto(item))) return;
     if (const int existing = embyPlayingPane(item.id); existing >= 0) {
         const auto pane = static_cast<std::size_t>(existing);
@@ -120,8 +121,12 @@ void App::embyRequestPlay(const emby::Item& item, const emby::PlaybackQueue& que
             return;
         }
     }
+    // Of an information page's videos, the entry the page was opened from.
+    if (embyDetails_) listed = embyDetails_->sourceEntry;
+    std::wstring key = listed && !anyPaneLoaded() ? listEntryKey(*listed) : std::wstring();
     embyPlayItem(item, pane, fromBeginning, add);
     if (embyPanes_[pane] && embyPanes_[pane]->itemId == item.id) embyPanes_[pane]->queue = queue;
+    if (!key.empty()) centreFirstVideo(pane, *listed, std::move(key));
 }
 
 void App::embyAddItem(int param) {
@@ -133,7 +138,7 @@ void App::embyAddItem(int param) {
     if (!list) return;
     const auto item = (*list)[index];
     if (!emby::isPlayableVideo(item)) return;
-    embyRequestPlay(item, emby::takeQueue(*list, static_cast<int>(index), page), true);
+    embyRequestPlay(item, emby::takeQueue(*list, static_cast<int>(index), page), true, false, param);
 }
 
 void App::embyCancelReplacement() {

@@ -295,6 +295,7 @@ void App::listLocalFolder(const std::wstring& directory, bool force) {
         // Another folder, or another list of it: its place in the list goes
         // too. What was read of its files is kept.
         localListScroll_ = 0.0F;
+        localHeldEntry_.reset();
         if (embyBrowserOpen_ && browserSource_ == BrowserSource::Local) {
             settingsScroll_ = 0.0F;
             panelPressArmed_ = false;
@@ -647,7 +648,9 @@ void App::activateLocalItem(int index, bool add) {
             return;
         }
     }
+    const bool first = !anyPaneLoaded();
     localPlayItem(file, queue, pane, add);
+    if (first) centreFirstVideo(pane, index, file);
 }
 
 void App::localPlayItem(const std::wstring& path, const std::vector<LocalEntry>& queue,
@@ -1465,7 +1468,7 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
     std::vector<PanelListRun> listRuns;
     std::size_t listedRows = 0;
     const int perLine = panelTilesPerLine(innerWidth, kThumbTile, uiScale_, metrics);
-    const auto listing = [&](std::size_t entries, int firstParam, int paramStep) {
+    const auto listing = [&](std::size_t entries, int firstParam, int paramStep, bool twoLine) {
         if (entries == 0) return;
         PanelListRun run;
         run.at = rows.size() + listedRows;
@@ -1477,11 +1480,14 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
         run.perLine = perLine;
         run.tileWidth = panelTileWidthFor(innerWidth, perLine, uiScale_, metrics);
         run.tileAspect = 16.0F / 9.0F;
+        run.twoLine = twoLine && run.kind == PanelRowKind::Item;
         listedRows += run.rowCount();
         listRuns.push_back(run);
     };
-    listing(folders, kLocalFolderParam, -1);
-    listing(localList_.size(), 0, 1);
+    // In a narrow sheet the list has two lines a video, and its folders one,
+    // as the Emby browser's.
+    listing(folders, kLocalFolderParam, -1, false);
+    listing(localList_.size(), 0, 1, browserListInTwoLines(sheetWidth, uiScale_));
     return withListRuns(std::move(rows), std::move(listRuns), runs);
 }
 

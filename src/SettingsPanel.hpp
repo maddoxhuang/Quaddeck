@@ -298,6 +298,14 @@ struct PanelRow {
     // frame what the screen shows rather than its length. Beside `kind`, as
     // the layout reads both for every row.
     bool contentPending{};
+    // Item, of a browser's list in a narrow sheet: two lines high, the
+    // title alone and under it what else the row says (panelTwoLineItem).
+    // The whole list's, from its run (PanelListRun::twoLine), never decided
+    // by what a row says: bare rows are laid out by it.
+    bool twoLine{};
+    // On such a row an entry that only opens, a folder among videos: its
+    // one line in the middle.
+    bool lineAlone{};
     std::wstring label;
     std::wstring hint;
     // Right-aligned text on a slider or buttons row: "65%", "+0.50 s".
@@ -543,6 +551,8 @@ struct PanelListRun {
     int perLine{1};
     float tileWidth{220.0F};
     float tileAspect{16.0F / 9.0F};
+    // Item rows of two lines each (PanelRow::twoLine).
+    bool twoLine{};
     // A list narrowed to some of its entries names them here instead, in
     // rising order: entry i is (*params)[paramsAt + i], and firstParam and
     // paramStep say nothing.
@@ -561,7 +571,8 @@ struct PanelListRun {
     // Everything but where it starts.
     bool sameShape(const PanelListRun& other) const {
         return entries == other.entries && kind == other.kind && id == other.id && firstParam == other.firstParam &&
-               paramStep == other.paramStep && sameParams(other) && (kind != PanelRowKind::Tiles ||
+               paramStep == other.paramStep && twoLine == other.twoLine && sameParams(other) &&
+               (kind != PanelRowKind::Tiles ||
                (perLine == other.perLine && tileWidth == other.tileWidth && tileAspect == other.tileAspect));
     }
     // Asked with `entries` known to be equal.
@@ -581,6 +592,7 @@ struct PanelListRun {
         row.contentPending = true;
         if (kind != PanelRowKind::Tiles) {
             row.param = paramOf(index);
+            row.twoLine = twoLine;
             return row;
         }
         const auto line = static_cast<std::size_t>(std::max(1, perLine));
@@ -686,6 +698,70 @@ inline OverlayRect panelLabelTagBox(const OverlayRect& label, float scale) {
     const float width = std::min(kPanelNoteTagWidth * scale, std::max(0.0F, label.width));
     const float height = std::min(kPanelNoteTagHeight * scale, std::max(0.0F, label.height));
     return {label.x, label.y + (label.height - height) * 0.5F, width, height};
+}
+
+// A browser's list whose sheet is narrower than this, in 96-DPI units, has
+// two lines a video: on one, a length, a mark or two and + Add leave a title
+// next to nothing.
+inline constexpr float kBrowserTwoLineBelow = 480.0F;
+
+// Asked in whole units, as the width is saved: an edge let go half a unit
+// short of 480 must not have two lines until the next start and one after.
+inline bool browserListInTwoLines(float sheetWidth, float scale) {
+    return scale > 0.0F && std::round(sheetWidth / scale) < kBrowserTwoLineBelow;
+}
+
+// Where a two-line Item row has what it says: the title's line and the
+// line under it, from the row's top, in 96-DPI units.
+inline constexpr float kPanelTwoLineTitleTop = 5.0F;
+inline constexpr float kPanelTwoLineTitleHeight = 22.0F;
+inline constexpr float kPanelTwoLineSecondTop = kPanelTwoLineTitleTop + kPanelTwoLineTitleHeight;
+inline constexpr float kPanelTwoLineSecondHeight = 28.0F;
+
+struct PanelTwoLineItem {
+    OverlayRect videoTag;
+    OverlayRect title;
+    OverlayRect value;
+    OverlayRect tag;
+    OverlayRect heart;
+    bool operator==(const PanelTwoLineItem&) const = default;
+};
+
+// The boxes of the two-line Item row `row`, a box left out empty. The title
+// has the whole first line, after the tag of the video playing it
+// (`videoTagged`). Under it, from the left, the value, the "Sub" pill and the
+// heart, `add` (+ Add's box, empty without one) at the right end.
+// `valueWidth` and `tagWidth` are as measured, 0 for none. The value goes
+// first and gives way last: cut, a length reads as another, so a mark there
+// is no whole room for is left out instead.
+inline PanelTwoLineItem panelTwoLineItem(const OverlayRect& row, const OverlayRect& add, bool videoTagged,
+                                         float valueWidth, float tagWidth, bool favorite, float scale) {
+    const float s = std::max(0.0F, scale);
+    PanelTwoLineItem boxes;
+    const float left = row.x + 8.0F * s;
+    const OverlayRect titleLine{left, row.y + kPanelTwoLineTitleTop * s,
+                                std::max(0.0F, row.width - 16.0F * s), kPanelTwoLineTitleHeight * s};
+    const float in = videoTagged ? std::min(kPanelLabelTagSpace * s, titleLine.width) : 0.0F;
+    if (videoTagged) boxes.videoTag = panelLabelTagBox(titleLine, s);
+    boxes.title = {titleLine.x + in, titleLine.y, titleLine.width - in, titleLine.height};
+
+    const float top = row.y + kPanelTwoLineSecondTop * s;
+    const float height = kPanelTwoLineSecondHeight * s;
+    const float right = (add.visible() ? add.x : row.right()) - 8.0F * s;
+    float next = left;
+    if (valueWidth > 0.0F && right > left) {
+        boxes.value = {left, top, std::min(valueWidth, right - left), height};
+        next = boxes.value.right() + 8.0F * s;
+    }
+    const auto mark = [&](float width, float markHeight, float gap) {
+        if (!(width > 0.0F) || next + width > right) return OverlayRect{};
+        const OverlayRect box{next, top + (height - markHeight) * 0.5F, width, markHeight};
+        next = box.right() + gap;
+        return box;
+    };
+    boxes.tag = mark(tagWidth, 20.0F * s, 4.0F * s);
+    if (favorite) boxes.heart = mark(20.0F * s, 20.0F * s, 0.0F);
+    return boxes;
 }
 
 // The label's text in its box: right of the tag, if it has one.
@@ -1141,6 +1217,8 @@ struct PanelMetrics {
     float noteRow{30.0F};
     float toggleRow{44.0F};
     float itemRow{40.0F};
+    // Its two lines (PanelRow::twoLine) and 5 under them.
+    float itemTwoLineRow{60.0F};
     float sliderRow{62.0F};
     float sliderBand{24.0F};
     float buttonsRow{46.0F};
@@ -1682,7 +1760,7 @@ inline float panelRowHeight(const PanelRow& row, float scale, const PanelMetrics
         const float width = rowWidth >= 0.0F ? rowWidth : std::max(0.0F, m.width - 2.0F * m.pad) * scale;
         return panelDescribedHeight(m.toggleRow * scale, row, panelDescriptionTextWidth(row, width, scale, m), scale);
     }
-    case PanelRowKind::Item: return m.itemRow * scale;
+    case PanelRowKind::Item: return (row.twoLine ? m.itemTwoLineRow : m.itemRow) * scale;
     case PanelRowKind::CompactItem: return 84.0F * scale;
     case PanelRowKind::Tiles:
         return (row.tileWidth / std::max(0.1F, row.tileAspect) + m.tileLabel + m.tileGap) * scale;
@@ -1759,8 +1837,10 @@ inline void panelRowParts(PanelRowGeometry& geometry, const PanelRow& row, float
         if (row.addAvailable && innerWidth > 16.0F * s) {
             const float buttonWidth = std::min(64.0F * s, innerWidth - 16.0F * s);
             const float buttonHeight = std::min(28.0F * s, rowHeight);
+            // Two lines: at the end of the second, beside what is said there.
             geometry.addParts.push_back({innerX + innerWidth - buttonWidth - 6.0F * s,
-                y + (rowHeight - buttonHeight) * 0.5F, buttonWidth, buttonHeight});
+                row.twoLine ? y + kPanelTwoLineSecondTop * s : y + (rowHeight - buttonHeight) * 0.5F,
+                buttonWidth, buttonHeight});
         }
         break;
     case PanelRowKind::MediaDetail:
@@ -2074,8 +2154,10 @@ inline void settingsPanelLayoutInto(
     };
 
     // Each row's box but its place first, the content's height with them.
+    // Summed in double: over thousands of lines a float's rounding adds up
+    // to more than a line, another sum at every width.
     layout.rows.resize(rows.size());
-    float total = 0.0F;
+    double total = 0.0;
     bool cardOpen = false;
     for (std::size_t index = 0; index < rows.size(); ++index) {
         const bool card = onCard(index);
@@ -2092,7 +2174,7 @@ inline void settingsPanelLayoutInto(
         total += rowHeight;
     }
     if (cardOpen) total += cardEdge;
-    layout.contentHeight = total + m.bottomPad * s;
+    layout.contentHeight = static_cast<float>(total + m.bottomPad * s);
     layout.maxScroll = std::max(0.0F, layout.contentHeight - layout.content.height);
     const float clampedScroll = std::clamp(scroll, 0.0F, layout.maxScroll);
     layout.scroll = clampedScroll;
@@ -2103,18 +2185,18 @@ inline void settingsPanelLayoutInto(
 
     // Pinned rows go down their band unscrolled, the others down the content
     // and their cards with them.
-    float pinnedY = layout.pinned.y;
-    float scrolledY = layout.content.y - clampedScroll;
+    double pinnedY = layout.pinned.y;
+    double scrolledY = static_cast<double>(layout.content.y) - clampedScroll;
     cardOpen = false;
     const auto closeCard = [&](std::size_t end) {
         PanelCard& open = layout.cards.back();
         open.end = end;
-        open.box.height = scrolledY + cardEdge - open.box.y;
+        open.box.height = static_cast<float>(scrolledY + cardEdge - open.box.y);
     };
     for (std::size_t index = 0; index < rows.size(); ++index) {
         const auto& row = rows[index];
         auto& geometry = layout.rows[index];
-        float& cursor = index < layout.pinnedRows ? pinnedY : scrolledY;
+        double& cursor = index < layout.pinnedRows ? pinnedY : scrolledY;
         if (index >= layout.pinnedRows) {
             const bool card = onCard(index);
             if (cardOpen && closesCard(index, card)) {
@@ -2124,7 +2206,7 @@ inline void settingsPanelLayoutInto(
             }
             if (card && !cardOpen) {
                 cursor += gapAbove(index);
-                layout.cards.push_back({{innerX, cursor, innerWidth, 0.0F}, index, index});
+                layout.cards.push_back({{innerX, static_cast<float>(cursor), innerWidth, 0.0F}, index, index});
                 cursor += cardEdge;
             }
             // A card opened by the row of what plays is marked, as a video
@@ -2135,7 +2217,7 @@ inline void settingsPanelLayoutInto(
             }
             cardOpen = card;
         }
-        geometry.row.y = cursor;
+        geometry.row.y = static_cast<float>(cursor);
         cursor += geometry.row.height;
         if (row.kind == PanelRowKind::MediaDetail && layout.mediaDetailRow < 0) {
             layout.mediaDetailRow = static_cast<int>(index);
@@ -2177,6 +2259,76 @@ inline std::size_t panelFirstRowReaching(const PanelLayout& layout, float y) {
     return static_cast<std::size_t>(std::partition_point(begin, layout.rows.end(), [y](const PanelRowGeometry& geometry) {
         return geometry.row.bottom() < y;
     }) - layout.rows.begin());
+}
+
+// Where a browser's list stands: its first entry in view (panelRowInView),
+// by the number its run gives it, how much of its line -- its row, or the
+// tiles beside it -- is scrolled over the content's top, as a share, and how
+// far under that top the line begins, in 96-DPI units: under a header or
+// what a page says above its list. One of the two is 0.
+struct PanelListPlace {
+    int param{};
+    float share{};
+    float below{};
+    friend bool operator==(const PanelListPlace&, const PanelListPlace&) = default;
+};
+
+// The place of the list laid out in `layout` when it is scrolled to
+// `scroll`, which need not be where it was laid out. Where no line's middle
+// shows, as in a sheet lower than a tile, the line reaching the content's
+// top; one that only touches it, as the line above one scrolled to it does,
+// is not shown. None without a list, nor where the list has not come up into
+// the content yet, as under a long biography being read: what is read there
+// is no entry's place.
+inline std::optional<PanelListPlace> panelListPlaceAt(const PanelLayout& layout, const std::vector<PanelListRun>& runs,
+                                                      float scroll, float scale) {
+    if (runs.empty() || scale <= 0.0F) return std::nullopt;
+    const auto& content = layout.content;
+    const float moved = layout.scroll - scroll;
+    std::optional<std::size_t> reaching;
+    std::optional<std::size_t> shown;
+    auto run = runs.begin();
+    for (std::size_t row = panelFirstRowReaching(layout, content.y + 1.0F - moved); row < layout.rows.size(); ++row) {
+        while (run != runs.end() && row >= run->at + run->rowCount()) ++run;
+        if (run == runs.end()) break;
+        const OverlayRect& box = layout.rows[row].row;
+        if (box.y + moved >= content.bottom()) break;
+        if (!run->contains(row)) continue;
+        if (!reaching) reaching = row;
+        const float middle = box.y + moved + box.height * 0.5F;
+        if (middle < content.y || middle > content.bottom()) continue;
+        shown = row;
+        break;
+    }
+    if (!shown) shown = reaching;
+    if (!shown) return std::nullopt;
+    const auto of = std::find_if(runs.begin(), runs.end(), [&](const PanelListRun& each) { return each.contains(*shown); });
+    const OverlayRect& box = layout.rows[*shown].row;
+    const float top = box.y + moved - content.y;
+    const std::size_t line = of->kind == PanelRowKind::Tiles ? static_cast<std::size_t>(std::max(1, of->perLine)) : 1;
+    return PanelListPlace{of->paramOf((*shown - of->at) * line),
+                          box.height > 0.0F ? std::clamp(-top / box.height, 0.0F, 1.0F) : 0.0F,
+                          std::max(0.0F, top) / scale};
+}
+
+// The scroll at which the list `id` would stand at `place`, also past its
+// ends, whatever the scroll it is laid out at: the same as long as nothing
+// over the entry comes, goes or changes its height. None where the list does
+// not have that entry.
+inline std::optional<double> panelListPlaceScroll(const PanelLayout& layout, const std::vector<PanelListRun>& runs,
+                                                  SettingId id, const PanelListPlace& place, float scale) {
+    const auto row = panelListRowOf(runs, id, place.param);
+    if (!row || *row >= layout.rows.size()) return std::nullopt;
+    const OverlayRect& box = layout.rows[*row].row;
+    return static_cast<double>(box.y) - layout.content.y + layout.scroll + place.share * box.height - place.below * scale;
+}
+
+// The scroll that puts it there as far as its ends let it.
+inline std::optional<float> panelScrollToListPlace(const PanelLayout& layout, const std::vector<PanelListRun>& runs,
+                                                   SettingId id, const PanelListPlace& place, float scale) {
+    const auto scroll = panelListPlaceScroll(layout, runs, id, place, scale);
+    if (!scroll) return std::nullopt;
+    return std::clamp(static_cast<float>(*scroll), 0.0F, layout.maxScroll);
 }
 
 // Field is a TextField's box, which takes the caret on the press itself;

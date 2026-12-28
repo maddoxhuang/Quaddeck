@@ -349,6 +349,13 @@ inline bool isPhoto(const Item& item) {
 
 inline bool isPlaylist(const Item& item) { return item.type == "Playlist"; }
 
+// Whether a narrow list gives `item` two lines (PanelRow::twoLine): what
+// says something at its right end -- a length, how many a playlist holds.
+// The others only open and keep to their name.
+inline bool listedInTwoLines(const Item& item) {
+    return isPlayableVideo(item) || isPhoto(item) || isPlaylist(item);
+}
+
 inline bool isBrowsable(const Item& item) {
     if (item.isFolder) return true;
     return item.type == "CollectionFolder" || item.type == "UserView" || item.type == "Series" ||

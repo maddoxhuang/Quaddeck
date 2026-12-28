@@ -288,7 +288,9 @@ bool App::embyTryOpenDetails(const emby::Item& item, int param) {
     EmbyDetails detail;
     detail.item = item;
     detail.libraryId = library;
+    noteHeldEntry();
     detail.sourceScroll = settingsScroll_;
+    if (const auto* listed = embyParamItem(param); listed && listed->id == item.id) detail.sourceEntry = param;
     // The list it was opened from: the page's, or one of the home page's
     // shelves. A param that names nothing leaves the page's.
     std::size_t chosen = 0;
@@ -891,7 +893,8 @@ void App::embyReturnToDetails(const std::shared_ptr<EmbyDetails>& details) {
         embyRetireHiddenList();
         if (!embyPages_.empty()) {
             embyListDropped_ = EmbyDroppedList{EmbyListOut::First,
-                                               EmbyReturnTo{embyPages_.back().scroll, embyPages_.back().held}, {}};
+                                               EmbyReturnTo{embyPages_.back().scroll, embyPages_.back().held,
+                                                            embyPages_.back().entry}, {}};
         }
     }
     embyRestoreDetails(*details);

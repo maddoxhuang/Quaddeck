@@ -13,8 +13,10 @@
 #include <cmath>
 #include <filesystem>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 #include <tuple>
+#include <utility>
 
 namespace quaddeck {
 
@@ -25,6 +27,11 @@ namespace {
 // Smart Vibrance Plus slider ranges, matching clampSmartVibranceSettings.
 constexpr std::array<float, 4> kVibranceMin{0.0F, 0.2F, 0.0005F, 5.0F};
 constexpr std::array<float, 4> kVibranceMax{3.0F, 1.0F, 0.01F, 80.0F};
+
+// How far, in pixels, a list may be from the place it is held at before it
+// counts as standing elsewhere: more than a float's rounding far down a long
+// list, less than any row.
+constexpr double kHeldPlaceSlack = 2.0;
 
 std::wstring seconds(double value, int precision = 2) {
     std::wostringstream text;
@@ -90,36 +97,7 @@ void App::setEmbyDockWidth(float width) {
     const float chosen = width > 0.0F
         ? dockedSheetWidth(clientWidth, scale, width / scale) / scale : 0.0F;
     if (chosen == embyBrowser_.dockWidth) return;
-    // The entry at the list's top and how far it is scrolled past it: its
-    // line holds another run of tiles once the width changes. A line whose
-    // bottom only touches the top, as the one above a line scrolled to it
-    // does, is not shown.
-    int anchorRun = -1;
-    std::size_t anchorEntry = 0;
-    float anchorShare = 0.0F;
-    if (!panelRuns_.empty()) {
-        const std::size_t row = panelFirstRowReaching(panelLayout_, panelLayout_.content.y + 1.0F);
-        for (std::size_t run = 0; row < panelLayout_.rows.size() && run < panelRuns_.size(); ++run) {
-            const auto& at = panelRuns_[run];
-            if (row < at.at || row >= at.at + at.rowCount()) continue;
-            const auto& box = panelLayout_.rows[row].row;
-            anchorRun = static_cast<int>(run);
-            anchorEntry = (row - at.at) * static_cast<std::size_t>(std::max(1, at.perLine));
-            anchorShare = box.height > 0.0F ? std::clamp((panelLayout_.content.y - box.y) / box.height, 0.0F, 1.0F) : 0.0F;
-            break;
-        }
-    }
     embyBrowser_.dockWidth = chosen;
-    refreshPanelGeometry(client);
-    if (anchorRun < 0 || static_cast<std::size_t>(anchorRun) >= panelRuns_.size()) return;
-    const auto& run = panelRuns_[static_cast<std::size_t>(anchorRun)];
-    const std::size_t lines = run.rowCount();
-    if (lines == 0) return;
-    const std::size_t row = run.at + std::min(lines - 1, anchorEntry / static_cast<std::size_t>(std::max(1, run.perLine)));
-    if (row >= panelLayout_.rows.size()) return;
-    const auto& box = panelLayout_.rows[row].row;
-    settingsScroll_ = std::clamp(settingsScroll_ + (box.y - panelLayout_.content.y) + anchorShare * box.height, 0.0F,
-                                 panelLayout_.maxScroll);
     refreshPanelGeometry(client);
 }
 
@@ -136,7 +114,10 @@ float& App::sheetScrollSlot() {
     return browserSource_ == BrowserSource::Local ? localListScroll_ : embyListScroll_;
 }
 
-void App::rememberSheetScroll() { sheetScrollSlot() = settingsScroll_; }
+void App::rememberSheetScroll() {
+    noteHeldEntry();
+    sheetScrollSlot() = settingsScroll_;
+}
 
 void App::restoreSheetScroll() { settingsScroll_ = sheetScrollSlot(); }
 
@@ -734,7 +715,168 @@ void App::applyListFollow() {
     listFollow_.reset();
 }
 
+std::optional<App::HeldEntry>* App::shownHeldEntry() {
+    if (!settingsOpen_ || !embyBrowserOpen_) return nullptr;
+    if (browserSource_ == BrowserSource::Local) return localPendingPlay_ ? nullptr : &localHeldEntry_;
+    return embyDetails_ || embyPendingPlay_ ? nullptr : &embyHeldEntry_;
+}
+
+std::wstring App::listEntryKey(int param) const {
+    if (browserSource_ != BrowserSource::Local) {
+        const emby::Item* item = embyParamItem(param);
+        return item ? utf8ToWideText(item->id) : std::wstring();
+    }
+    if (param <= kLocalFolderParam) {
+        const auto folder = static_cast<std::size_t>(kLocalFolderParam - param);
+        return folder < localFolders_.size() ? localFolders_[folder] : std::wstring();
+    }
+    return param >= 0 && static_cast<std::size_t>(param) < localList_.size()
+        ? localList_[static_cast<std::size_t>(param)].path : std::wstring();
+}
+
+std::optional<int> App::listEntryParam(const std::wstring& key, int beside) const {
+    if (key.empty() || panelRuns_.empty()) return std::nullopt;
+    std::optional<int> nearest;
+    const auto consider = [&](int param) {
+        // Not one the list is narrowed to leave out.
+        if (!panelListRowOf(panelRuns_, panelRuns_.front().id, param)) return;
+        if (!nearest || std::abs(static_cast<long long>(param) - beside) <
+                            std::abs(static_cast<long long>(*nearest) - beside)) nearest = param;
+    };
+    if (browserSource_ == BrowserSource::Local) {
+        for (std::size_t i = 0; i < localFolders_.size(); ++i) {
+            if (localFolders_[i] == key) consider(kLocalFolderParam - static_cast<int>(i));
+        }
+        for (std::size_t i = 0; i < localList_.size(); ++i) {
+            if (localList_[i].path == key) consider(static_cast<int>(i));
+        }
+        return nearest;
+    }
+    const std::string id = wideToUtf8Text(key);
+    embyForEachShelf([&](const std::vector<emby::Item>& items, std::size_t shelf) {
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (items[i].id == id) consider(embyShelfParam(shelf, i));
+        }
+    });
+    for (std::size_t i = 0; i < embyItems_.size(); ++i) {
+        if (embyItems_[i].id == id) consider(static_cast<int>(i));
+    }
+    return nearest;
+}
+
+App::ListShape App::shownListShape(float sheetWidth) const {
+    // A folder has no posters (localSetView).
+    const int view = browserSource_ != BrowserSource::Local ? embyShownView() : embyBrowser_.view == 0 ? 0 : 2;
+    return {sheetWidth, panelLayout_.content.height, uiScale_, view};
+}
+
+void App::noteHeldEntry() {
+    auto* const slot = shownHeldEntry();
+    if (!slot || !*slot || panelRuns_.empty()) return;
+    HeldEntry& held = **slot;
+    // Only from this list's own layout, which its entry was held for.
+    const auto listed = browserSource_ == BrowserSource::Local ? SettingId::LocalItem : SettingId::EmbyItem;
+    if (panelRuns_.front().id != listed || held.scroll != panelLayout_.scroll || held.scroll == settingsScroll_) return;
+    const float scroll = std::clamp(settingsScroll_, 0.0F, panelLayout_.maxScroll);
+    const auto place = panelListPlaceAt(panelLayout_, panelRuns_, scroll, held.shape.scale);
+    // Scrolled to where no entry shows, it is let go of in returnToHeldEntry.
+    if (!place) return;
+    held.place = *place;
+    held.key = listEntryKey(place->param);
+    held.atTop = scroll <= 0.0F;
+    held.centre.reset();
+    held.scroll = settingsScroll_;
+    held.reached = true;
+}
+
+bool App::returnToHeldEntry(float asked, const ListShape& shape) {
+    auto* const slot = shownHeldEntry();
+    if (!slot || !*slot || panelRuns_.empty()) return false;
+    // Put elsewhere since, the list stays where it stands.
+    if ((*slot)->scroll != asked) {
+        slot->reset();
+        return false;
+    }
+    const SettingId id = panelRuns_.front().id;
+    // Whether `param` is still what stands for `key`; in a list changed
+    // meanwhile it is looked for, and one gone leaves its place to whatever
+    // has it now.
+    const auto find = [&](int& param, const std::wstring& key) {
+        if (listEntryKey(param) == key) return true;
+        const auto found = listEntryParam(key, param);
+        if (found) param = *found;
+        return found.has_value();
+    };
+    std::optional<float> to;
+    auto first = std::exchange((*slot)->centre, std::nullopt);
+    if (first && subtitlePaneWithSerial(first->video)) {
+        find(first->param, first->key);
+        slot->reset();
+        if (const auto row = panelListRowOf(panelRuns_, id, first->param); row && *row < panelLayout_.rows.size()) {
+            to = panelScrollCentring(panelLayout_, *row);
+        }
+    } else {
+        HeldEntry& held = **slot;
+        if (held.key.empty()) {
+            slot->reset();
+            return false;
+        }
+        if (held.shape == shape) {
+            // Nothing to go back for. The list changed, or came lower or
+            // higher with the rows over it, and the entry is no longer the
+            // one in view here: another is read.
+            const auto at = panelListPlaceScroll(panelLayout_, panelRuns_, id, held.place, uiScale_);
+            if (listEntryKey(held.place.param) != held.key || !at ||
+                (held.reached && std::abs(*at - asked) > kHeldPlaceSlack)) slot->reset();
+            return false;
+        }
+        const bool there = find(held.place.param, held.key);
+        to = held.atTop ? 0.0F : panelScrollToListPlace(panelLayout_, panelRuns_, id, held.place, uiScale_);
+        if (!there) slot->reset();
+    }
+    if (!to) return false;
+    // A list being dragged by hand goes on from where it is put.
+    panelPressScroll_ += *to - asked;
+    if (*to == settingsScroll_) return false;
+    settingsScroll_ = *to;
+    return true;
+}
+
+void App::holdListEntry(const ListShape& shape) {
+    auto* const slot = shownHeldEntry();
+    if (!slot || panelRuns_.empty()) return;
+    if (!*slot) {
+        const auto place = panelListPlaceAt(panelLayout_, panelRuns_, panelLayout_.scroll, uiScale_);
+        if (!place) return;
+        HeldEntry& held = slot->emplace();
+        held.place = *place;
+        held.key = listEntryKey(place->param);
+        held.atTop = panelLayout_.scroll <= 0.0F;
+    }
+    HeldEntry& held = **slot;
+    held.scroll = settingsScroll_;
+    held.shape = shape;
+    const auto at = panelListPlaceScroll(panelLayout_, panelRuns_, panelRuns_.front().id, held.place, uiScale_);
+    held.reached = at && std::abs(*at - settingsScroll_) <= kHeldPlaceSlack;
+}
+
+void App::centreFirstVideo(std::size_t pane, int param, std::wstring key) {
+    if (!settingsOpen_ || !embyBrowserOpen_ || !anyPaneLoaded()) return;
+    noteHeldEntry();
+    const bool local = browserSource_ == BrowserSource::Local;
+    auto& slot = local ? localHeldEntry_ : embyHeldEntry_;
+    // The list's own place, also under the information page it was opened
+    // from: the list comes to it when that closes.
+    const float scroll = local ? settingsScroll_ : embyListPlace();
+    if (!slot || slot->scroll != scroll) {
+        slot.emplace();
+        slot->scroll = scroll;
+    }
+    slot->centre = HeldEntry::Centre{param, std::move(key), subtitleSerial_[pane]};
+}
+
 void App::refreshPanelGeometry(const RECT& client) {
+    noteHeldEntry();
     const float clientWidth = static_cast<float>(client.right);
     // The browser is the whole window with nothing playing and docked at
     // the right beside a video; the sign-in page keeps its sheet.
@@ -767,11 +909,21 @@ void App::refreshPanelGeometry(const RECT& client) {
         if (row.kind == PanelRowKind::Buttons && (row.compact || row.toolbar)) overlay_.measureCaptions(row, uiScale_);
     }
     composePanelRows(std::move(rows), std::move(runs));
-    settingsPanelLayoutInto(
-        panelLayout_, clientWidth, static_cast<float>(client.bottom), uiScale_,
-        panelRows_, settingsScroll_, settingsAlpha_, metrics, sheetWidth, captionInset(), 0,
-        static_cast<int>(sheetSwitches().size()));
-    settingsScroll_ = std::clamp(settingsScroll_, 0.0F, panelLayout_.maxScroll);
+    const auto layOut = [&] {
+        settingsPanelLayoutInto(
+            panelLayout_, clientWidth, static_cast<float>(client.bottom), uiScale_,
+            panelRows_, settingsScroll_, settingsAlpha_, metrics, sheetWidth, captionInset(), 0,
+            static_cast<int>(sheetSwitches().size()));
+        settingsScroll_ = std::clamp(settingsScroll_, 0.0F, panelLayout_.maxScroll);
+    };
+    const float asked = settingsScroll_;
+    layOut();
+    // A browser's list keeps its place whatever it is laid out for anew: a
+    // second time where that moves it, before its rows are filled and
+    // pictures or further pages are asked for.
+    const ListShape shape = shownListShape(sheetWidth);
+    if (returnToHeldEntry(asked, shape)) layOut();
+    holdListEntry(shape);
     panelScrollMarks_.clear();
     if (!panelRuns_.empty()) {
         const auto marks = listRowMarks();

@@ -222,6 +222,7 @@ void App::fillEmbyRowContent(PanelRow& row, const ListRowMarks& marks) const {
         row.on = entry->positionTicks > 0 && !entry->played;
         if (embyHasSubtitles(*entry)) row.tag = L"Sub";
         row.favorite = entry->favorite && emby::listedAmongFavorites(*entry);
+        row.lineAlone = row.twoLine && !emby::listedInTwoLines(*entry);
         return;
     }
     if (row.kind != PanelRowKind::Tiles) return;
@@ -284,12 +285,29 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
     // `entries` of the page's own list as it is shown, from the `first`th:
     // narrowed to external subtitles, the run names the entries left.
     const bool externalOnly = embyListsExternalOnly();
-    const auto pageListing = [&](std::size_t from, std::size_t entries, bool upright) {
+    const auto pageRun = [&](std::size_t from, std::size_t entries, bool upright, bool twoLine) {
         if (entries == 0) return;
         listing(entries, externalOnly ? 0 : static_cast<int>(from), 1, upright);
+        listRuns.back().twoLine = twoLine;
         if (!externalOnly) return;
         listRuns.back().params = embyExternalList().shown;
         listRuns.back().paramsAt = from;
+    };
+    // The list of a narrow sheet has two lines a video. The folders, seasons
+    // or series leading it keep one, as a run of their own; the look for
+    // them ends at the first of the others, so a long library costs nothing.
+    const bool narrowList = !tiles && browserListInTwoLines(clientWidth, uiScale_);
+    const auto pageListing = [&](std::size_t from, std::size_t entries, bool upright) {
+        std::size_t leading = 0;
+        if (narrowList) {
+            const auto* only = externalOnly ? embyExternalList().shown.get() : nullptr;
+            const auto opensOnly = [&](std::size_t place) {
+                return !emby::listedInTwoLines(embyItems_[only ? static_cast<std::size_t>((*only)[place]) : place]);
+            };
+            while (leading < entries && opensOnly(from + leading)) ++leading;
+        }
+        pageRun(from, leading, upright, false);
+        pageRun(from + leading, entries - leading, upright, narrowList);
     };
 
     if (!emby_.session().signedIn()) {
@@ -634,7 +652,8 @@ void App::embyNavigate(int part) {
                 embyResumeList();
                 break;
             }
-            embyRequestPage(0, false, EmbyReturnTo{embyPages_.back().scroll, embyPages_.back().held});
+            embyRequestPage(0, false, EmbyReturnTo{embyPages_.back().scroll, embyPages_.back().held,
+                                                   embyPages_.back().entry});
         }
         break;
     case 1:
@@ -994,9 +1013,8 @@ void App::embyFilterValuesArrived(std::uint64_t account, const std::string& libr
 
 void App::embySetView(int view) {
     view = std::clamp(view, 0, 2);
-    if (view == embyBrowser_.view) return;
+    // The list stays at its entry in its new shape (HeldEntry).
     embyBrowser_.view = view;
-    settingsScroll_ = 0.0F;
 }
 
 bool App::embyPageHasPosters() const {
@@ -1191,6 +1209,7 @@ void App::setExternalSubtitlesOnly(bool on) {
     // Both lists from their tops, the one shown and the one hidden. Under a
     // chooser of a pane to replace, the place the chooser puts back.
     localListScroll_ = 0.0F;
+    localHeldEntry_.reset();
     if (localPendingPlay_) {
         const auto& pending = *localPendingPlay_;
         if (!pending.external ||
@@ -1203,6 +1222,7 @@ void App::setExternalSubtitlesOnly(bool on) {
     embyExternalList_.reset();
     if (embyPages_.empty() || !embyPageTakesExternal(embyPages_.back())) return;
     embyListPlace() = 0.0F;
+    embyHeldEntry_.reset();
     if (on) {
         embyRetryExternals();
         embyAskSubtitles(embyItems_, false);
@@ -1275,7 +1295,7 @@ void App::embyResumeList() {
         // A sort or a switch changed behind the information page makes the
         // list another: it is asked for from its start, not added to.
         if (dropped.arrangement != embyPageArrangement(page)) {
-            embyRequestPage(0, false, EmbyReturnTo{embyListPlace(), held});
+            embyRequestPage(0, false, EmbyReturnTo{embyListPlace(), held, embyHeldEntry_});
         } else if (held < embyTotal_) {
             embyRequestPage(held);
         }
@@ -1299,7 +1319,8 @@ void App::embyResumeList() {
             embyRequestPage(0, true, dropped.returnTo);
             break;
         }
-        embyRequestPage(0, false, dropped.returnTo ? *dropped.returnTo : EmbyReturnTo{embyListPlace(), page.held});
+        embyRequestPage(0, false, dropped.returnTo ? *dropped.returnTo
+                                                   : EmbyReturnTo{embyListPlace(), page.held, embyHeldEntry_});
         break;
     case EmbyListOut::None:
         break;
@@ -1747,8 +1768,10 @@ void App::embyPushPage(EmbyPage page) {
             landing = embyCurrentReturnTo();
             if (!landing) landing = embyListDropped_.returnTo;
         }
+        noteHeldEntry();
         left.scroll = landing ? landing->place : settingsScroll_;
         left.held = landing ? landing->held : static_cast<int>(embyItems_.size());
+        left.entry = landing ? landing->entry : embyHeldEntry_;
         // Its list goes with it: the request below empties the browser's.
         left.kept = embyKeepList();
     }
@@ -1850,6 +1873,7 @@ bool App::embyRestoreKeptList() {
         }
     }
     embyListPlace() = page.scroll;
+    embyHeldEntry_ = page.entry;
     // Not the server's answer: a list being played from this page keeps
     // the order it has, a reshuffle made on the page left included
     // (embyAdoptPlaylist is for a reply).
@@ -2230,6 +2254,7 @@ void App::embyRequestPage(int startIndex, bool inPlace, std::optional<EmbyReturn
         // the chooser closes, the chooser keeping its own place; behind
         // another face, when the list is shown again, that face's left alone.
         embyListPlace() = 0.0F;
+        embyHeldEntry_.reset();
         embyImages_.clearPending();
         // The questions about the page left that are not out yet.
         embyDropSubtitleQuestions();
@@ -2410,6 +2435,7 @@ void App::embySearchArrived(std::uint64_t serial, const std::shared_ptr<EmbySear
     // search no library answered keeps it for Retry.
     if (search->failed < search->libraries && embyReturnPlace_ && embyReturnPlace_->serial == serial) {
         embyListPlace() = embyReturnPlace_->to.place;
+        embyHeldEntry_ = embyReturnPlace_->to.entry;
         embyReturnPlace_.reset();
     }
     // Every library answered: the results show the changes made when the
@@ -2632,6 +2658,7 @@ void App::embyListParsed(std::uint64_t serial, int startIndex, const EmbyClient:
     // shown.
     if (embyReturnPlace_ && embyReturnPlace_->serial == serial) {
         embyListPlace() = embyReturnPlace_->to.place;
+        embyHeldEntry_ = embyReturnPlace_->to.entry;
         embyReturnPlace_.reset();
     }
     // A list is a sequence to play through: the rest is fetched without
@@ -3137,7 +3164,7 @@ void App::embyActivateItem(int param) {
         std::vector<emby::Item> narrowed;
         const auto* list = embyListAsShown(embyParamList(param, index, &page), index, narrowed);
         if (!list) return;
-        embyRequestPlay(entry, emby::takeQueue(*list, static_cast<int>(index), page));
+        embyRequestPlay(entry, emby::takeQueue(*list, static_cast<int>(index), page), false, false, param);
         return;
     }
     EmbyPage page;
