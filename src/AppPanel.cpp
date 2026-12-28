@@ -65,6 +65,7 @@ void App::toggleEmbyBrowser() {
     // F6 follows the explicitly selected video, including in a mixed deck.
     const auto target = embyPlaybackTarget();
     if (!paths_[target].empty() && !emby::isLocator(paths_[target])) openLocalList();
+    else if (!anyPaneLoaded()) openFullEmby(false);
     else embyOpenBrowser();
 }
 
@@ -101,6 +102,7 @@ bool App::sheetEdgeAt(POINT local) const {
 }
 
 bool App::sheetKeyAt(POINT local) const {
+    if (emptyTabAt(local) >= 0) return true;
     const PanelHit hit = panelHitAt(local);
     // A page's own keys on that line among them.
     return hit.kind == PanelHitKind::Close || hit.kind == PanelHitKind::Switch ||
@@ -123,9 +125,8 @@ SheetFrame App::sheetFrame(float clientHeight) {
     frame.face = static_cast<int>(face);
     frame.wholePage = !sheetDocked();
     frame.fullEmby = fullEmby_;
-    // The sheet stands on the bar along the bottom while that is up. The
-    // floating one is beside it.
-    frame.steadyFoot = barLayout_.capsule ? clientHeight : std::max(0.0F, clientHeight - barLayout_.row.height);
+    frame.noPlayer = !anyPaneLoaded();
+    frame.steadyFoot = std::max(0.0F, clientHeight - barLayout_.row.height);
     frame.foot = dockProgress_ > 0.05F ? frame.steadyFoot : clientHeight;
     frame.paintFoot = dockProgress_ < 1.0F ? clientHeight : frame.foot;
     if (fullEmby_) {
@@ -211,7 +212,8 @@ void App::switchSheet(int part) {
 void App::showSheetFace(SheetFace face) {
     controlsLastInteraction_ = GetTickCount64();
     if (face == SheetFace::Emby) {
-        embyOpenBrowser();
+        if (!anyPaneLoaded()) openFullEmby(false);
+        else embyOpenBrowser();
         return;
     }
     if (face == SheetFace::Folder) {
@@ -742,6 +744,11 @@ void App::placePanelScrollMarks(const ListRowMarks& marks) {
         });
         look(embyItems_, -1);
     }
+    if (subtitleBrowserFace() && subtitleBrowser_.at) {
+        if (const auto current = subtitleListPlace(subtitleBrowser_.list.entries(), *subtitleBrowser_.at)) {
+            mark(SettingId::SubtitleLine, static_cast<int>(*current), sheetPosition());
+        }
+    }
     const auto byRowAndPlace = [](const Found& left, const Found& right) {
         return std::tie(left.row, left.position, left.param) < std::tie(right.row, right.position, right.param);
     };
@@ -1037,16 +1044,24 @@ void App::refreshPanelGeometry(const RECT& client) {
     }
     noteHeldEntry();
     refreshSubtitleBrowser();
-    const SheetFrame frame = sheetFrame(static_cast<float>(client.bottom));
+    SheetFrame frame = sheetFrame(static_cast<float>(client.bottom));
+    if (subtitleBrowserFace()) frame.transcript = &subtitleBrowser_.list;
     // Every frame: the rows but a browser list's, which come as runs and
     // whose rows stay while the list keeps its shape.
     std::vector<PanelListRun> runs;
     auto rows = buildSettingsRows(sheetWidth, &runs);
-    // The video sets stand on cards, a set a card, as the settings window's
-    // rows do, and so does the subtitle browser's list; the other faces on
-    // none.
+    // Saved sets are grouped on cards. The transcript uses the whole list width.
     PanelMetrics metrics{};
-    metrics.cards = videoSetsFaceShown() || subtitleBrowserFace();
+    metrics.cards = videoSetsFaceShown();
+    if (metrics.cards) {
+        metrics.cardGap = 6.0F;
+        metrics.cardPad = 10.0F;
+        metrics.cardEdge = 8.0F;
+    }
+    if (subtitleBrowserFace()) {
+        metrics.itemRow = 34.0F;
+        metrics.itemTwoLineRow = 51.0F;
+    }
     const float rowWidth = panelRowsSpan(sheetWidth, uiScale_, frame.column).width;
     // A note on a card is narrower by the card's padding; a pinned one, or
     // one standing on none, has the content's width.
@@ -1104,7 +1119,7 @@ void App::refreshPanelGeometry(const RECT& client) {
 bool App::sheetTakesPointer() const { return settingsOpen_ && settingsAlpha_ > 0.05F; }
 
 bool App::barOverSheetAt(POINT local) const {
-    if (dockProgress_ <= 0.05F || barLayout_.capsule) return false;
+    if (dockProgress_ <= 0.05F || !barLayout_.row.visible()) return false;
     const float x = static_cast<float>(local.x);
     const float y = static_cast<float>(local.y);
     if (barLayout_.volumeUpright && barLayout_[BarItem::Volume].contains(x, y)) return true;
@@ -1323,7 +1338,16 @@ void App::layoutPanelMenu() {
             return;
         }
     }
-    if (!open.inSheet && (open.barItem >= 0 || open.pillPane >= 0 || open.chipPane >= 0)) {
+    if (!open.inSheet && !open.menu.items.empty() && open.menu.items.front().skipOffer) {
+        const auto button = std::find_if(paneSkipRects_.begin(), paneSkipRects_.end(),
+                                         [](const OverlayRect& box) { return box.visible(); });
+        if (button == paneSkipRects_.end()) {
+            closePanelMenu();
+            return;
+        }
+        open.anchor = *button;
+        open.placement = PanelMenuPlacement::Below;
+    } else if (!open.inSheet && (open.barItem >= 0 || open.pillPane >= 0 || open.chipPane >= 0)) {
         // A bar button, a pane's number or a key on its strip, looked for
         // again as the sheet's button is: the menu goes with it -- the bar
         // narrowed past it, the pane closed.
@@ -1749,7 +1773,10 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         break;
     case SettingId::SettingsVideo:
         // The Videos header's tag: the card of that video, on both tabs.
-        if (const int video = panelRowParam(row, hit.part); video >= 0) settingsVideo_ = video;
+        if (const int video = panelRowParam(row, hit.part); video >= 0 && video < static_cast<int>(kMaxPanes)) {
+            settingsVideo_ = video;
+            embySelectTarget(paneForPosition(static_cast<std::size_t>(video)));
+        }
         break;
     case SettingId::SettingsSearchResult:
         // A result of the settings search: its setting on its tab.
@@ -1914,6 +1941,10 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         break;
     case SettingId::EmbySearch:
         if (hit.kind == PanelHitKind::Trailing) embyClearSearch();
+        else if (hit.kind == PanelHitKind::Button && embySearchShown()) {
+            if (hit.part == 4) embyPages_.back().searchTools = !embyPages_.back().searchTools;
+            else embyNavigate(hit.part == 0 ? 0 : hit.part + 1);
+        }
         break;
     case SettingId::EmbySearchScope:
         embyChooseSearchScope(hit.part);
@@ -2067,8 +2098,12 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
     case SettingId::VideoSetName:
         videoSetPanelAction(row, hit.part);
         break;
+    case SettingId::SubtitleSource:
+        subtitleListAction(hit.part);
+        break;
     case SettingId::SubtitleLine:
-        activateSubtitleLine(row.param);
+        if (hit.kind == PanelHitKind::Add) alignSubtitleLine(row.param);
+        else activateSubtitleLine(row.param);
         break;
     default:
         break;

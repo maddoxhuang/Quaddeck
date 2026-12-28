@@ -80,13 +80,17 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
         appendEmbyDeleteMenu(menu, index);
         menu.separator();
         const bool onlyVideo = singleLoadedPane() == pane;
+        const bool linked = group && (perPaneTimelines() ? browserSeekMode_ : seekMode_) == SeekMode::Linked;
+        const bool groupRepeat = linkedBrowserSeekBars();
         menu.check(CmdTogglePaneRepeat, onlyVideo ? L"Repeat this video"
                        : !paneRepeatFlagInForce(paneOrigins(), index, seekMode_) ? L"Repeat (inactive in this mix)"
-                       : linkedBrowserSeekBars() ? L"Repeat with linked videos" : L"Repeat this video",
-                   onlyVideo ? playOrder_ == PlayOrder::RepeatOne : sourceAutoRepeat_[index], {}, loaded);
+                       : groupRepeat ? L"Repeat with linked videos" : L"Repeat this video",
+                   onlyVideo ? playOrder_ == PlayOrder::RepeatOne : sourceAutoRepeat_[index], {},
+                   loaded && (!linked || groupRepeat));
         if (group) {
-            menu.check(CmdToggleSolo, L"Solo this video", soloPane_ == pane,
-                       shortcut(soloKeyAction(positionForPane(index))), loaded);
+            const bool solo = soloPane_ == pane;
+            menu.option(CmdToggleSolo, solo ? L"Show all videos" : L"Solo this video", false,
+                        shortcut(solo ? KeyAction::AllVideos : soloKeyAction(positionForPane(index))), loaded);
         }
         PanelMenu speed;
         std::wstring currentSpeed;
@@ -97,7 +101,9 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
         };
         speedItem(CmdSpeed025, 0.25, L"0.25×");
         speedItem(CmdSpeed050, 0.5, L"0.5×");
+        speedItem(CmdSpeed075, 0.75, L"0.75×");
         speedItem(CmdSpeed100, 1.0, L"1.0×");
+        speedItem(CmdSpeed125, 1.25, L"1.25×");
         speedItem(CmdSpeed150, 1.5, L"1.5×");
         speedItem(CmdSpeed200, 2.0, L"2.0×");
         menu.submenu(L"Playback speed", std::move(speed), true, std::move(currentSpeed));
@@ -276,6 +282,7 @@ constexpr const wchar_t* kVideoOpening = L"The video is still opening; choose ag
 // plays there.
 bool aboutTheMenusVideo(unsigned command) {
     switch (command) {
+    case CmdOpenEmby:
     case CmdClosePane:
     case CmdSelectAudio:
     case CmdPaneMute:
@@ -425,7 +432,10 @@ void App::handleContextCommand(unsigned command, int pane) {
     if (handleVideoCommand(command)) return;
     if (command == CmdOpenPane && validPane) openFileForPane(index);
     else if (command == CmdOpenFiles) openFilesDialog();
-    else if (command == CmdOpenEmby) embyOpenBrowser();
+    else if (command == CmdOpenEmby) {
+        if (validPane) embySelectTarget(index);
+        openFullEmby(false);
+    }
     else if (command == CmdEmbyFavorite && validPane) {
         // The item the menu offered, for the account it was offered under,
         // not whatever the pane has gone on to since.
@@ -507,7 +517,7 @@ void App::handleContextCommand(unsigned command, int pane) {
     }
     else if (command == CmdToggleSolo && validPane) toggleSolo(pane);
     else if (validPane && command >= CmdSpeed025 && command <= CmdSpeed200) {
-        constexpr std::array<double, 5> rates{0.25, 0.5, 1.0, 1.5, 2.0};
+        constexpr std::array<double, 7> rates{0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
         const double rate = rates[command - CmdSpeed025];
         if (rate == playbackRates_[index]) return;
         const double held = currentSourceTime(index);
@@ -785,21 +795,10 @@ void App::openFilesDialog() {
     togglePlayback();
 }
 
-// Which pane a keyboard command applies to when it did not come from the
-// popup menu, where the pane is explicit. Solo makes the choice unambiguous;
-// otherwise the pane under the pointer is the one being looked at, which is
-// the same rule the per-pane hover buttons already follow.
+// The keyboard and the transport bar follow the selected video, even when
+// the pointer happens to be resting on a different picture.
 int App::commandPane() const {
-    if (perPaneTimelines()) return static_cast<int>(embyPlaybackTarget());
-    if (soloPane_ >= 0 && soloPane_ < static_cast<int>(kMaxPanes) &&
-        paneLogicallyLoaded(static_cast<std::size_t>(soloPane_))) {
-        return soloPane_;
-    }
-    if (lastPointerPane_ >= 0 && lastPointerPane_ < static_cast<int>(kMaxPanes) &&
-        paneLogicallyLoaded(static_cast<std::size_t>(lastPointerPane_))) {
-        return lastPointerPane_;
-    }
-    return -1;
+    return anyPaneLoaded() ? static_cast<int>(embyPlaybackTarget()) : -1;
 }
 
 void App::openAdjacentFile(int step, int pane) {

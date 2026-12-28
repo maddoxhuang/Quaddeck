@@ -52,6 +52,11 @@ std::size_t App::embyPlaybackTarget() const {
 void App::embySelectTarget(std::size_t pane) {
     if (pane >= kMaxPanes) return;
     embyTargetPane_ = static_cast<int>(pane);
+    if (settingsWindow_.open && settingsVideo_ != static_cast<int>(positionForPane(pane))) {
+        settingsVideo_ = static_cast<int>(positionForPane(pane));
+        dropSettingsRing();
+        if (settingsWindow_.window) InvalidateRect(settingsWindow_.window, nullptr, FALSE);
+    }
     // Only when the video alone changes: a click on the one alone selects
     // it again, and must not take back a sound chosen by hand.
     if (soloPane_ >= 0 && soloPane_ != static_cast<int>(pane)) {
@@ -108,6 +113,7 @@ void App::embyChooseDestination(const emby::Item& item, const emby::PlaybackQueu
                    L"Add as V" + std::to_wstring(positionForPane(extra) + 1), false,
                    extra == kMaxPanes ? L"All panes in use" : L"Keep current playback, add muted")
         .option(3, L"Cancel");
+    if (extra != kMaxPanes) menu.items[2].headingVideo = static_cast<int>(positionForPane(extra));
     // The deck keeps playing under the choice. Do not replace a video that
     // advanced, or add to a different slot from the one the menu named.
     openPanelMenuAt(std::move(menu), {}, [this, item, queue, fromBeginning, freeSlot, extra, target,

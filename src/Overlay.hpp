@@ -125,11 +125,12 @@ struct OverlayPaneScene {
     int pressedChip{-1};
     bool pillHot{};
     bool pillPressed{};
-    // Its Skip button (paneSkipButtonRect) and what it says; invisible
+    // The shared Skip button is attached to the first offer; invisible
     // while there is nothing to skip. Not part of the chrome: it shows
     // whether or not the pointer moves.
     OverlayRect skip{};
     std::wstring skipText;
+    int skipCount{};
     bool skipHot{};
     bool skipPressed{};
     float volume01{1.0F};
@@ -412,7 +413,9 @@ struct OverlayScene {
 
     bool showEmptyHint{};
     // The hint's line of keys, as the viewer has them.
-    std::wstring emptyHintKeys;
+    std::wstring emptyFileKey, emptyEmbyKey;
+    int hotEmptyTab{-1};
+    int pressedEmptyTab{-1};
     // Where the hint's lines and its Open file and Open Emby buttons stand,
     // how far the buttons show (they fade under the sheet) and their
     // pointer states.
@@ -445,6 +448,7 @@ struct OverlayDeleteDialogScene {
 // face (Overlay.cpp: kDeckFaces).
 enum class OverlayTextStyle {
     Body, BodyBold, Small, Title, Icon, MediaTitle, MediaTitleCompact, CaptionIcon,
+    ListName, ListNameBold, TileName,
     DeckTime, DeckLength, DeckNumber, DeckNumberHeard, DeckAll, DeckWord, DeckNote, DeckTab,
     DeckPaneTime, DeckPaneLength, DeckPaneNumber, DeckPaneNumberHeard,
     DeckEntry, DeckEntrySeen, DeckEntryNumber, DeckTile, DeckTileSeen, DeckKey, DeckShelf, DeckSection,
@@ -689,10 +693,6 @@ private:
     // `clear` (transparent) to `dark`.
     void fillScrim(const OverlayRect& band, float clear, float dark, float alpha);
     void drawPanes(const OverlayScene& scene);
-    void drawPaneBlock(const OverlayScene& scene, const OverlayPaneScene& pane);
-    // `open` as the block it is under: 0 a label's, 1 a strip's.
-    void drawPaneRail(const OverlayPaneScene& pane, const OverlayRect& rail, float open, float scale);
-    void drawPanesInFront(const OverlayScene& scene);
     void drawProgressLines(const OverlayScene& scene);
     void progressLine(const OverlayProgressLine& line, float scale);
     // Its picture as a bitmap; null while it is still being decoded.
@@ -719,8 +719,6 @@ private:
     // From here to PopLayer only what is in `bounds` shows, faded to `alpha`
     // as one, its upper corners -- or all four -- `radius` round.
     void pushBlock(const OverlayRect& bounds, float radius, BlockCorners corners, float alpha);
-    // A block round at its upper right corner alone.
-    void fillCorner(const OverlayRect& box, float radius, D2D1_COLOR_F color);
     // On a rail that is a block: the letters of a loop's two points, the
     // `hot` one (0 or 1) lit, and a line where the pointer would seek to.
     void railTabs(const OverlayRect& rail, const RailLoop& loop, int hot, float scale);
@@ -740,6 +738,7 @@ private:
     void drawTooltip(const OverlayScene& scene);
     void drawEmptyHint(const OverlayScene& scene);
     void drawPanel(const OverlayScene& scene);
+    void drawSheetTool(const PanelRow& row, const PanelRowGeometry& geometry, int hot, int pressed, float alpha, float scale);
     void drawSheetFrame(const OverlayPanelScene& panel, float alpha, float scale);
     void drawPanelMenu(const OverlayScene& scene);
     void drawEmbyDestination(const OverlayScene& scene);

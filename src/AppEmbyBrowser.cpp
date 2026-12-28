@@ -37,13 +37,10 @@ constexpr int kEmbySearchPerLibrary = 200;
 // Tiles at 96 DPI and the widths their pictures are asked for: twice the
 // tile, so a 200 % display still gets a sharp picture from one fetch.
 constexpr float kEmbyPosterTile = 150.0F;
-constexpr float kEmbyThumbTile = kPanelFlatTile;
 // A library on the home page: as wide as makes one line of them all, within
 // these two.
-constexpr float kEmbyLibraryTile = 160.0F;
+constexpr float kEmbyLibraryTile = 106.0F;
 constexpr float kEmbyLibraryTileWidest = 260.0F;
-// From this width on there is room for the account and its server.
-constexpr float kEmbyWideHome = 900.0F;
 // A person's whole filmography is fetched, as a playlist is, so its
 // sections are whole before they are read; one longer stops here.
 constexpr int kEmbyPersonLimit = 2000;
@@ -212,8 +209,8 @@ App::EmbyProgress App::embyProgress(const emby::Item& item, const ListRowMarks& 
 // browser's grid and an information page's episodes alike.
 PanelTile App::embyItemTile(const emby::Item& entry, int imageWidth, const ListRowMarks& marks) const {
     PanelTile tile;
-    tile.addAvailable = emby::isPlayableVideo(entry);
     tile.playing = marks.embyPlace(entry.id);
+    tile.addAvailable = tile.playing < 0 && emby::isPlayableVideo(entry);
     tile.key = emby::imageKey(entry, imageWidth);
     tile.badge = tileBadge(entry);
     tile.number = itemNumber(entry, false);
@@ -240,12 +237,12 @@ void App::fillEmbyRowContent(PanelRow& row, const ListRowMarks& marks) const {
     // it is.
     const auto playingPosition = [&](const emby::Item& entry) { return marks.embyPlace(entry.id); };
     const bool ownSeason = !embyPages_.empty() && embyPages_.back().kind == EmbyPage::Kind::Season;
-    if (row.kind == PanelRowKind::Item) {
+    if (row.kind == PanelRowKind::Item || row.kind == PanelRowKind::CompactItem) {
         const emby::Item* entry = entryAt(row.param);
         if (!entry) return;
         row.playingPosition = playingPosition(*entry);
         row.current = row.playingPosition >= 0;
-        row.addAvailable = emby::isPlayableVideo(*entry);
+        row.addAvailable = !row.current && emby::isPlayableVideo(*entry);
         row.number = itemNumber(*entry, ownSeason);
         row.label = itemTitle(*entry, ownSeason);
         row.value = itemValue(*entry);
@@ -257,6 +254,14 @@ void App::fillEmbyRowContent(PanelRow& row, const ListRowMarks& marks) const {
         if (embyHasSubtitles(*entry)) row.tag = L"Sub";
         row.favorite = entry->favorite && emby::listedAmongFavorites(*entry);
         row.lineAlone = row.twoLine && !emby::listedInTwoLines(*entry);
+        if (row.kind == PanelRowKind::CompactItem) {
+            if (entry->type == "Episode") {
+                if (!entry->name.empty()) row.label = utf8ToWideText(entry->name);
+                row.lead = utf8ToWideText(entry->seriesName);
+            }
+            row.tiles = {embyItemTile(*entry, 320, marks)};
+            row.tiles.front().opensDetails = embyOpensDetails(*entry, row.param);
+        }
         return;
     }
     if (row.kind != PanelRowKind::Tiles) return;
@@ -273,6 +278,7 @@ void App::fillEmbyRowContent(PanelRow& row, const ListRowMarks& marks) const {
         if (!entry) continue;
         auto& tile = row.tiles[part];
         tile = embyItemTile(*entry, imageWidth, marks);
+        tile.opensDetails = embyOpensDetails(*entry, row.tileParams[part]);
         if (shelf) tile.key = emby::shelfImageKey(*entry, imageWidth, upright);
         if (ownSeason) tile.number = itemNumber(*entry, true);
         // A library says how much it holds, where the server told: the home
@@ -295,7 +301,8 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
     const bool tiles = embyPageShowsTiles();
     const PanelMetrics metrics;
     const bool homeTiles = tiles && !embyPages_.empty() && embyPages_.size() <= 1;
-    const bool wideHome = homeTiles && clientWidth >= kEmbyWideHome * uiScale_;
+    const bool searchResults = !embyPages_.empty() && embyPages_.back().kind == EmbyPage::Kind::Search &&
+                               !embyPages_.back().searchTools;
     const float innerWidth = panelListSpan(clientWidth, uiScale_).width;
     // A list is not made row by row: a run says where its rows go and
     // which items they name, and fillEmbyRowContent gives a row its text,
@@ -310,20 +317,25 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
         PanelListRun run;
         run.at = rows.size() + listedRows;
         run.entries = entries;
-        run.kind = tiles ? PanelRowKind::Tiles : PanelRowKind::Item;
+        run.kind = searchResults ? PanelRowKind::CompactItem : tiles ? PanelRowKind::Tiles : PanelRowKind::Item;
         run.id = SettingId::EmbyItem;
         run.firstParam = firstParam;
         run.paramStep = paramStep;
-        // As many tiles as fit a line, then stretched or shrunk to fill it:
-        // a docked sheet shows one wide thumbnail or two posters per line
-        // rather than one nominal tile and a gap.
-        run.perLine = panelTilesPerLine(innerWidth, nominal > 0.0F ? nominal : upright ? kEmbyPosterTile : kEmbyThumbTile,
-                                        uiScale_, metrics);
-        if (homeTiles && innerWidth >= 198.0F * uiScale_) run.perLine = std::max(2, run.perLine);
-        if (homeTiles && upright && innerWidth >= 300.0F * uiScale_) run.perLine = panelShelfPerLine(run.perLine, entries);
+        const float room = innerWidth / std::max(uiScale_, .01F);
+        if (homeTiles && nominal > 0.0F) {
+            run.perLine = std::max(2, panelTilesPerLine(innerWidth, nominal, uiScale_, metrics));
+            if (room < 525.0F) run.perLine = room < 274 ? 2 : room < 432 ? 3 : 4;
+            else run.perLine = std::max(5, static_cast<int>(std::ceil(room/280)));
+        } else if (homeTiles) {
+            const float cell = upright ? (room >= 800 ? 151.0F : 109.0F) : (room >= 800 ? 214.0F : 172.0F);
+            run.perLine = std::clamp(static_cast<int>(std::round(room/cell)), 2, upright ? 9 : 6);
+        } else {
+            run.perLine = upright ? panelTilesPerLine(innerWidth, kEmbyPosterTile, uiScale_, metrics)
+                                  : panelLandscapeColumns(innerWidth, uiScale_);
+        }
         run.tileWidth = panelTileWidthFor(innerWidth, run.perLine, uiScale_, metrics);
         run.tileAspect = upright ? 2.0F / 3.0F : 16.0F / 9.0F;
-        run.tileLines = homeTiles ? std::min(2, lines) : lines;
+        run.tileLines = std::min(2, lines);
         listedRows += run.rowCount();
         listRuns.push_back(run);
     };
@@ -396,31 +408,20 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
                                 : top || page.term.empty() ? std::wstring(L"Search")
                                 : L"\x201C" + utf8ToWideText(page.term) + L"\x201D");
     }
-    // The page's name large under the way there, how many it lists at its
-    // right. The home page has none: its name would be the chosen tab, "Emby",
-    // again right under it.
-    if (!home) {
-        add.header(crumb);
-        rows.back().crumb = true;
-        rows.back().value = embyListCountText();
-    }
-    // There is nothing to go back to from the home page, whose row starts at
-    // Search; the other pages lead with Back, which stands beside the page's
-    // name. Across the window the row goes beside the sheet's tabs. The home
-    // page's has the account, whose menu signs out: its name, and the server's
-    // where there is the room.
-    if (home) {
-        const std::wstring user = utf8ToWideText(emby_.session().userName);
-        const std::wstring account = wideHome ? embyAccountText() : user;
-        add.buttons(SettingId::EmbyNav, {L"Search", L"Favorites", (account.empty() ? L"Account" : account) + L" \x25BE",
-                                         L"\x21BB"});
+    if (searchPage) {
+        rows.push_back(embySearchRow());
     } else {
-        add.buttons(SettingId::EmbyNav, {L"\x2190", L"Search", L"Favorites", L"Home", L"\x21BB"});
+        if (home) {
+            const auto account = utf8ToWideText(emby_.session().userName);
+            add.buttons(SettingId::EmbyNav, {L"Search", L"Favorites", (account.empty() ? L"Account" : account) + L" \x25BE",
+                                             L"\x21BB"});
+        } else {
+            add.buttons(SettingId::EmbyNav, {L"\x2190", L"Search", L"Favorites", L"Home", L"\x21BB"});
+            rows.back().lead = std::move(crumb);
+            rows.back().hint = rows.back().lead;
+        }
+        rows.back().toolbar = true;
     }
-    rows.back().toolbar = true;
-    rows.back().strip = true;
-    rows.back().leadAbove = !home;
-    if (searchPage) rows.push_back(embySearchRow());
     if (searchPage && !embyPages_.back().scopeId.empty()) rows.push_back(embySearchScopeRow());
     const std::string libraryId = embyCurrentLibraryId();
     const std::string libraryType = embyLibraryType(libraryId);
@@ -448,13 +449,16 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
     // The home page has no such row: nothing there is ordered or filtered,
     // and its shelves are pictures in their own shapes, whatever the view.
     const bool filterOffered = arrange && embyPageTakesFilter();
-    if (!home) {
+    if (!home && !searchResults) {
         add.buttons(SettingId::EmbyToolbar,
                     {view + L" \x25BE", arrange ? sort + L" \x25BE" : L"", arrange ? L"Unplayed" : L"",
                      favoritesOffered ? L"\x2665" : L"", flatOffered ? L"All videos" : L"",
                      libraryDetails || personPage ? L"Info pages" : L"",
                      filterOffered ? embyFilterCaption() + L" \x25BE" : L""});
         rows.back().toolbar = true;
+        rows.back().value = embyListCountText();
+        rows.back().selected = embyShownView();
+        rows.back().columnNames = !tiles && !narrowList;
         rows.back().buttonsOn = {false, false, arrange && embyBrowser_.unplayed,
                                  favoritesOffered && embyBrowser_.favorites,
                                  flatOffered && embyPageFlat(embyPages_.back()),
@@ -489,6 +493,7 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
     const auto section = [&](std::wstring title) {
         PanelRow& row = add.header(std::move(title));
         row.section = true;
+        row.indent = 0.0F;
     };
     // The home page's shelves in the shapes the server's own clients give
     // them: what is being watched, what comes next and the libraries lie
@@ -523,7 +528,12 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
             const auto group = groupAt(start);
             std::size_t end = start + 1;
             while (end < shown && groupAt(end) == group) ++end;
-            section(searchGroupTitle(group) + L"  \x00B7  " + std::to_wstring(end - start));
+            if (searchResults && !start && end == shown) {
+                const bool episodes = embyItems_[only ? static_cast<std::size_t>((*only)[0]) : 0].type == "Episode";
+                section(L"Search results");
+                rows.back().value = std::to_wstring(shown) + (episodes ? (shown == 1 ? L" episode" : L" episodes")
+                                                                       : (shown == 1 ? L" result" : L" results"));
+            } else section(searchGroupTitle(group) + L"  \x00B7  " + std::to_wstring(end - start));
             pageListing(start, end - start, posters);
             start = end;
         }
@@ -675,7 +685,7 @@ void App::embyEdgeHover(POINT local, const RECT& client, bool inside) {
     POINT onScreen = local;
     ClientToScreen(videoWindow_, &onScreen);
     const bool onlyShown = pointerAtScreenBottom(onScreen) ||
-        (dockProgress_ <= 0.05F && !barLayout_.capsule &&
+        (dockProgress_ <= 0.05F &&
          barLayout_.row.contains(static_cast<float>(local.x), static_cast<float>(local.y)));
     const int strip = inside ? paneStripAt(local, onlyShown) : -1;
     const bool onStrip = strip >= 0 &&
@@ -896,7 +906,11 @@ std::string App::embySearchPath(const std::string& parentId, const std::string& 
 }
 
 void App::embyToolbarAction(int part) {
-    if (!emby_.session().signedIn() || embyDetails_ || embyPages_.empty() || part < 0 || part > 7) return;
+    if (!emby_.session().signedIn() || embyDetails_ || embyPages_.empty() || part < 0 || part > kPanelViewTiles) return;
+    if (part == kPanelViewList || part == kPanelViewTiles) {
+        if (embyPages_.size() > 1) embySetView(part == kPanelViewList ? 0 : 2);
+        return;
+    }
     if (part == 6) {
         embyOpenFilterMenu();
         return;
@@ -1804,10 +1818,6 @@ void App::embyNoteVideoShape(const std::string& itemId, VideoShape shape) {
 
 void App::openFullEmby(bool expand) {
     if (fullEmby_) return;
-    if (!anyPaneLoaded()) {
-        embyOpenBrowser();
-        return;
-    }
     closePanelMenu();
     localCancelReplacement();
     embyCancelReplacement();

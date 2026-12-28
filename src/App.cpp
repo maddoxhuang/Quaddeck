@@ -348,11 +348,15 @@ LRESULT App::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             panelMenuKey(wParam);
             return 0;
         }
-        // The sync panel leaves the keys to the player, but for Escape,
-        // which closes it.
-        if (syncPanel_ && wParam == VK_ESCAPE) {
-            closeSyncPanel();
-            return 0;
+        if (wParam == VK_ESCAPE) {
+            if (syncPanel_ && settingsOpen_ && fieldTyping() == TextFieldId::None) {
+                closeSettingsPanel();
+                return 0;
+            }
+            if (syncPanel_ && !settingsOpen_) {
+                closeSyncPanel();
+                return 0;
+            }
         }
         // A text box, while it is typed into, has every key before the
         // shortcuts but a function key of the settings or the list: a

@@ -71,12 +71,19 @@ emby::RefindKey refindKeyOf(const emby::Item& item) {
 
 // Why an Emby item cannot be asked for at all with the account signed in:
 // none is, or it is another server's. Empty for a file, or an item that can.
-std::wstring sessionProblem(const VideoSetVideo& video, const emby::Session& session) {
+std::wstring sessionProblem(const VideoSetVideo& video, const emby::Session& session, std::wstring* brief = nullptr) {
     if (!emby::isLocator(video.path)) return {};
     const auto locator = emby::parseLocator(video.path);
-    if (!locator) return L"not a video QuadDeck can open";
-    if (!session.signedIn()) return L"sign in to Emby to play it";
+    if (!locator) {
+        if (brief) *brief = L"Invalid video";
+        return L"not a video QuadDeck can open";
+    }
+    if (!session.signedIn()) {
+        if (brief) *brief = L"Sign in to Emby";
+        return L"sign in to Emby to play it";
+    }
     if (!locator->serverId.empty() && locator->serverId != session.serverId) {
+        if (brief) *brief = L"Other Emby server";
         return video.serverName.empty() ? std::wstring(L"on another Emby server")
                                         : L"on another Emby server: " + video.serverName;
     }
@@ -108,6 +115,7 @@ std::filesystem::path App::videoSetsPath() const {
 }
 
 void App::loadVideoSets() {
+    videoSetFolded_.clear();
     videoSets_ = {};
     videoSetsReadOnly_ = false;
     const auto path = videoSetsPath();
@@ -214,9 +222,10 @@ void App::toggleVideoSets() {
 
 // A note per video under its set: its place, its title, and what is wrong
 // with it, in the warning colour, when something is.
-std::wstring App::videoSetProblem(const VideoSetVideo& video, bool* alert) const {
+std::wstring App::videoSetProblem(const VideoSetVideo& video, bool* alert, std::wstring* brief) const {
     if (alert) *alert = false;
-    if (auto problem = sessionProblem(video, emby_.session()); !problem.empty()) {
+    if (brief) brief->clear();
+    if (auto problem = sessionProblem(video, emby_.session(), brief); !problem.empty()) {
         if (alert) *alert = true;
         return problem;
     }
@@ -229,24 +238,30 @@ std::wstring App::videoSetProblem(const VideoSetVideo& video, bool* alert) const
         // last time a set opened it.
         if (const auto failed = videoSetFailures_.find(video.path); failed != videoSetFailures_.end()) {
             if (alert) *alert = true;
+            if (brief) *brief = L"Playback failed";
             return L"could not play: " + failed->second;
         }
         return {};
     case VideoSetState::Found:
+        if (brief) *brief = L"Found again";
         return L"found again on the server under a new id";
     case VideoSetState::Searching:
+        if (brief) *brief = L"Searching...";
         return L"not on the server under its id; looking for it\x2026";
     case VideoSetState::FileMissing:
         if (alert) *alert = true;
+        if (brief) *brief = L"File not found";
         return L"file not found";
     case VideoSetState::NotFound: {
         if (alert) *alert = true;
+        if (brief) *brief = L"No longer on server";
         std::wstring text = L"not on the server any more: deleted, or moved and renamed";
         if (!video.serverPath.empty()) text += L"\nWas " + video.serverPath;
         return text;
     }
     case VideoSetState::Unreachable:
         if (alert) *alert = true;
+        if (brief) *brief = L"Emby unavailable";
         return L"Emby did not answer: " + found->second.detail;
     }
     return {};
@@ -260,33 +275,21 @@ std::wstring App::videoSetCountText() const {
     return std::to_wstring(count) + (count == 1 ? L" set" : L" sets");
 }
 
-// Under the sheet's tabs: the toolbar and what follows a set's end, pinned. Then each set on a card of
-// its own (PanelMetrics::cards): its name with Play and its menu, small at
-// the right; a dim line with its place in the list, how many videos and its
-// arrangement; and a line a video, its tag in its colour before its title,
-// with what is wrong with it under the title, in the warning colour when it
-// cannot play. The set being played has a mark before its name and its card
-// edged in the accent.
 std::vector<PanelRow> App::buildVideoSetRows() const {
     std::vector<PanelRow> rows;
     PanelRowAppender add(rows);
-    // Each acts at once; the first is the face's own action.
     PanelRow& toolbar = add.buttons(SettingId::VideoSetsToolbar,
-                                    {L"Add what plays", L"Import\x2026", L"Export\x2026"});
-    // The first one's words whole.
-    toolbar.buttonMinWidth = 98.0F;
-    toolbar.accentPart = 0;
+        {L"Save current", L"Import\x2026", L"Export\x2026", videoSetOrderName(videoSets_.order)});
+    toolbar.tool = SheetTool::SetTools;
+    toolbar.value = videoSetCountText();
+    toolbar.hint = L"When a set ends: " + toolbar.options[3];
     toolbar.pinned = true;
-    PanelRow& order = add.buttons(SettingId::VideoSetsOrder, -1, L"When a set ends",
-                                  {std::wstring(videoSetOrderName(videoSets_.order)) + L"  \x25BE"});
-    order.compact = true;
-    order.pinned = true;
     if (videoSetsReadOnly_) {
         add.note(L"The saved video sets could not be read, so nothing here is saved over them.").alert = true;
     }
     if (videoSets_.sets.empty()) {
         add.note(L"No video sets yet. Open the videos to play together, arranged as they should be, and add them with "
-                 L"Add what plays (" + shortcut(KeyAction::AddVideoSet) + L"). While a set plays, Previous and Next "
+                 L"Save current (" + shortcut(KeyAction::AddVideoSet) + L"). While a set plays, Previous and Next "
                  L"go from set to set.");
         return rows;
     }
@@ -309,24 +312,25 @@ std::vector<PanelRow> App::buildVideoSetRows() const {
             fieldDecorate(field, TextFieldId::VideoSetName);
             rows.push_back(std::move(field));
         }
-        PanelRow& entry = add.buttons(SettingId::VideoSetEntry, param, (current ? L"\x25B6  " : L"") + set.name,
-                                      {current ? L"Play again" : L"Play", L"\x22EF"});
-        entry.compact = true;
+        const bool folded = index < videoSetFolded_.size() && videoSetFolded_[index];
+        auto& entry = add.buttons(SettingId::VideoSetEntry, param, set.name,
+                                  {current ? L"Play again" : L"Play", L"More", folded ? L"Expand" : L"Collapse"});
+        entry.tool = SheetTool::SetHeading;
         entry.newCard = !renaming;
         entry.current = current;
-        add.note(L"Set " + std::to_wstring(index + 1) + L"  \x00B7  " + videoCountText(set.videos.size()) +
-                 L"  \x00B7  " + layoutModeName(set.layout));
+        entry.on = folded;
+        entry.value = videoCountText(set.videos.size()) + L"  \x00B7  " + layoutModeName(set.layout);
+        entry.hint = set.name + L"  \x00B7  " + entry.value;
+        if (folded) continue;
         for (std::size_t position = 0; position < set.videos.size(); ++position) {
             const auto& video = set.videos[position];
-            PanelRow& line = add.note(videoTitle(video));
+            auto& line = add.note(videoTitle(video));
+            line.tool = SheetTool::SetVideo;
+            line.wrapNote = false;
             line.video = static_cast<int>(position);
-            line.noteIndent = kPanelNoteTagIndent;
-            bool alert = false;
-            if (std::wstring problem = videoSetProblem(video, &alert); !problem.empty()) {
-                PanelRow& said = add.note(std::move(problem));
-                said.noteIndent = kPanelNoteTagIndent;
-                said.alert = alert;
-            }
+            const auto problem = videoSetProblem(video, &line.alert, &line.value);
+            line.hint = line.label;
+            if (!problem.empty()) line.hint += L"\n" + problem;
         }
     }
     return rows;
@@ -348,6 +352,9 @@ void App::videoSetPanelAction(const PanelRow& row, int part) {
             if (playVideoSet(row.param)) closeSettingsPanel();
         } else if (part == 1) {
             videoSetEntryMenu(row.param);
+        } else if (part == 2) {
+            videoSetFolded_.resize(videoSets_.sets.size());
+            videoSetFolded_[row.param] = !videoSetFolded_[row.param];
         }
         break;
     default:
@@ -362,6 +369,8 @@ void App::videoSetToolbarAction(int part) {
         importVideoSetsDialog();
     } else if (part == 2) {
         exportVideoSetsDialog();
+    } else if (part == 3) {
+        videoSetOrderMenu();
     }
 }
 
@@ -371,7 +380,7 @@ void App::videoSetOrderMenu() {
         const auto order = clampPlayOrder(index);
         menu.option(static_cast<unsigned>(index + 1), videoSetOrderName(order), videoSets_.order == order);
     }
-    openPanelMenu(std::move(menu), SettingId::VideoSetsOrder, 0, -1, [this](unsigned command) {
+    openPanelMenu(std::move(menu), SettingId::VideoSetsToolbar, 3, -1, [this](unsigned command) {
         if (command == 0 || command > static_cast<unsigned>(kPlayOrderCount)) return;
         videoSets_.order = clampPlayOrder(static_cast<int>(command) - 1);
         saveVideoSets();
@@ -415,6 +424,10 @@ void App::moveVideoSet(int index, int step) {
     if (index < 0 || index >= count || other < 0 || other >= count) return;
     cancelVideoSetRename();
     std::swap(videoSets_.sets[static_cast<std::size_t>(index)], videoSets_.sets[static_cast<std::size_t>(other)]);
+    videoSetFolded_.resize(videoSets_.sets.size());
+    const bool folded = videoSetFolded_[index];
+    videoSetFolded_[index] = videoSetFolded_[other];
+    videoSetFolded_[other] = folded;
     if (videoSetIndex_ == index) videoSetIndex_ = other;
     else if (videoSetIndex_ == other) videoSetIndex_ = index;
     // What the list's going has tried goes with its set, or a skip would
@@ -431,6 +444,7 @@ void App::deleteVideoSet(int index) {
     cancelVideoSetRename();
     const std::wstring name = videoSets_.sets[static_cast<std::size_t>(index)].name;
     videoSets_.sets.erase(videoSets_.sets.begin() + index);
+    if (static_cast<std::size_t>(index) < videoSetFolded_.size()) videoSetFolded_.erase(videoSetFolded_.begin() + index);
     // The sets after it move up, and what was tried of them with them.
     if (static_cast<std::size_t>(index) < videoSetTried_.size()) videoSetTried_.erase(videoSetTried_.begin() + index);
     // Its videos play on, as videos of no set.

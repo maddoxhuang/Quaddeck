@@ -34,6 +34,7 @@ namespace quaddeck {
 using namespace app_internal;
 
 void App::togglePlayback() {
+    if (!deviceRecoveryPending_ && !anyPaneLoaded()) return;
     if (deviceRecoveryPending_) {
         // Decoder sources do not exist between device-recovery attempts. Keep
         // transport input meaningful by changing the intent that will be

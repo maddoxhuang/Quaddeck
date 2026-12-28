@@ -33,7 +33,6 @@ using namespace app_internal;
 namespace {
 
 // Tiles at 96 DPI, as the Emby browser's thumbnails.
-constexpr float kThumbTile = kPanelFlatTile;
 // Lengths are delivered as they are read, a few at a time.
 constexpr std::size_t kDurationBatch = 8;
 constexpr auto kDurationBatchInterval = std::chrono::milliseconds(300);
@@ -573,6 +572,10 @@ bool App::localFolderFlat(const std::wstring& folder) const {
 }
 
 void App::localToolbarAction(int part) {
+    if (part == kPanelViewList || part == kPanelViewTiles) {
+        localSetView(part == kPanelViewList ? 0 : 1);
+        return;
+    }
     if (part < 0 || part > 3) return;
     // Thumbnails, All videos and External subs are buttons of their own and
     // switch at once; the row saves them (activatePanelRow).
@@ -1390,10 +1393,8 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
     const PanelMetrics metrics;
     const float innerWidth = panelListSpan(sheetWidth, uiScale_).width;
 
-    // The folder's name large under the way there, as the Emby browser's.
-    add.header(localDirectory_.empty() ? std::wstring(L"Folder") : localFolderCrumb(localDirectory_));
-    rows.back().crumb = true;
     if (localDirectory_.empty() && !localListLoading_) {
+        add.header(L"Folder");
         rows.back().pinned = true;
         add.note(L"Open a video file, and the folder it is in is listed here.");
         return rows;
@@ -1404,8 +1405,8 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
         PanelRow& way = add.buttons(SettingId::LocalNav,
                                     {localParentFolder(localDirectory_).empty() ? L"" : L"\x2191", L"Emby\x2026", L"\x21BB"});
         way.toolbar = true;
-        way.strip = true;
-        way.leadAbove = true;
+        way.lead = localFolderCrumb(localDirectory_);
+        way.hint = localDirectory_;
     }
     {
         const auto folderSort = localFolderSort(localDirectory_);
@@ -1416,6 +1417,8 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
         // lit while they are on, as the Emby browser's filters do.
         PanelRow& toolbar = add.buttons(SettingId::LocalToolbar, {L"Thumbnails", sort + L" \x25BE", L"All videos"});
         toolbar.buttonsOn = {embyBrowser_.view != 0, false, localFolderFlat(localDirectory_)};
+        toolbar.selected = embyBrowser_.view;
+        toolbar.columnNames = !embyBrowser_.view && !browserListInTwoLines(sheetWidth, uiScale_);
         if (externalSubtitleFilter_) {
             toolbar.options.push_back(L"External subs");
             toolbar.buttonsOn.push_back(externalSubtitlesOnly());
@@ -1454,8 +1457,7 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
             count += std::to_wstring(videos) + (videos == 1 ? L" video" : L" videos");
             if (localListFlat_) count += L", subfolders included";
         }
-        // Beside the folder's name.
-        rows.front().value = std::move(count);
+        rows[1].value = std::move(count);
     }
     // Narrowed, also of a list that shows none: the rest were not looked at.
     if (localListCapped_ && (!nothing || localFolderHasVideos())) {
@@ -1470,8 +1472,7 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
     // Its folders lead, as an Emby folder's do.
     std::vector<PanelListRun> listRuns;
     std::size_t listedRows = 0;
-    const int perLine = std::max(sheetWidth >= kBrowserCompactBelow * uiScale_ ? 2 : 1,
-                                 panelTilesPerLine(innerWidth, kThumbTile, uiScale_, metrics));
+    const int perLine = panelLandscapeColumns(innerWidth, uiScale_);
     const auto listing = [&](std::size_t entries, int firstParam, int paramStep, bool twoLine) {
         if (entries == 0) return;
         PanelListRun run;
@@ -1486,7 +1487,7 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
         run.perLine = perLine;
         run.tileWidth = panelTileWidthFor(innerWidth, perLine, uiScale_, metrics);
         run.tileAspect = 16.0F / 9.0F;
-        run.tileLines = 3;
+        run.tileLines = 2;
         run.twoLine = twoLine && run.kind == PanelRowKind::Item;
         listedRows += run.rowCount();
         listRuns.push_back(run);

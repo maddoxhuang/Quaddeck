@@ -649,14 +649,9 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows, int chosenVideo) 
         header.label = L"Selected video";
         header.value = paneName(pane);
         const int video = shownVideo;
-        add.toggle(SettingId::PaneAudio, video, L"Sound", audioPaneEnabled(pane));
-        keyed(static_cast<KeyAction>(static_cast<std::size_t>(KeyAction::AudioV1) + position));
-        rows.back().video = video;
-        rows.back().videoTag = true;
-        rows.back().newCard = true;
-        rows.back().hint = L"Several videos can be heard at once.";
         volume(SettingId::PaneVolume, video, L"Video volume", audio_.paneVolume(pane), percent(audio_.paneVolume(pane)),
                audio_.paneMuted(pane));
+        rows.back().newCard = true;
         rows.back().video = video;
         std::vector<std::wstring> tracks;
         int chosen = -1;
@@ -673,7 +668,7 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows, int chosenVideo) 
         add.buttons(SettingId::PaneAudioDelay, video, L"Audio delay", {L"Earlier", L"Later", L"In step"},
                     audioDelayText(audioDelays_[pane]), paneLogicallyLoaded(pane));
         rows.back().video = video;
-        rows.back().hint = L"Adjust sound timing for this video in 50 ms steps.";
+        rows.back().hint = L"Adjust sound timing in 50 ms steps. Click the time to reset.";
     }
 
     add.header(L"Output");
@@ -709,8 +704,28 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows, int chosenVideo) 
                            L"kept from clipping.";
             }
         }
-        // Under the device, what it plays on.
-        rows.back().description = playing.str();
+        rows.back().hint = playing.str();
+    }
+    {
+        std::vector<std::wstring> strengths;
+        for (int strength = 0; strength < kAudioStrengthCount; ++strength) strengths.emplace_back(audioStrengthLabel(strength));
+        add.choice(SettingId::AudioNightMode, -1, L"Night mode", strengths, audioSettings_.effects.compression);
+        keyed(KeyAction::NightMode);
+        rows.back().description = L"Soften loud sounds and lift quiet dialogue.";
+        rows.back().hint = L"Choose how much to reduce the volume range for night listening.";
+    }
+
+    add.header(L"Routing");
+    if (shownVideo >= 0) {
+        const int video = shownVideo;
+        const auto position = static_cast<std::size_t>(video);
+        const auto pane = paneForPosition(position);
+        add.toggle(SettingId::PaneAudio, video, L"Sound", audioPaneEnabled(pane));
+        keyed(static_cast<KeyAction>(static_cast<std::size_t>(KeyAction::AudioV1) + position));
+        rows.back().video = video;
+        rows.back().videoTag = true;
+        rows.back().newCard = true;
+        rows.back().hint = L"Several videos can be heard at once.";
     }
     add.choice(SettingId::AudioSpeakers, -1, L"Speakers",
                {L"Stereo", L"Every speaker  (" + std::to_wstring(audio_.deviceChannelCount()) + L")"},
@@ -728,10 +743,6 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows, int chosenVideo) 
     {
         std::vector<std::wstring> strengths;
         for (int strength = 0; strength < kAudioStrengthCount; ++strength) strengths.emplace_back(audioStrengthLabel(strength));
-        add.choice(SettingId::AudioNightMode, -1, L"Night mode", strengths, audioSettings_.effects.compression);
-        keyed(KeyAction::NightMode);
-        rows.back().description = L"Soften loud sounds and lift quiet dialogue.";
-        rows.back().hint = L"Choose how much to reduce the volume range for night listening.";
         std::vector<std::wstring> modes;
         for (int mode = 0; mode < kAudioStereoModeCount; ++mode) {
             modes.emplace_back(audioStereoModeLabel(static_cast<AudioStereoMode>(mode)));

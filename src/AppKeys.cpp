@@ -121,7 +121,10 @@ void App::runKeyAction(KeyAction action) {
     case KeyAction::PreviousFile: openAdjacentFile(-1); break;
     case KeyAction::NextFile: openAdjacentFile(1); break;
     case KeyAction::List: toggleEmbyBrowser(); break;
-    case KeyAction::Emby: embyOpenBrowser(); break;
+    case KeyAction::Emby:
+        if (!anyPaneLoaded()) openFullEmby(false);
+        else embyOpenBrowser();
+        break;
     case KeyAction::EmbySearch:
         // The search box, from any page of the Emby browser.
         if (settingsOpen_ && embyBrowserOpen_ && browserSource_ == BrowserSource::Emby) embyOpenSearch();
@@ -366,20 +369,6 @@ std::wstring App::sortShortcut(emby::SortKey key) const {
         if (sort == key) return shortcut(action);
     }
     return {};
-}
-
-std::wstring App::emptyHintKeys() const {
-    std::wstring line;
-    const auto part = [&](const std::wstring& key, const wchar_t* what) {
-        if (key.empty()) return;
-        if (!line.empty()) line += L"      ";
-        line += key + L"  " + what;
-    };
-    part(shortcut(KeyAction::OpenFiles), L"open");
-    part(L"right-click", L"menu");
-    part(shortcut(KeyAction::Settings), L"settings");
-    part(shortcut(KeyAction::List), L"Emby");
-    return line;
 }
 
 }  // namespace quaddeck

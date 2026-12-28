@@ -58,6 +58,10 @@ struct PanelMenuItem {
     // A submenu's own items.
     std::vector<PanelMenuItem> children;
     int headingVideo{-1};
+    // The first item can request a fixed-width quick menu. Long names
+    // then ellipsize inside its card; submenus still measure themselves.
+    float quickWidth{};
+    bool skipOffer{};
 };
 
 struct PanelMenu {
@@ -156,11 +160,15 @@ struct PanelMenuMetrics {
     // A character's width where no font measured it: before DWrite is
     // ready, or after a lost device.
     float fallbackCharacter{7.5F};
+    bool commands{};
 
     // The menus over the picture are commands rather than a few choices,
     // and many: shorter lines, so the picture's fits a window.
     static PanelMenuMetrics compact() {
         PanelMenuMetrics metrics;
+        metrics.commands = true;
+        metrics.trailingGap = 14;
+        metrics.minWidth = 116;
         metrics.pad = 5.0F;
         metrics.itemHeight = 28.0F;
         metrics.separatorHeight = 9.0F;
@@ -201,6 +209,8 @@ struct PanelMenuLayout {
     std::vector<OverlayRect> tracks;
     // From a line's left to its label: an option's and a submenu's past the
     // tick column when any option is ticked, a switch's always at the inset.
+    bool commands{};
+    bool quick{};
     float optionLabelInset{};
     float checkLabelInset{};
     // How far its lines are scrolled up, and how far they can be: above 0
@@ -228,8 +238,12 @@ inline PanelMenuLayout panelMenuLayout(const std::vector<PanelMenuItem>& items,
                                        const OverlayRect& anchor, const OverlayRect& bounds, float scale,
                                        float scroll = 0.0F,
                                        PanelMenuPlacement placement = PanelMenuPlacement::Below,
-                                       const PanelMenuMetrics& metrics = {}) {
+                                       PanelMenuMetrics metrics = {}) {
     PanelMenuLayout layout;
+    layout.commands = metrics.commands;
+    layout.quick = !items.empty() && items.front().quickWidth > 0;
+    if (layout.quick) metrics.itemHeight = items.front().kind == PanelMenuItemKind::Option &&
+        items.front().headingVideo >= 0 ? 34.0F : 32.0F;
     const float s = scale > 0.0F ? scale : 1.0F;
     if (placement == PanelMenuPlacement::EmbyDestination && items.size() == 4) {
         // The same four hit areas serve the keyboard, pointer and painter.
@@ -258,9 +272,14 @@ inline PanelMenuLayout panelMenuLayout(const std::vector<PanelMenuItem>& items,
     };
     const auto separatorShown = [&](std::size_t index) { return index > 0 && index + 1 < items.size(); };
     bool ticks = false;
-    for (const auto& item : items) ticks = ticks || (item.kind == PanelMenuItemKind::Option && item.checked);
+    for (const auto& item : items) {
+        ticks = ticks || (item.checked && (item.kind == PanelMenuItemKind::Option ||
+                          (layout.commands && item.kind == PanelMenuItemKind::Check)));
+    }
+    if (layout.commands && !items.empty() && items.front().kind == PanelMenuItemKind::Heading) ticks = true;
+    if (layout.quick) ticks = false;
     layout.optionLabelInset = (ticks ? metrics.tickColumn : metrics.inset) * s;
-    layout.checkLabelInset = metrics.inset * s;
+    layout.checkLabelInset = layout.commands ? layout.optionLabelInset : metrics.inset * s;
 
     float lineWidth = 0.0F;
     float height = 2.0F * metrics.pad * s;
@@ -293,7 +312,7 @@ inline PanelMenuLayout panelMenuLayout(const std::vector<PanelMenuItem>& items,
         }
         float line = (item.kind == PanelMenuItemKind::Check ? layout.checkLabelInset : layout.optionLabelInset) +
                      widthOf(labelWidths, i, item.label) + metrics.inset * s;
-        if (item.kind == PanelMenuItemKind::Check) line += metrics.trailingGap * s + metrics.switchWidth * s;
+        if (item.kind == PanelMenuItemKind::Check && !layout.commands) line += metrics.trailingGap * s + metrics.switchWidth * s;
         if (item.kind == PanelMenuItemKind::Submenu) line += metrics.trailingGap * s + metrics.chevronWidth * s;
         if (!item.shortcut.empty()) line += metrics.trailingGap * s + widthOf(shortcutWidths, i, item.shortcut);
         lineWidth = std::max(lineWidth, line);
@@ -309,7 +328,10 @@ inline PanelMenuLayout panelMenuLayout(const std::vector<PanelMenuItem>& items,
     // is the card it opens from.
     float width = std::max({metrics.minWidth * s, placement == PanelMenuPlacement::Below ? anchor.width : 0.0F,
                             lineWidth + 2.0F * pad});
-    float x = anchor.x;
+    if (layout.quick) width = items.front().quickWidth * s;
+    const bool alignEnd = layout.quick && placement == PanelMenuPlacement::Below &&
+                          anchor.x + anchor.width * .5F > bounds.x + bounds.width * .5F;
+    float x = alignEnd ? anchor.right() - width : anchor.x;
     float y = anchor.bottom() + gap;
     if (placement == PanelMenuPlacement::AtPoint) y = anchor.y;
     if (placement == PanelMenuPlacement::Beside) {
@@ -348,7 +370,11 @@ inline PanelMenuLayout panelMenuLayout(const std::vector<PanelMenuItem>& items,
         height = std::min(height, std::max(1.0F, bounds.height - 2.0F * margin));
         const float highest = bounds.y + margin;
         const float lowest = bounds.bottom() - margin;
-        if (hang) {
+        if (layout.quick && items.front().skipOffer && placement == PanelMenuPlacement::Below &&
+            anchor.y - gap - height >= highest) {
+            y = anchor.y - gap - height;
+            layout.above = true;
+        } else if (hang) {
             // On the side of the line with more room, cut to it to scroll,
             // and not moved back over the line as a drop-down would be.
             const float roomBelow = lowest - anchor.bottom();
@@ -399,6 +425,20 @@ inline PanelMenuLayout panelMenuLayout(const std::vector<PanelMenuItem>& items,
             while (end < items.size() && items[end].kind == PanelMenuItemKind::Segment) ++end;
             const float trackHeight = std::min(metrics.trackHeight, metrics.segmentLine) * s;
             const OverlayRect track{left, top + (metrics.segmentLine * s - trackHeight) * 0.5F, inner, trackHeight};
+            // Controls' compact time-offset row. Only the two buttons
+            // and the value (reset) are selectable, just as on the table.
+            if (layout.quick && end - i == 4) {
+                const float key = std::min(track.width / 6, 26*s);
+                const float value = std::min(track.width / 3, 74*s);
+                const float name = track.width - value - 2*key;
+                layout.items[i] = {track.x, track.y, name, track.height};
+                layout.items[i+1] = {track.x + name, track.y, key, track.height};
+                layout.items[i+2] = {track.x + name + key, track.y, value, track.height};
+                layout.items[i+3] = {track.right() - key, track.y, key, track.height};
+                top += metrics.segmentLine * s;
+                i = end;
+                continue;
+            }
             layout.tracks.push_back(track);
             const float trackPad = metrics.trackPad * s;
             const float segmentWidth = std::max(0.0F, track.width - 2.0F * trackPad) / static_cast<float>(end - i);

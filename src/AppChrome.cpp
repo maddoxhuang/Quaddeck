@@ -31,8 +31,6 @@ constexpr ULONGLONG kSeekFlashFadeMs = 300;
 // The rails and the volumes on the picture are blocks, dragged from edge to
 // edge.
 constexpr float kRailInset = 0.0F;
-// Between Skip and the block it stands beside.
-constexpr float kSkipGap = 14.0F;
 constexpr float kVolumeInset = 0.0F;
 constexpr float kPanelSlideMs = 200.0F;
 // A sheet's drop-down fades in and slides this far from its button.
@@ -241,28 +239,14 @@ void App::updateAutoHideControls(POINT cursor) {
     // it is up all of it keeps it up, and a little over it.
     const int bandHeight = static_cast<int>(std::lround(
         barKeepHeight(barLayout_, static_cast<float>(client.bottom), uiScale_)));
-    // Not on a video's own rail, though, which lies along that edge beneath
-    // the floating block: seeking one video asks for no bar. The block wakes
-    // where it stands (below).
-    // Nor over the rows of a sheet standing where it comes up: from there only
-    // a pointer sent to the window's edge asks for it, not one on its way to a
-    // row, which the bar would cover.
-    const bool overSheetFoot = inside && !barLayout_.capsule && sheetTakesPointer() &&
-                               static_cast<float>(local.x) >= panelLayout_.sheet.x;
+    // Over the bottom of a sheet, wake the controls only from the edge.
+    const bool overSheetFoot = inside && sheetTakesPointer() && static_cast<float>(local.x) >= panelLayout_.sheet.x;
     const bool inInteractiveBand = inside && pointerInDockInteractiveBand(
-        local.y, client.bottom, dockProgress_, bandHeight,
-        dp(overSheetFoot ? kSheetRevealZone : kControlRevealZone)) &&
-        !(barLayout_.capsule && paneRailAt(local) >= 0);
+        local.y, client.bottom, dockProgress_, bandHeight, dp(overSheetFoot ? kSheetRevealZone : kControlRevealZone));
     // The caption wakes the same way from the top edge, and while it is up
     // its strip keeps it up.
     const float captionZone = dockProgress_ > 0.05F ? captionInset() : static_cast<float>(dp(kControlRevealZone));
     const bool inCaptionBand = inside && static_cast<float>(local.y) < captionZone;
-    // The block of keys wakes where it stands, not only from the edge, most
-    // of which the videos' own rails take.
-    const bool onCapsuleSpot = inside && capsuleRevealWanted(barLayout_, static_cast<float>(local.x),
-                                                             static_cast<float>(local.y), 8.0F * uiScale_);
-    // A narrow video's volume standing in front of the capsule's place is
-    // not the capsule: a pointer moving on it wakes and keeps nothing.
     const bool onStandingVolume = inside && standingVolumeAt(local) >= 0;
     const ULONGLONG now = GetTickCount64();
     // An open menu or sync panel holds the bar and the pointer.
@@ -316,7 +300,7 @@ void App::updateAutoHideControls(POINT cursor) {
         pressedCaptionItem_ >= 0 || hotCaptionItem_ >= 0 || onShownCaption || holdsStrip) {
         controlsLastInteraction_ = now;
     }
-    if (moved && !editing && (inCaptionBand || (!onStandingVolume && (inInteractiveBand || onCapsuleSpot)))) {
+    if (moved && !editing && (inCaptionBand || (!onStandingVolume && inInteractiveBand))) {
         controlsLastInteraction_ = now;
         setControlsVisible(true);
     }
@@ -365,9 +349,6 @@ std::wstring App::panePlace(std::size_t pane) const {
 
 float App::paneCoveredBottom(const RectF& cell, bool settled) const {
     if ((!settled && dockProgress_ <= 0.001F) || !barLayout_.row.visible()) return 0.0F;
-    // The capsule is over the panes it is beside only.
-    if (barLayout_.capsule &&
-        (cell.x >= barLayout_.row.right() || cell.x + cell.width <= barLayout_.row.x)) return 0.0F;
     return std::max(0.0F, cell.y + cell.height - barLayout_.row.y) * (settled ? 1.0F : dockProgress_);
 }
 
@@ -376,52 +357,7 @@ float App::paneSubtitleClearance(std::size_t pane, bool settled) const {
     const RectF& cell = chromeCells_[pane];
     const float bar = settled ? (dockProgress_ > 0.5F ? paneCoveredBottom(cell, true) : 0.0F)
                               : paneCoveredBottom(cell);
-    // The block stands on what the bar covers; the capsule stands over it.
-    const PaneChromeLayout& chrome = paneChrome_[pane];
-    PaneBlockLook look = paneBlockLook(chrome, paneChromeAlpha_[pane], paneTimelineAlpha_[pane]);
-    if (settled) look = {look.alpha > 0.5F ? 1.0F : 0.0F, look.open > 0.5F ? 1.0F : 0.0F};
-    const float block = paneBlockHeight(chrome, look);
-    const float covered = barLayout_.capsule ? std::max(bar, block) : bar + block;
-    // A little above it, coming with it.
-    return covered + std::min(covered, 8.0F * uiScale_);
-}
-
-// Where Skip stands clear of the bar and the strip at their full height,
-// shown or not. Placed by what they cover as they fade (the subtitles'
-// lift), the button rose with them as the pointer came for it, into the
-// place the capsule and the strip come up in, and the click fell on Stop,
-// Mute, All videos, Close or Solo.
-float App::paneSkipClearance(std::size_t pane) const {
-    if (pane >= kMaxPanes) return 0.0F;
-    const float bar = paneCoveredBottom(chromeCells_[pane], true);
-    const OverlayRect& strip = paneChrome_[pane].strip;
-    const float lifted = strip.visible() ? strip.height : 0.0F;
-    return barLayout_.capsule ? std::max(bar, lifted) : bar + lifted;
-}
-
-App::PaneSkipButton App::paneSkipButton(std::size_t pane) {
-    PaneSkipButton button;
-    const auto offer = paneSkipOffer(pane);
-    if (offer == emby::SkipOffer::None) return button;
-    button.caption = offer == emby::SkipOffer::Intro ? L"Skip intro" : L"Skip credits";
-    const float textWidth = overlay_.ready()
-        ? overlay_.measureText(button.caption, OverlayTextStyle::BodyBold, uiScale_)
-        : 8.0F * uiScale_ * static_cast<float>(button.caption.size());
-    // In what the docked sheet leaves of the pane: under it, it could be
-    // neither seen nor pressed.
-    const OverlayRect cell = uncoveredCell(pane);
-    button.rect = paneSkipButtonRect(cell, textWidth, paneSkipClearance(pane), uiScale_);
-    if (!button.rect.visible()) {
-        // No room over both: over the bar alone, beside a strip that ends
-        // short of it.
-        const OverlayRect beside =
-            paneSkipButtonRect(cell, textWidth, paneCoveredBottom(chromeCells_[pane], true), uiScale_);
-        if (beside.visible() && beside.x >= paneChrome_[pane].strip.right() + kSkipGap * uiScale_) {
-            button.rect = beside;
-            button.beside = true;
-        }
-    }
-    return button;
+    return bar + std::min(bar, 8.0F * uiScale_);
 }
 
 float App::captionAlpha() const {
@@ -429,7 +365,7 @@ float App::captionAlpha() const {
 }
 
 float App::captionInset() const {
-    return CaptionMetrics{}.rowHeight * uiScale_;
+    return (fullEmby_ ? 44.0F : CaptionMetrics{}.rowHeight) * uiScale_;
 }
 
 bool App::onCaptionStrip(POINT local) const {
@@ -445,6 +381,15 @@ bool App::emptyHintShown() const {
     return true;
 }
 
+int App::emptyTabAt(POINT local) const {
+    if (settingsOpen_ || !emptyHintShown() || settingsAlpha_ > 0.05F) return -1;
+    for (std::size_t i = 0; i < emptyHint_.tabs.size(); ++i) {
+        if (emptyHint_.tabs[i].contains(static_cast<float>(local.x), static_cast<float>(local.y)))
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
 bool App::emptyOpenButtonActive() const {
     return emptyHintShown() && !sheetTakesPointer() && emptyHint_.open.visible();
 }
@@ -454,7 +399,7 @@ bool App::emptyEmbyButtonActive() const {
 }
 
 bool App::bottomTimelineVisible() const {
-    return !fullEmby_;
+    return !fullEmby_ && !emptyHintShown();
 }
 
 bool App::paneDragHasTarget() const {
@@ -489,20 +434,17 @@ void App::refreshChromeGeometry(const RECT& client) {
     const auto aspects = paneAspectRatios();
     chromeCells_ = currentLayoutCells(
         static_cast<float>(client.right), static_cast<float>(client.bottom), aspects);
-    captionLayout_ = captionLayout(static_cast<float>(client.right), static_cast<float>(client.bottom), uiScale_);
-    // The docked sheet lies over the right part of the videos and stands on
-    // the bar, which has the whole width. The capsule floats where the sheet
-    // reaches the window's foot: it stays in the window's middle, moving left
-    // only to keep clear of it.
-    barLayout_ = fullEmby_ ? TransportBarLayout{} : transportBarLayout(
-        static_cast<float>(client.right), static_cast<float>(client.bottom), uiScale_, volumeOpen_,
-        singleLoadedPane() >= 0, BarMetrics{}, true, severalPanesLoaded(), -1.0F, soloButtonCount(),
-        videoSetPlaying() >= 0, true);
-    // Open file is always there; signed out there is no Open Emby beside
-    // it: the hint's F6 and the menu still reach the sign-in page.
-    emptyHint_ = emptyHintLayout(static_cast<float>(client.right), static_cast<float>(client.bottom), uiScale_,
-                                 barLayout_.row.visible() ? barLayout_.row.y : static_cast<float>(client.bottom),
-                                 emby_.session().signedIn());
+    const float width = static_cast<float>(client.right), height = static_cast<float>(client.bottom);
+    const bool empty = emptyHintShown();
+    CaptionMetrics caption;
+    if (fullEmby_) caption.rowHeight = 44.0F;
+    else if (empty && !settingsOpen_ && width > 610 * uiScale_) caption.rowHeight = 36.0F;
+    captionLayout_ = captionLayout(width, height, uiScale_, caption);
+    barLayout_ = empty || fullEmby_ ? TransportBarLayout{} : transportBarLayout(
+        width, height, uiScale_, volumeOpen_, singleLoadedPane() >= 0, BarMetrics{}, true,
+        severalPanesLoaded(), -1.0F, soloButtonCount(), videoSetPlaying() >= 0, true,
+        (perPaneTimelines() ? browserSeekMode_ : seekMode_) == SeekMode::Linked);
+    emptyHint_ = empty ? emptyHintLayout(width, height, uiScale_) : EmptyHintLayout{};
     // A picture is a selection surface. All the controls are on the shared bar.
     paneChrome_ = {};
     layoutSyncPanel();
@@ -639,19 +581,9 @@ void App::updateHoverControls(POINT cursor) {
     refreshChromeGeometry(client);
 
     const bool barUp = dockProgress_ > 0.05F;
-    // A video's volume standing on its speaker over its own rail lies in
-    // front of the capsule: on it the pointer is on that video's strip, not
-    // on the bar.
     const int standingVolume = pointerInsidePlayer ? standingVolumeAt(local) : -1;
-    // The bar's footprint is all of it, down to the window's edge. The
-    // capsule's is the capsule and its volume: beside it, beneath it, the
-    // strips are the panes'.
-    bool onCapsule = barLayout_.row.contains(static_cast<float>(local.x), static_cast<float>(local.y));
-    for (const auto& item : barLayout_.items) {
-        onCapsule = onCapsule || item.contains(static_cast<float>(local.x), static_cast<float>(local.y));
-    }
     const bool overBar = barUp && barLayout_.row.visible() && pointerInsidePlayer && standingVolume < 0 &&
-                         (barLayout_.capsule ? onCapsule : static_cast<float>(local.y) >= barLayout_.row.y);
+                         static_cast<float>(local.y) >= barLayout_.row.y;
     const bool overCaption = pointerInsidePlayer && onCaptionStrip(local);
     const int uprightVolume = pointerInsidePlayer && !overBar ? uprightVolumeAt(local) : -1;
     // Keyboard targeting follows the pointer even while the bar hides the
@@ -790,6 +722,7 @@ void App::updateHoverControls(POINT cursor) {
     // The empty window's two buttons light the same way, which until then
     // lit and named themselves behind another window.
     const auto lightsFromPointer = [&] { return panelMenu_ || pointerOnPlayer(cursor, false); };
+    const int hotEmptyTab = pointerInsidePlayer && !panelMenu_ && lightsFromPointer() ? emptyTabAt(local) : -1;
     const bool hotEmptyOpen = hit.kind == OverlayHitKind::EmptyOpen && lightsFromPointer();
     const bool hotEmptyEmby = hit.kind == OverlayHitKind::EmptyEmby && lightsFromPointer();
     switch (hit.kind) {
@@ -831,7 +764,8 @@ void App::updateHoverControls(POINT cursor) {
                             hotChip != hotChip_ || hotPill != hotPillPane_ || hotSkip != hotSkipPane_ ||
                             hotRail != hotRailPane_ || hotBarLoop != hotBarLoopPoint_ || hotPaneLoop != hotPaneLoopPoint_ ||
                             hotVolume != hotVolumePane_ || hotEmptyOpen != hotEmptyOpen_ ||
-                            hotEmptyEmby != hotEmptyEmby_;
+                            hotEmptyEmby != hotEmptyEmby_ || hotEmptyTab != hotEmptyTab_;
+    hotEmptyTab_ = hotEmptyTab;
     hotBarItem_ = hotBar;
     hotCaptionItem_ = hotCaption;
     hotEmptyOpen_ = hotEmptyOpen;
@@ -900,11 +834,24 @@ void App::updateHoverControls(POINT cursor) {
                 row < static_cast<int>(panelLayout_.rows.size())) {
                 tooltipText_ = panelRows_[row].hint;
                 tooltipAnchor_ = panelLayout_.rows[row].row;
+                if (panelRows_[row].id == SettingId::SubtitleLine && panelHit.kind == PanelHitKind::Add) {
+                    tooltipText_ = L"Align this line to the current video time";
+                    if (!panelLayout_.rows[row].addParts.empty()) tooltipAnchor_ = panelLayout_.rows[row].addParts.front();
+                }
                 if (panelHit.kind == PanelHitKind::Button && panelHit.part >= 0) {
                     const auto part = static_cast<std::size_t>(panelHit.part);
                     const auto& entry = panelRows_[row];
-                    if (part < panelLayout_.rows[row].parts.size() &&
-                        compactEmbyTool(entry, part, tooltipAnchor_.width, uiScale_)) {
+                    if (part < panelLayout_.rows[row].parts.size() && part < entry.options.size() &&
+                        entry.tool != SheetTool::None) {
+                        tooltipAnchor_ = panelLayout_.rows[row].parts[part];
+                        if (entry.tool == SheetTool::SetTools && part < 3)
+                            tooltipText_ = part == 0 ? withShortcut(entry.options[part], KeyAction::AddVideoSet)
+                                                     : entry.options[part];
+                        if (entry.tool == SheetTool::SetHeading) tooltipText_ = entry.options[part];
+                        if (entry.tool == SheetTool::SubtitleSource)
+                            tooltipText_ = part == 0 && !entry.on ? L"Subtitles" : entry.options[part];
+                    } else if (part < panelLayout_.rows[row].parts.size() &&
+                               compactEmbyTool(entry, part, tooltipAnchor_.width, uiScale_)) {
                         tooltipAnchor_ = panelLayout_.rows[row].parts[part];
                         tooltipText_ = entry.options[part];
                         if (tooltipText_ == L"\x2665") tooltipText_ = L"Favorites";
@@ -913,7 +860,7 @@ void App::updateHoverControls(POINT cursor) {
                     }
                 }
             } else if (panelHit.kind == PanelHitKind::Close) {
-                tooltipText_ = withShortcut(fullEmby_ ? L"Back to player" : L"Hide", KeyAction::Back);
+                tooltipText_ = withShortcut(fullEmby_ ? (panelLayout_.noPlayer ? L"Back" : L"Back to player") : L"Hide", KeyAction::Back);
                 tooltipAnchor_ = panelLayout_.close;
             } else if (panelHit.kind == PanelHitKind::Switch && panelHit.part == kSheetExpand) {
                 tooltipText_ = L"Open Emby in full window";
@@ -936,6 +883,10 @@ void App::updateHoverControls(POINT cursor) {
                 tooltipText_ = withShortcut(tooltipText_, KeyAction::Fullscreen);
             }
             tooltipAnchor_ = captionLayout_.items[static_cast<std::size_t>(hotCaption)];
+        } else if (hotEmptyTab >= 0 && emptyHint_.compact) {
+            const auto index = static_cast<std::size_t>(hotEmptyTab);
+            tooltipText_ = sheetFaceName(kSheetFaces[index]);
+            tooltipAnchor_ = emptyHint_.tabs[index];
         } else if (hotEmptyOpen) {
             tooltipText_ = withShortcut(L"Open video files", KeyAction::OpenFiles);
             tooltipAnchor_ = emptyHint_.open;
@@ -961,7 +912,10 @@ void App::updateHoverControls(POINT cursor) {
                 const auto position = positionForPane(embyPlaybackTarget());
                 tooltipText_ = withShortcut(barItemName(soloBarItem(position)), soloKeyAction(position));
             }
-            if (item == BarItem::Subtitles) tooltipText_ += kRightClickToChoose;
+            if (item == BarItem::Subtitles) {
+                if (singleLoadedPane() >= 0) tooltipText_ = L"Choose subtitles";
+                else tooltipText_ += kRightClickToChoose;
+            }
             if (singleLoadedPane() < 0 && anyPaneLoaded() &&
                 (hotBar == static_cast<int>(BarItem::Play) || hotBar == static_cast<int>(BarItem::Stop) ||
                  hotBar == static_cast<int>(BarItem::Audio) || hotBar == static_cast<int>(BarItem::Volume))) tooltipText_ = L"All panes: " + tooltipText_;
@@ -1027,7 +981,12 @@ void App::buildOverlayScene() {
     const bool anyLoaded = !emptyHintShown();
     scene.anyLoaded = anyLoaded;
     scene.showEmptyHint = !anyLoaded;
-    if (!anyLoaded) scene.emptyHintKeys = emptyHintKeys();
+    if (!anyLoaded) {
+        scene.emptyFileKey = shortcut(KeyAction::OpenFiles);
+        scene.emptyEmbyKey = shortcut(KeyAction::Emby);
+        scene.hotEmptyTab = hotEmptyTab_;
+        scene.pressedEmptyTab = pressedEmptyTab_;
+    }
     scene.emptyHint = emptyHint_;
     // The sheet lies over the buttons, the browser over the whole window.
     scene.emptyButtonsAlpha = 1.0F - settingsAlpha_;
@@ -1037,7 +996,7 @@ void App::buildOverlayScene() {
     scene.emptyEmbyPressed = pressedEmptyEmby_;
 
     scene.bar = barLayout_;
-    scene.barAlpha = fullEmby_ ? 0.0F : dockProgress_;
+    scene.barAlpha = fullEmby_ || !anyLoaded ? 0.0F : dockProgress_;
     scene.multiple = severalPanesLoaded();
     scene.controlsOpen = syncPanel_.has_value();
     scene.playing = playbackIntended();
@@ -1243,10 +1202,12 @@ void App::buildOverlayScene() {
         title.width = std::clamp(panelLayout_.sheet.x - 8.0F * uiScale_ - title.x, 0.0F, title.width);
     }
     scene.captionAlpha = captionAlpha();
-    scene.captionTitle = anyLoaded ? paneName(targetPane) : windowTitle_;
+    scene.captionTitle = anyLoaded ? paneName(targetPane) : std::wstring{};
+    if (!anyLoaded && windowTitle_.size() > 8) scene.captionTitle = windowTitle_.substr(8);
     if (anyLoaded) {
         const auto place = panePlace(targetPane);
         if (!place.empty()) scene.captionTitle += L"   \x00b7   " + place;
+        if (scene.soloPosition >= 0 && !fullEmby_) scene.captionTitle += L"   /   Solo";
     }
     if (fullEmby_ && anyLoaded) scene.timeText = formatTime(currentSourceTime(targetPane));
     scene.maximized = window_ && IsZoomed(window_);
@@ -1515,30 +1476,28 @@ void App::buildOverlayScene() {
     }
 
     // Collect the offers in one stable corner, including when the bar is hidden.
-    if (!fullEmby_ && !syncPanel_) {
+    if (!fullEmby_ && !settingsOpen_ && settingsAlpha_ <= 0.0F && !syncPanel_) {
         int first = -1;
         int count = 0;
+        bool intro = false, credits = false;
         for (std::size_t i = 0; i < kMaxPanes; ++i) {
-            if (paneSkipOffer(i) == emby::SkipOffer::None || !scene.panes[i].active ||
-                !overlayRect(scene.panes[i].cell).visible()) continue;
+            const auto offer = paneSkipOffer(i);
+            if (offer == emby::SkipOffer::None || !scene.panes[i].active || !overlayRect(scene.panes[i].cell).visible()) continue;
             if (first < 0) first = static_cast<int>(i);
+            if (offer == emby::SkipOffer::Intro) intro = true;
+            else credits = true;
             ++count;
         }
         if (first >= 0) {
             const auto i = static_cast<std::size_t>(first);
             auto& item = scene.panes[i];
-            const float right = videoAreaWidth(scene.width) - 14 * uiScale_;
-            const float w = std::min(right - 4 * uiScale_, 164 * uiScale_);
-            const float bottom = (barLayout_.row.visible() ? barLayout_.row.y : scene.height) - 14 * uiScale_;
-            if (w >= 112 * uiScale_ && bottom >= 48 * uiScale_) {
-                item.skip = {right - w, bottom - 36 * uiScale_, w, 36 * uiScale_};
-                item.skipText = count > 1 ? L"Skip ...  (" + std::to_wstring(count) + L")"
-                    : (scene.multiple ? paneLabel(i) + L"   " : std::wstring()) +
-                      (paneSkipOffer(i) == emby::SkipOffer::Intro ? L"Skip intro" : L"Skip credits");
-                item.skipHot = hotSkipPane_ == first;
-                item.skipPressed = pressedSkipPane_ == first;
-                paneSkipRects_[i] = item.skip;
-            }
+            const float bottom = barLayout_.row.visible() ? barLayout_.row.y : scene.height;
+            item.skip = skipButtonRect({0, captionInset(), scene.width, bottom - captionInset()}, uiScale_, credits);
+            item.skipCount = count;
+            item.skipText = intro && credits ? L"Skip" : intro ? L"Skip intro" : L"Skip credits";
+            item.skipHot = hotSkipPane_ == first;
+            item.skipPressed = pressedSkipPane_ == first;
+            paneSkipRects_[i] = item.skip;
         }
     }
     scene.notice = noticeText_;
@@ -1644,7 +1603,7 @@ void App::buildOverlayScene() {
         const SeekMode mode = perPaneTimelines() ? browserSeekMode_ : seekMode_;
         sync.mode = static_cast<int>(mode);
         sync.hint = mode == SeekMode::Independent ? L"Seek the selected video" : L"Seek all videos";
-        const bool independent = activeSeekMode() == SeekMode::Independent;
+        const bool independent = mode == SeekMode::Independent;
         for (std::size_t index = 0; index < open.layout.rowCount; ++index) {
             const std::size_t pane = open.panes[index];
             auto& row = sync.rows[index];
@@ -1670,7 +1629,7 @@ void App::buildOverlayScene() {
         }
         sync.resetEnabled = anyPaneOffset();
         sync.resetKey = shortcut(KeyAction::ResetOffsets);
-        sync.footHint = independent ? L"Wheel on a row: \x00B1" L"0.1 s" : L"Repeat needs Independent";
+        sync.footHint = independent ? L"Wheel on offset: \x00B1" L"0.1 s" : L"Repeat needs Independent";
         sync.hot = open.hot;
         sync.pressed = open.pressing ? open.pressed : SyncPanelHit{};
     }
@@ -1718,8 +1677,6 @@ RailBlockLayout App::layOutRailBlock(std::size_t pane, float x, const std::wstri
     options.withPicture = pictureAspect.has_value();
     options.pictureAspect = pictureAspect.value_or(0.0F);
     options.top = std::max(chromeCells_[pane].y, captionInset());
-    options.capsule = barLayout_.capsule ? barLayout_.row : OverlayRect{};
-    options.capsuleShown = dockProgress_;
     options.reached = railBlockPane_ == static_cast<int>(pane) ? railBlockReached_ : 0.0F;
     return railBlockLayout(uncoveredCell(pane), options, uiScale_);
 }
@@ -2579,19 +2536,24 @@ void App::endControlDrag(bool commit) {
 void App::chooseVideoTarget(bool skipping) {
     PanelMenu menu;
     PaneArray<PaneVideo> choices{};
+    PaneArray<emby::SkipOffer> offers{};
+    bool mixedOffers = false;
     std::size_t count = 0;
     POINT at = lastLocalPointer_;
     for (std::size_t pos = 0; pos < kMaxPanes; ++pos) {
         const auto pane = paneForPosition(pos);
         if (pane >= kMaxPanes || (!paneLogicallyLoaded(pane) && paths_[pane].empty())) continue;
-        auto label = paneLabel(pane) + L"   " + paneName(pane);
+        auto label = paneName(pane);
         if (skipping) {
             const auto offer = paneSkipOffer(pane);
             if (offer == emby::SkipOffer::None || !overlayRect(chromeCells_[pane]).visible()) continue;
-            label += offer == emby::SkipOffer::Intro ? L"   /   Skip intro" : L"   /   Skip credits";
+            offers[count] = offer;
+            mixedOffers |= offer != offers[0];
         }
         choices[count] = paneVideo(pane);
         menu.option(static_cast<unsigned>(count + 1), label, !skipping && pane == embyPlaybackTarget());
+        menu.items.back().headingVideo = static_cast<int>(pos);
+        menu.items.back().skipOffer = skipping;
         ++count;
     }
     if (!count) return;
@@ -2599,6 +2561,12 @@ void App::chooseVideoTarget(bool skipping) {
         if (const auto pane = paneOfVideo(choices[0])) activatePaneSkip(*pane);
         return;
     }
+    if (mixedOffers) {
+        for (std::size_t i = 0; i < count; ++i) {
+            menu.items[i].label.insert(0, offers[i] == emby::SkipOffer::Intro ? L"Intro / " : L"Credits / ");
+        }
+    }
+    menu.items.front().quickWidth = 244.0F;
     openWindowMenu(std::move(menu), WindowMenuAnchor{at, skipping ? -1 : static_cast<int>(BarItem::Target)},
         [this, choices, count, skipping](unsigned cmd) {
             if (!cmd || cmd > count) return;
@@ -2612,15 +2580,12 @@ void App::chooseVideoTarget(bool skipping) {
 void App::showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anchor) {
     if (pane >= kMaxPanes) return;
     const int index = static_cast<int>(pane);
-    if (item == BarItem::Subtitles) {
-        showSubtitleMenu(index, anchor);
-        return;
-    }
     PanelMenu menu;
     const auto rates = [&] {
         PanelMenu speed;
         for (const auto& [id, rate] : {std::pair{CmdSpeed025, 0.25}, {CmdSpeed050, 0.5},
-                                       {CmdSpeed100, 1.0}, {CmdSpeed150, 1.5}, {CmdSpeed200, 2.0}}) {
+                                       {CmdSpeed075, 0.75}, {CmdSpeed100, 1.0}, {CmdSpeed125, 1.25},
+                                       {CmdSpeed150, 1.5}, {CmdSpeed200, 2.0}}) {
             wchar_t label[32]{};
             swprintf_s(label, L"%.3g\x00d7", rate);
             speed.option(id, label, std::abs(playbackRates_[pane] - rate) < .001);
@@ -2637,40 +2602,95 @@ void App::showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anch
             .option(CmdZoomReset, L"Reset zoom");
         return view;
     };
+    const auto chosen = [](const PanelMenu& options) {
+        for (const auto& option : options.items) if (option.checked) return option.label;
+        return std::wstring{};
+    };
     if (item == BarItem::Track) {
+        menu.heading(L"Audio track", -1);
         if (!appendAudioTrackMenu(menu, pane)) menu.option(0, L"No audio track", false, {}, false);
-    } else if (item == BarItem::Rate) menu = rates();
-    else if (item == BarItem::View) menu = views();
-    else {
-        if (severalPanesLoaded()) {
-            menu.check(CmdToggleSolo, L"Solo this video", soloPane_ == index);
-            menu.option(CmdTogglePanePause, sourcePaused_[pane] ? L"Resume this video" : L"Pause this video");
+    } else if (item == BarItem::Subtitles) {
+        menu.heading(L"Subtitles", -1);
+        appendSubtitleMenu(menu, pane);
+        const auto end = std::find_if(menu.items.begin(), menu.items.end(), [](const auto& option) {
+            return option.kind == PanelMenuItemKind::Separator;
+        });
+        menu.items.erase(end, menu.items.end());
+        if (subtitleMenuOptions_.empty()) {
+            clearPaneMenuSnapshot();
+            showNotice(L"This video has no subtitles  (Alt+O loads a file)");
+            return;
         }
-        menu.check(CmdTogglePaneRepeat, L"Repeat this video", severalPanesLoaded() ? sourceAutoRepeat_[pane]
-                                                                               : playOrder_ == PlayOrder::RepeatOne);
-        menu.submenu(L"Playback speed", rates());
-        menu.submenu(L"View / zoom", views());
-        PanelMenu tracks;
-        if (appendAudioTrackMenu(tracks, pane)) menu.submenu(L"Audio track", std::move(tracks));
-        if (severalPanesLoaded()) {
-            PanelMenu steps;
-            steps.option(101, L"-1 s").option(102, L"-0.1 s").option(103, L"+0.1 s").option(104, L"+1 s");
-            steps.separator().option(CmdResetPaneOffset, L"Reset this offset").option(105, L"Reset all offsets");
-            menu.submenu(L"Time offset   " + syncOffsetText(paneOffsetSeconds(pane)), std::move(steps));
+    } else if (item == BarItem::Rate || item == BarItem::View) {
+        const bool rate = item == BarItem::Rate;
+        menu.heading(rate ? L"Playback speed" : L"Picture sizing", -1);
+        auto options = rate ? rates() : views();
+        for (auto& option : options.items) menu.items.push_back(std::move(option));
+    } else {
+        const bool group = severalPanesLoaded();
+        const auto speed = [&] {
+            auto options = rates();
+            auto label = chosen(options);
+            menu.submenu(L"Speed", std::move(options), true, std::move(label));
+        };
+        const auto view = [&] {
+            auto options = views();
+            auto label = chosen(options);
+            menu.submenu(group ? L"View" : L"Picture sizing", std::move(options), true, std::move(label));
+        };
+        const auto tracks = [&] {
+            PanelMenu options;
+            const bool found = appendAudioTrackMenu(options, pane) != 0;
+            auto label = chosen(options);
+            menu.submenu(L"Audio track", std::move(options), found, std::move(label));
+        };
+        if (group) {
+            menu.heading(paneName(pane), static_cast<int>(positionForPane(pane)));
+            menu.separator().option(CmdToggleSolo, soloPane_ == index ? L"Show all videos" : L"Solo");
+            speed();
+            view();
+            if (syncPanel_ && !syncPanel_->layout.rows[0].track.visible()) tracks();
+            const bool independent = (perPaneTimelines() ? browserSeekMode_ : seekMode_) == SeekMode::Independent;
+            const bool enabled = independent && paneRepeatFlagInForce(paneOrigins(), pane, seekMode_) &&
+                                 !paneRepeatSavedButIdle(pane);
+            menu.option(CmdTogglePaneRepeat, L"Repeat", false, !independent ? L"Independent only" :
+                !enabled ? L"Inactive" : sourceAutoRepeat_[pane] ? L"On" : L"Off", enabled);
+            menu.segment(0, L"Time offset", false, false)
+                .segment(102, L"\x2212", false)
+                .segment(CmdResetPaneOffset, syncOffsetText(paneOffsetSeconds(pane)), false)
+                .segment(103, L"+", false);
+        } else {
+            if (!barLayout_[BarItem::Previous].visible()) {
+                const bool sets = videoSetPlaying() >= 0;
+                menu.option(CmdPreviousFile, sets ? L"Previous video set" : L"Previous video", false,
+                            shortcut(KeyAction::PreviousFile));
+                menu.option(CmdNextFile, sets ? L"Next video set" : L"Next video", false, shortcut(KeyAction::NextFile));
+            }
+            if (!barLayout_[BarItem::Track].visible()) tracks();
+            if (!barLayout_[BarItem::Rate].visible()) speed();
+            if (!barLayout_[BarItem::View].visible()) view();
+            menu.option(CmdTogglePaneRepeat, L"Repeat video", false, playOrder_ == PlayOrder::RepeatOne ? L"On" : L"Off")
+                .option(CmdVideoSets, L"Video sets", false, shortcut(KeyAction::VideoSets))
+                .option(CmdSubtitleBrowser, L"Subtitle browser", false, shortcut(KeyAction::SubtitleBrowser))
+                .option(CmdSettings, L"Settings...", false, shortcut(KeyAction::Settings));
+            subtitleMenuPane_ = index;
+            subtitleMenuSerial_ = subtitleSerial_[pane];
         }
-        menu.option(CmdClosePane, L"Close video");
-        menu.separator().option(CmdVideoSets, L"Video sets", false, shortcut(KeyAction::VideoSets))
-            .option(CmdSettings, L"Settings...", false, shortcut(KeyAction::Settings));
     }
+    menu.items.front().quickWidth = item == BarItem::More ? (severalPanesLoaded() ? 234.0F : 224.0F) : 182.0F;
     auto snapshot = takePaneMenuSnapshot();
     snapshot.video = paneVideo(pane);
-    openWindowMenu(std::move(menu), anchor, [this, snapshot = std::move(snapshot), index](unsigned command) {
-        if (command >= 101 && command <= 105) {
-            if (const auto current = paneOfVideo(snapshot.video)) {
-                if (command == 105) resetAllOffsets();
-                else setPaneOffset(*current, paneOffsetSeconds(*current) + kSyncOffsetSteps[command - 101]);
+    openWindowMenu(std::move(menu), anchor, [this, snapshot = std::move(snapshot), index, anchor](unsigned command) {
+        if (command == 102 || command == 103 || command == CmdResetPaneOffset) {
+            if (const auto current = paneOfVideo(snapshot.video); current && sources_[*current]) {
+                if (command == CmdResetPaneOffset) resetPaneOffset(*current);
+                else {
+                    const double offset = paneOffsetSeconds(*current) + kSyncOffsetSteps[command - 101];
+                    setPaneOffset(*current, std::abs(offset) < 0.0005 ? 0.0 : offset);
+                }
                 scheduleAppSettingsSave();
                 updateTitle();
+                if (syncPanel_) showVideoControl(BarItem::More, *current, anchor);
             }
             return;
         }
@@ -2725,9 +2745,9 @@ void App::activateBarItem(BarItem item) {
         }
         toggleMute();
         break;
-    // The only video's switch; its menu is on the right button.
     case BarItem::Subtitles:
-        toggleSubtitles(static_cast<int>(embyPlaybackTarget()));
+        if (singleLoadedPane() >= 0) showVideoControl(item, embyPlaybackTarget(), WindowMenuAnchor{{}, static_cast<int>(item)});
+        else toggleSubtitles(static_cast<int>(embyPlaybackTarget()));
         break;
     // A video's button shows it alone whatever is shown now, and the grid
     // again once it is, as its key does.
@@ -2845,6 +2865,9 @@ bool App::syncPanelWheel(POINT local, int wheelDelta) {
         nudgePaneVolume(pane, static_cast<float>(notches) * .05F);
         return true;
     }
+    const auto& row = syncPanel_->layout.rows[static_cast<std::size_t>(hit.row)];
+    if (hit.kind != SyncPanelHitKind::Step &&
+        !row.value.contains(static_cast<float>(local.x), static_cast<float>(local.y))) return true;
     double offset = paneOffsetSeconds(pane) + notches * kSyncWheelStep;
     // Tenths added up drift off zero; zero is zero.
     if (std::abs(offset) < 0.0005) offset = 0.0;
@@ -2898,8 +2921,10 @@ void App::activateSyncPanel(const SyncPanelHit& hit) {
         }
         break;
     case SyncPanelHitKind::Repeat:
-        // The strip's own repeat, with its notice.
-        if (onRow && sources_[pane]) activateChip(pane, PaneChip::Repeat);
+        if (onRow && (perPaneTimelines() ? browserSeekMode_ : seekMode_) == SeekMode::Independent &&
+            paneRepeatFlagInForce(paneOrigins(), pane, seekMode_) && !paneRepeatSavedButIdle(pane)) {
+            activateChip(pane, PaneChip::Repeat);
+        }
         return;
     case SyncPanelHitKind::Reset:
         resetAllOffsets();
@@ -3075,6 +3100,11 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                                            captionLayout_, captionAlpha() > 0.05F);
             item >= 0) {
             pressedCaptionItem_ = item;
+            SetCapture(videoWindow_);
+            return 0;
+        }
+        pressedEmptyTab_ = emptyTabAt(local);
+        if (pressedEmptyTab_ >= 0) {
             SetCapture(videoWindow_);
             return 0;
         }
@@ -3306,6 +3336,13 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             endControlDrag(true);
             return 0;
         }
+        if (pressedEmptyTab_ >= 0) {
+            const int tab = std::exchange(pressedEmptyTab_, -1);
+            if (GetCapture() == videoWindow_) ReleaseCapture();
+            if (emptyTabAt(local) == tab && static_cast<std::size_t>(tab) < kSheetFaces.size())
+                showSheetFace(kSheetFaces[static_cast<std::size_t>(tab)]);
+            return 0;
+        }
         if (pressedCaptionItem_ >= 0) {
             const int item = pressedCaptionItem_;
             pressedCaptionItem_ = -1;
@@ -3348,7 +3385,7 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             if (GetCapture() == videoWindow_) ReleaseCapture();
             if (hit.kind == OverlayHitKind::EmptyEmby) {
                 controlsLastInteraction_ = GetTickCount64();
-                embyOpenBrowser();
+                openFullEmby(false);
             }
             return 0;
         }
@@ -3410,6 +3447,7 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             if (controlDrag_ != ControlDrag::None) endControlDrag(false);
             pressedBarItem_ = -1;
             pressedCaptionItem_ = -1;
+            pressedEmptyTab_ = -1;
             pressedEmptyOpen_ = false;
             pressedEmptyEmby_ = false;
             pressedChipPane_ = pressedChip_ = -1;
@@ -3438,7 +3476,7 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             panelMenuRightClick(local);
             return 0;
         }
-        // The right button off the sync panel closes it; on it, nothing.
+        // A Controls row owns its menu even when another video is selected.
         if (syncPanel_ && syncPanel_->layout.card.contains(static_cast<float>(local.x), static_cast<float>(local.y))) {
             const auto row = syncPanelHitTest(syncPanel_->layout, static_cast<float>(local.x), static_cast<float>(local.y));
             if (row.row >= 0) showContextMenu(static_cast<int>(syncPanel_->panes[static_cast<std::size_t>(row.row)]),
@@ -3468,6 +3506,13 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         } else if (hit.kind == OverlayHitKind::PaneChip && hit.item == static_cast<int>(PaneChip::Subtitles)) {
             embySelectTarget(static_cast<std::size_t>(hit.pane));
             showSubtitleMenu(hit.pane, WindowMenuAnchor{{}, -1, -1, hit.pane, hit.item});
+            return 0;
+        }
+        const float x = static_cast<float>(local.x);
+        const float y = static_cast<float>(local.y);
+        if (dockProgress_ > 0.05F && (barLayout_.row.contains(x, y) ||
+            (barLayout_.volumeUpright && barLayout_[BarItem::Volume].contains(x, y)))) {
+            showContextMenu(commandPane(), WindowMenuAnchor{local});
             return 0;
         }
         RECT client{};

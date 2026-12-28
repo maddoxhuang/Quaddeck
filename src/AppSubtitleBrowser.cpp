@@ -78,7 +78,7 @@ void App::refreshSubtitleBrowser() {
     const std::uint64_t serial = pane >= 0 ? subtitleSerial_[index] : 0;
     const SubtitleSelection selection = pane >= 0 ? subtitleSelection_[index] : SubtitleSelection{};
     const auto dropPress = [this] {
-        if (pressedPanelId_ != SettingId::SubtitleLine) return;
+        if (pressedPanelId_ != SettingId::SubtitleLine && pressedPanelId_ != SettingId::SubtitleSource) return;
         panelPressArmed_ = false;
         pressedPanelKind_ = PanelHitKind::None;
     };
@@ -201,6 +201,15 @@ std::vector<PanelRow> App::buildSubtitleBrowserRows(float sheetWidth, std::vecto
     const auto index = static_cast<std::size_t>(pane);
     const auto& browser = subtitleBrowser_;
     const auto& entries = browser.list.entries();
+    auto& source = add.buttons(SettingId::SubtitleSource, pane, paneName(index),
+                               {L"Switch video", std::abs(subtitleDelay_[index]) > 0.0001 ? L"Reset sync" : L"Subtitles"});
+    source.tool = SheetTool::SubtitleSource;
+    source.video = static_cast<int>(positionForPane(index));
+    source.on = severalPanesLoaded();
+    source.current = std::abs(subtitleDelay_[index]) > 0.0001;
+    source.value = subtitleLabel(index);
+    source.hint = source.label + L"  \x00B7  " + source.value;
+    source.pinned = true;
     const bool ready = sources_[index] && sources_[index]->ready();
     const bool failed = sources_[index] && !sources_[index]->error().empty();
     const wchar_t* const opening = failed ? L"The video could not be opened." : L"The video is still opening.";
@@ -211,7 +220,6 @@ std::vector<PanelRow> App::buildSubtitleBrowserRows(float sheetWidth, std::vecto
                                           (next.empty() ? std::wstring(L".") : L", or with " + next + L"."));
         return rows;
     }
-    add.header(subtitleLabel(index)).pinned = true;
     if (browser.selection.kind == SubtitleKind::Embedded) {
         if (entries.empty() && !ready) {
             add.note(opening);
@@ -279,6 +287,7 @@ void App::fillSubtitleLineRow(PanelRow& row) const {
     row.video = severalPanesLoaded() ? static_cast<int>(positionForPane(index)) : -1;
     // Until the video can be sought there is nowhere to go.
     row.enabled = sources_[index] && sources_[index]->ready() && sources_[index]->duration() > 0.0;
+    row.addAvailable = row.enabled && subtitleBrowser_.at.has_value();
     // A line the sheet cuts short is whole under the pointer resting on it.
     const float room = panelLayout_.content.width / std::max(0.1F, uiScale_) -
                        2.0F * (SheetFrameMetrics{}.pad + PanelMetrics{}.cardPad + 8.0F) - row.leadWidth -
@@ -323,6 +332,48 @@ void App::resumeSubtitleFollow(int pane) {
 
 // --- a line ------------------------------------------------------------------------
 
+void App::subtitleListAction(int part) {
+    const auto pane = subtitlePaneWithSerial(subtitleBrowser_.serial);
+    if (!pane || static_cast<int>(*pane) != subtitleBrowserPane()) return;
+    if (part == 0 && severalPanesLoaded()) {
+        PanelMenu menu;
+        PaneArray<PaneVideo> targets{};
+        std::size_t count = 0;
+        for (std::size_t pos = 0; pos < kMaxPanes; ++pos) {
+            const auto at = paneForPosition(pos);
+            if (at >= kMaxPanes || !paneLogicallyLoaded(at)) continue;
+            targets[count++] = paneVideo(at);
+            menu.option(static_cast<unsigned>(count), paneLabel(at) + L"   " + paneName(at), at == *pane);
+        }
+        openPanelMenu(std::move(menu), SettingId::SubtitleSource, 0, static_cast<int>(*pane),
+                      [this, targets, count](unsigned cmd) {
+            if (!cmd || cmd > count || !subtitleBrowserShown()) return;
+            if (const auto target = paneOfVideo(targets[cmd - 1])) embySelectTarget(*target);
+        });
+    } else if (part == 1 && std::abs(subtitleDelay_[*pane]) > 0.0001) {
+        resetSubtitleDelay(*pane);
+        subtitleBrowser_.follow = true;
+    } else {
+        PanelMenu menu;
+        appendSubtitleMenu(menu, *pane);
+        openPanelMenu(std::move(menu), SettingId::SubtitleSource, part, static_cast<int>(*pane),
+                      [this, snapshot = takePaneMenuSnapshot(), pane](unsigned command) {
+            runPaneMenuCommand(snapshot, command, static_cast<int>(*pane));
+        });
+    }
+}
+
+void App::alignSubtitleLine(int line) {
+    auto& browser = subtitleBrowser_;
+    const auto pane = subtitlePaneWithSerial(browser.serial);
+    const auto& entries = browser.list.entries();
+    if (!pane || !browser.at || !(subtitleSelection_[*pane] == browser.selection) || !sources_[*pane] ||
+        line < 0 || static_cast<std::size_t>(line) >= entries.size()) return;
+    if (lineUpSubtitle(*pane, entries[static_cast<std::size_t>(line)].start, currentSourceTime(*pane))) {
+        browser.follow = true;
+    }
+}
+
 void App::activateSubtitleLine(int line) {
     auto& browser = subtitleBrowser_;
     const auto& entries = browser.list.entries();
@@ -352,7 +403,7 @@ void App::activateSubtitleLine(int line) {
 
 void App::showSubtitleLineMenu(POINT local) {
     const PanelHit hit = panelHitAt(local);
-    if (hit.kind != PanelHitKind::Item || hit.row < 0 || hit.row >= static_cast<int>(panelRows_.size())) return;
+    if ((hit.kind != PanelHitKind::Item && hit.kind != PanelHitKind::Add) || hit.row < 0 || hit.row >= static_cast<int>(panelRows_.size())) return;
     const auto& row = panelRows_[static_cast<std::size_t>(hit.row)];
     const auto& entries = subtitleBrowser_.list.entries();
     if (row.id != SettingId::SubtitleLine || row.param < 0 ||

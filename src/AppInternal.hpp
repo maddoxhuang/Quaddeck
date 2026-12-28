@@ -276,7 +276,7 @@ enum ContextCommand : unsigned {
     CmdOpenPane = 2000, CmdClosePane, CmdSelectAudio, CmdTogglePanePause, CmdToggleSolo,
     CmdPreviousFile, CmdNextFile,
     CmdPaneMute, CmdResetPaneOffset,
-    CmdSpeed025, CmdSpeed050, CmdSpeed100, CmdSpeed150, CmdSpeed200,
+    CmdSpeed025, CmdSpeed050, CmdSpeed075, CmdSpeed100, CmdSpeed125, CmdSpeed150, CmdSpeed200,
     CmdViewFit, CmdViewFill, CmdViewStretch, CmdZoomIn, CmdZoomOut, CmdZoomReset,
     CmdTogglePaneRepeat, CmdPaneLoopSetA, CmdPaneLoopSetB, CmdPaneLoopToggle, CmdPaneLoopClear,
     CmdMasterLoopSetA, CmdMasterLoopSetB, CmdMasterLoopToggle, CmdMasterLoopClear,

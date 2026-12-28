@@ -193,45 +193,13 @@ inline OverlayRect barKeyAnchor(const TransportBarLayout& bar, BarItem item) {
     return {key.x, bar.row.y, key.width, key.bottom() - bar.row.y};
 }
 
-// Lay the bar out for a client of `width` x `height`: keys edge to edge, a
-// seam between two and a wider gap between two groups. It has three forms.
-//
-// With a shared timeline -- one video's, or several videos' Linked -- it is a
-// deck along the whole bottom edge: the clock and the rail over the keys,
-// play at the left end as tall as both. The groups before the videos' keys
-// stand at the left, those after them at the right, the videos' in the middle
-// of what is left between. With nothing loaded it is the row of keys alone.
-// Among several videos with no shared timeline (`severalVideos` without
-// `showTimeline`) it would have nothing over the keys, and each pane's strip
-// would have to stand on it: the keys are then one block, centred on
-// `capsuleCentreX` (the middle of `width` when negative) -- the window's
-// middle, so a sheet docked over the right of the picture does not move it;
-// only one that would cover it pushes it left, just clear -- and floating
-// above the strips, which keep to their own bottom edges.
-//
-// `singleVideo` puts the step buttons and the subtitle switch on the bar,
-// `severalVideos` the mode, sync and arrangement buttons, and with them
-// `videos` of two or more the videos' own, one for each of V1 up to that
-// many and All videos. `setSteps` puts the step buttons on the bar however
-// many videos there are, while a video set plays; `setsButton` the video
-// sets' button.
-//
-// Too narrow, the mode's button first lets go of its word, then the volume
-// and then every key of some of its width -- the block starts there -- and
-// the volume its place in the row, to stand up on the speaker instead
-// (`volumeOpen` says whether it does). Only then do keys leave, whole and in
-// a fixed order, each still in the menu or on the keyboard: the sets, the
-// library, the arrangement, the mode, sync, the videos' (all of them at
-// once), the steps where a set has them among several, the subtitles, stop,
-// sound, fullscreen and the only video's steps; play stays. The clock lets go
-// of the length and then leaves where the rail would be short, and where it
-// still is play stands among the keys and the rail has the whole width. What
-// is out never comes back at a narrower width. All of it stands on whole
-// pixels, so that no seam is blurred.
+// One shared rail above the keys. Reserve complete control groups before
+// sizing the clock so growing the window cannot drop a button.
 inline TransportBarLayout transportBarLayout(
     float width, float height, float scale, bool volumeOpen, bool singleVideo = false,
     const BarMetrics& metrics = {}, bool showTimeline = true, bool severalVideos = false,
-    float capsuleCentreX = -1.0F, std::size_t videos = 0, bool setSteps = false, bool setsButton = false) {
+    float capsuleCentreX = -1.0F, std::size_t videos = 0, bool setSteps = false, bool setsButton = false,
+    bool linked = false) {
     TransportBarLayout result;
     if (width <= 0 || height <= 0 || scale <= 0) return result;
     (void)capsuleCentreX;
@@ -260,50 +228,62 @@ inline TransportBarLayout transportBarLayout(
     const auto start = [&](BarItem item, float length) { insert(item, length, false); };
     const auto finish = [&](BarItem item, float length) { insert(item, length, true); };
     start(BarItem::Play, std::min(dip * .85F, wide ? 90.0F : key));
-    if (dip >= 400 && !severalVideos) finish(BarItem::Fullscreen, key);
-    if (dip >= 465 && severalVideos) finish(BarItem::Fullscreen, key);
+    if (dip >= (severalVideos ? 465 : 400)) finish(BarItem::Fullscreen, key);
     finish(BarItem::Library, key);
-    finish(BarItem::Emby, dip >= 965 ? 78.0F : key);
+    finish(BarItem::Emby, dip >= (severalVideos ? 980 : 775) ? 78.0F : key);
     if (severalVideos) {
         if (setsButton && dip >= 890) finish(BarItem::Sets, key);
         if (dip >= 780) finish(BarItem::Layout, key);
-        if (dip >= 610) right -= std::round(10 * scale);
-        finish(BarItem::Sync, dip >= 580 ? 104.0F : key);
-        finish(BarItem::Mode, dip >= 1060 ? 134.0F : key);
+        if (dip >= 510) right -= std::round(15 * scale);
+        finish(BarItem::Sync, dip >= 550 ? 104.0F : key);
+        if (dip >= 550) right -= std::round(8 * scale);
+        finish(BarItem::Mode, dip >= 835 ? 134.0F : key);
     } else if (singleVideo) {
+        if (dip >= 510) right -= std::round(14 * scale);
         finish(BarItem::More, key);
-        if (dip >= 630) finish(BarItem::View, wide ? 83.0F : key);
-        if (dip >= 475) finish(BarItem::Rate, 56.0F);
-        finish(BarItem::Subtitles, wide ? 110.0F : key);
-        if (dip >= 495) finish(BarItem::Track, wide ? 115.0F : key);
+        if (dip >= 620) finish(BarItem::View, dip >= 1000 ? 83.0F : key);
+        if (dip >= 465) finish(BarItem::Rate, 56.0F);
+        finish(BarItem::Subtitles, dip >= 1000 ? 110.0F : key);
+        if (dip >= 510) finish(BarItem::Track, dip >= 1000 ? 115.0F : key);
     } else if (setsButton) finish(BarItem::Sets, key);
-    if (!severalVideos && (singleVideo || setSteps) && dip >= 465) {
+    const bool steps = severalVideos ? dip >= 740 : (singleVideo || setSteps) && dip >= 395;
+    if (steps && !severalVideos) {
         start(BarItem::Previous, key);
         start(BarItem::Next, key);
     }
     if (dip >= (severalVideos ? 640 : 800)) start(BarItem::Stop, key);
     start(BarItem::Audio, key);
-    const float reserve = (severalVideos ? 55.0F + 2.0F * key : 0.0F) + 150.0F;
-    const float volume = std::min(110.0F, (right - left) / scale - reserve);
-    if (volume >= 60.0F) {
+    const float volume = severalVideos ? (dip >= 1200 ? 92.0F : dip >= 950 ? 70.0F : 0.0F)
+        : dip >= 1000 ? 110.0F : dip >= 745 ? 76.0F : dip >= 570 ? 52.0F : 0.0F;
+    if (volume > 0) {
         start(BarItem::Volume, volume);
-        left += std::round(8 * scale);
     } else {
         result.volumeUpright = true;
         const auto& audio = result[BarItem::Audio];
         const float h = std::min(top, metrics.volumeHeight * scale);
         if (volumeOpen && audio.visible()) put(BarItem::Volume, {audio.x, top - h, audio.width, h});
     }
-    if (severalVideos) start(BarItem::Target, 49.0F);
-    const float room = (right - left - (severalVideos ? std::round(key * scale) : 0.0F)) / scale;
-    if (room >= 65) start(BarItem::Time, std::min(152.0F, std::floor(room)));
+    if (dip >= 375) left += std::round((volume > 0 ? 18 : 10) * scale);
+    const bool timeFirst = severalVideos && linked && dip >= 835;
+    const float solo = dip >= 1200 ? 96.0F : key;
+    if (severalVideos && !timeFirst) start(BarItem::Target, 49.0F);
+    const float reserve = !severalVideos ? 0 : std::round(solo * scale) +
+        (steps ? 3 : 1) * std::round(key * scale) +
+        (timeFirst ? std::round(49 * scale) + std::round(13 * scale) : 0);
+    const float room = (right - left - reserve) / scale;
+    const float clockWidth = !severalVideos ? 152.0F : dip >= 790 ? 126.0F : 106.0F;
+    if (room >= 52) start(BarItem::Time, std::min(clockWidth, std::floor(room)));
     if (severalVideos) {
-        if (right - left >= 4 * std::round(key * scale)) {
+        if (timeFirst) {
+            left += std::round(13 * scale);
+            start(BarItem::Target, 49.0F);
+        }
+        if (steps) {
             start(BarItem::Previous, key);
             start(BarItem::Next, key);
         }
-        if (right - left >= 2 * std::round(key * scale)) start(BarItem::Subtitles, key);
-        start(BarItem::Solo, right - left >= 96 * scale ? 96.0F : key);
+        if (dip >= 320) start(BarItem::Subtitles, key);
+        start(BarItem::Solo, solo);
     }
     return result;
 }
@@ -397,58 +377,58 @@ inline int captionItemAt(float px, float py, const CaptionLayout& caption, bool 
 // ---------------------------------------------------------------------------
 // The empty window
 
-// With nothing loaded the picture is a drop hint: a title, the keys under
-// it, and a row of buttons: Open file, the O key's dialog, and beside it --
-// `withEmby`, while signed in to Emby -- one that opens the browser, so a
-// video or the library is a click away before anything plays. They stand
-// as one group about the middle, the row centred under the keys; it keeps
-// above `barTop`, the bar's row, and is left out where it would not fit.
-// A window too narrow for both keeps Open file alone.
 struct EmptyHintLayout {
-    OverlayRect title;
-    OverlayRect keys;
-    OverlayRect open;
-    OverlayRect emby;
+    OverlayRect header, folder, title, open, emby;
+    std::array<OverlayRect, 4> tabs{};
+    bool compact{};
 };
 
-// 96-DPI metrics of the hint.
-struct EmptyHintMetrics {
-    float titleHeight{36.0F};
-    float keysGap{6.0F};
-    float keysHeight{24.0F};
-    float buttonGap{18.0F};
-    float buttonWidth{148.0F};
-    float buttonHeight{36.0F};
-    float buttonSpacing{12.0F};
-};
-
-inline EmptyHintLayout emptyHintLayout(float width, float height, float scale, float barTop, bool withEmby,
-                                       const EmptyHintMetrics& metrics = {}) {
-    EmptyHintLayout result;
-    const float s = std::max(0.0F, scale);
-    width = std::max(0.0F, width);
-    height = std::max(0.0F, height);
-    if (width <= 0.0F || height <= 0.0F || s <= 0.0F) return result;
-    const float titleHeight = metrics.titleHeight * s;
-    const float keysTop = titleHeight + metrics.keysGap * s;
-    const float keysBottom = keysTop + metrics.keysHeight * s;
-    const float buttonTop = keysBottom + metrics.buttonGap * s;
-    const float buttonHeight = metrics.buttonHeight * s;
-    const float top = height * 0.5F - (buttonTop + buttonHeight) * 0.5F;
-    result.title = {0.0F, top, width, titleHeight};
-    result.keys = {0.0F, top + keysTop, width, metrics.keysHeight * s};
-    const float buttonWidth = metrics.buttonWidth * s;
-    const float y = top + buttonTop;
-    if (y + buttonHeight > std::min(height, barTop)) return result;
-    const float pairWidth = buttonWidth * 2.0F + metrics.buttonSpacing * s;
-    if (withEmby && pairWidth <= width) {
-        const float x = (width - pairWidth) * 0.5F;
-        result.open = {x, y, buttonWidth, buttonHeight};
-        result.emby = {x + buttonWidth + metrics.buttonSpacing * s, y, buttonWidth, buttonHeight};
-    } else if (buttonWidth <= width) {
-        result.open = {(width - buttonWidth) * 0.5F, y, buttonWidth, buttonHeight};
+// The tab hit areas are also used for non-client hit testing, leaving
+// the unused caption space draggable. The two actions remain available
+// before sign-in and when the content is too short for the illustration.
+inline EmptyHintLayout emptyHintLayout(float width, float height, float scale) {
+    EmptyHintLayout out;
+    if (width <= 0 || height <= 0 || scale <= 0) return out;
+    const float w = width / scale, h = height / scale;
+    const bool wrap = w <= 610;
+    const float top = wrap ? 32.0F : 0.0F;
+    const float header = std::min(h, top + 36.0F);
+    const auto rect = [scale](float x, float y, float dx, float dy) {
+        return OverlayRect{x * scale, y * scale, dx * scale, dy * scale};
+    };
+    out.header = rect(0, 0, w, header);
+    constexpr float words[]{38, 40, 62, 54};
+    float x = wrap ? 6.0F : 127.0F;
+    const float room = std::max(0.0F, w - (wrap ? 12 : 274));
+    out.compact = room < 218;
+    for (std::size_t i = 0; i < out.tabs.size(); ++i) {
+        const float length = out.compact ? room / 4 : words[i] + std::min(30.0F, (room - 194) / 4);
+        if (header > top) out.tabs[i] = rect(x, top, length, header - top);
+        x += length;
     }
-    return result;
+    const float space = h - header;
+    if (space < 16) return out;
+    const bool stack = w < 284 && space >= 88;
+    const float bh = std::min(36.0F, space);
+    const float group = stack ? 81.0F : bh;
+    const float middle = std::round((h + header) / 2) - 23;
+    const float y = std::clamp(middle + 26 - (stack ? 22 : 0), header, h - group);
+    const float label = y - 26;
+    if (label - header >= 16 && w >= 186) out.title = rect(0, label - 16, w, 32);
+    if (label - header >= 75) out.folder = rect(w / 2 - 20.5F, label - 74.5F, 41, 41);
+    const float gap = std::min(9.0F, w * 0.04F);
+    if (stack) {
+        const float bw = std::min(152.0F, w);
+        out.open = rect((w - bw) / 2, y, bw, bh);
+        out.emby = rect((w - bw) / 2, y + 45, bw, bh);
+    } else {
+        const float total = std::min(w, 272.0F);
+        const float left = (w - total) / 2;
+        const float first = (total - gap) * 121 / 263;
+        out.open = rect(left, y, first, bh);
+        out.emby = rect(left + first + gap, y, total - gap - first, bh);
+    }
+    return out;
 }
 
 // Position along a vertical rail, 0 at the bottom and 1 at the top.
@@ -1514,18 +1494,14 @@ enum class OverlayHitKind {
     PaneSkip
 };
 
-// A pane's Skip button: a capsule round its caption at the pane's bottom
-// right, standing clear of what the strip and the bar cover of the pane's
-// bottom (`clearance`), closer to that and to the pane's top where there is
-// little between them. None in a pane too small for it.
-inline OverlayRect paneSkipButtonRect(const OverlayRect& cell, float textWidth, float clearance, float scale) {
-    const float margin = 14.0F * scale;
-    const float height = 32.0F * scale;
-    const float width = textWidth + 30.0F * scale;
-    const float room = cell.height - std::max(0.0F, clearance);
-    if (!cell.visible() || width > cell.width - 2.0F * margin || room < height) return {};
-    const float below = std::min(margin, std::floor((room - height) * 0.5F));
-    return {cell.right() - margin - width, cell.y + room - below - height, width, height};
+// One stable Skip button above the shared rail, including when it fades.
+inline OverlayRect skipButtonRect(const OverlayRect& area, float scale, bool credits) {
+    const float margin = 14 * scale;
+    const float height = 36 * scale;
+    const float width = (credits ? 164 : 150) * scale;
+    if (scale <= 0 || area.width < width + 2*margin || area.height < height) return {};
+    const float below = std::min(margin, std::floor((area.height - height) * 0.5F));
+    return {area.right() - margin - width, area.bottom() - below - height, width, height};
 }
 
 struct OverlayHit {
@@ -1689,7 +1665,7 @@ struct SyncPanelMetrics {
     float hintHeight{18.0F};
     float ruleGap{12.0F};
     float rowsGap{6.0F};
-    float rowHeight{36.0F};
+    float rowHeight{38.0F};
     float tagWidth{40.0F};
     float tagHeight{24.0F};
     float valueWidth{76.0F};
@@ -1715,42 +1691,50 @@ inline SyncPanelLayout syncPanelLayout(const OverlayRect& key, const OverlayRect
     const float width = bounds.width / s;
     result.rowCount = std::min(kMaxPanes, rowCount);
     const float bottom = std::min(bounds.bottom(), key.y);
-    const float head = std::min(34 * s, std::max(0.0F, (bottom - bounds.y) / 4));
-    const float h = std::min((width >= 1100 ? 41.0F : metrics.rowHeight) * s,
-                             (bottom - bounds.y - head) / static_cast<float>(result.rowCount));
+    const bool wide = width >= 1160;
+    const float head = std::min((wide ? metrics.headerHeight : 33.0F) * s,
+                                std::max(0.0F, (bottom - bounds.y) / 4));
+    const float space = bottom - bounds.y - head;
+    const float pad = std::min(6*s, std::max(0.0F, space * .05F));
+    const float h = std::min((wide ? 41.0F : width >= 790 ? metrics.rowHeight : 34.0F) * s,
+                             (space - pad) / static_cast<float>(result.rowCount));
     if (h <= 0) return {};
-    const float total = head + h * static_cast<float>(result.rowCount);
+    const float total = head + h * static_cast<float>(result.rowCount) + pad;
     result.card = {bounds.x, bottom - total, bounds.width, total};
-    result.title = {bounds.x + 12*s, result.card.y, std::min(88*s, bounds.width), head};
+    result.title = {bounds.x + (wide ? 20 : 11)*s, result.card.y, std::min(88*s, bounds.width), head};
     for (std::size_t n = 0; n < result.rowCount; ++n) {
         auto& r = result.rows[n];
         const float y = result.card.y + head + static_cast<float>(n) * h;
         r.row = {bounds.x, y, bounds.width, h};
-        float right = bounds.right() - 6*s;
+        float right = bounds.right() - (wide ? 15 : 7)*s;
         const auto take = [&](float size) -> OverlayRect {
             if (right - size*s < bounds.x + 46*s) return {};
             right -= size*s;
             return {right, y, size*s, h};
         };
-        if (width >= 1170) { r.close = take(33); r.solo = take(41); }
-        else r.more = take(36);
-        if (width >= 945) r.repeat = take(48);
-        if (width >= 780) {
-            const bool all = width >= 1170;
-            if (all) r.steps[3] = take(28);
-            r.steps[2] = take(27); r.value = take(66); r.steps[1] = take(27);
-            if (all) r.steps[0] = take(28);
+        if (wide) { r.close = take(42); r.solo = take(44); }
+        else r.more = take(width >= 960 ? 36.0F : width >= 785 ? 38.0F : width >= 580 ? 36.0F : width >= 425 ? 34.0F : 33.0F);
+        if (width >= 960) r.repeat = take(wide ? 62.0F : 52.0F);
+        if (width >= 785) {
+            const float offset = wide ? 153.0F : width >= 960 ? 128.0F : 113.0F;
+            const float step = wide ? 34.0F : 28.0F;
+            r.steps[2] = take(step);
+            r.value = take(offset - 2*step);
+            r.steps[1] = take(step);
             if (!n) result.reset = {r.steps[2].right() - 58*s, result.card.y, 58*s, head};
         }
-        if (width >= 1170) r.view = take(85);
-        if (width >= 945) r.rate = take(76);
-        r.subtitles = take(width >= 1100 ? 140.0F : width >= 550 ? 104.0F : 84.0F);
-        if (width >= 575) r.track = take(width >= 1100 ? 135.0F : 100.0F);
-        if (width >= 450) r.volume = take(width >= 1100 ? 135.0F : 96.0F);
-        r.sound = take(30);
-        r.pause = take(32);
-        if (right - bounds.x > 254*s) r.time = take(75);
-        r.tag = {bounds.x + 10*s, y + h*.23F, 26*s, h*.54F};
+        if (wide) r.view = take(86);
+        if (width >= 960) r.rate = take(wide ? 86.0F : 77.0F);
+        r.subtitles = take(wide ? 151.0F : width >= 960 ? 118.0F : width >= 785 ? 114.0F :
+                           width >= 580 ? 98.0F : width >= 425 ? 101.0F : 80.0F);
+        if (width >= 580) r.track = take(wide ? 149.0F : width >= 960 ? 115.0F : width >= 785 ? 110.0F : 95.0F);
+        if (width >= 425) r.volume = take(wide ? 155.0F : width >= 960 ? 124.0F : width >= 785 ? 98.0F :
+                                          width >= 580 ? 87.0F : 75.0F);
+        r.sound = take(width >= 425 ? 30.0F : 36.0F);
+        r.pause = take(width >= 960 ? 36.0F : width >= 785 ? 34.0F : width >= 425 ? 32.0F : 31.0F);
+        if (right - bounds.x > 275*s) r.time = take(75);
+        const float badge = std::min(h, 18*s);
+        r.tag = {result.title.x, y + (h - badge) * .5F, 26*s, badge};
         r.name = {bounds.x, y, right - bounds.x, h};
     }
     return result;

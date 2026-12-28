@@ -45,7 +45,7 @@ constexpr wchar_t kSettingsListClass[] = L"QuadDeckSettingsList";
 // still the whole column, with rows beside it as wide as the sheet's were.
 constexpr float kSettingsWindowWidth = 800.0F;
 constexpr float kSettingsWindowHeight = 560.0F;
-constexpr float kSettingsWindowMinWidth = 620.0F;
+constexpr float kSettingsWindowMinWidth = 380.0F;
 constexpr float kSettingsWindowMinHeight = 400.0F;
 // A spin box's arrow held down steps again after the first of these and
 // then at each of the second, as a held key repeats.
@@ -118,13 +118,14 @@ RECT settingsWindowStart(HWND player, float scale, float captionInset) {
 }  // namespace
 
 void App::toggleSettingsPanel() {
-    if (settingsWindow_.open) closeSettingsWindow();
+    if (settingsWindow_.open && !IsIconic(settingsWindow_.window)) closeSettingsWindow();
     else openSettingsWindow();
 }
 
 // Already up, it only comes to the front: the menu asks to see it.
 void App::openSettingsWindow() {
     if (!settingsWindow_.open) {
+        settingsVideo_ = anyPaneLoaded() ? static_cast<int>(positionForPane(embyPlaybackTarget())) : -1;
         settingsWindow_.open = true;
         // Whether the file types are QuadDeck's is looked up whenever the
         // General tab may come into view.
@@ -136,6 +137,7 @@ void App::openSettingsWindow() {
     }
     if (!settingsWindow_.window && !createSettingsWindow()) return;
     const HWND window = settingsWindow_.window;
+    if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
     if (!IsWindowVisible(window)) {
         // Where it was left, unless the monitor it stood on has gone since.
         RECT rect{};
@@ -196,7 +198,7 @@ bool App::createSettingsWindow() {
     // a caption for Windows to move it by and size it with, though none is
     // drawn (WM_NCCALCSIZE), and no maximise box.
     const HWND window = CreateWindowExW(
-        0, kSettingsWindowClass, L"QuadDeck Settings", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
+        0, kSettingsWindowClass, L"QuadDeck Settings", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME,
         start.left, start.top, start.right - start.left, start.bottom - start.top, window_, nullptr, instance_,
         this);
     if (!window) {
@@ -598,6 +600,7 @@ void App::buildSettingsWindowScene(const RECT& client) {
     scene.width = static_cast<float>(client.right);
     scene.height = static_cast<float>(client.bottom);
     scene.scale = settings.scale;
+    scene.targetPosition = std::max(0, settingsVideo_);
     scene.tooltip = settings.tooltip;
     scene.tooltipAnchor = settings.tooltipAnchor;
     OverlayPanelScene& panel = scene.panel;
@@ -864,6 +867,7 @@ void App::settingsWindowPress(POINT local) {
         settings.pressArmed = true;
         break;
     case PanelHitKind::Close:
+    case PanelHitKind::Minimize:
     case PanelHitKind::SearchClear:
     case PanelHitKind::Tab:
     case PanelHitKind::Toggle:
@@ -1307,6 +1311,9 @@ void App::activateSettingsHit(const PanelHit& hit) {
     const std::optional<KeyCapture> ended = capturingKey() ? keyCapture_ : std::nullopt;
     keyCapture_.reset();
     switch (hit.kind) {
+    case PanelHitKind::Minimize:
+        if (settingsWindow_.window) ShowWindow(settingsWindow_.window, SW_MINIMIZE);
+        return;
     case PanelHitKind::Close:
         closeSettingsWindow();
         return;
@@ -2027,6 +2034,7 @@ void App::revealSettingsResult(int index) {
     clearSettingsSearch(true);
     if (target.video >= 0 && (target.tab == SettingsTab::Audio || target.tab == SettingsTab::Subtitles)) {
         settingsVideo_ = target.video;
+        if (target.video < static_cast<int>(kMaxPanes)) embySelectTarget(paneForPosition(target.video));
     }
     selectSettingsTab(target.tab);
     settings.reveal = SettingsWindow::Reveal{target, false, -1, GetTickCount64() + kRevealMs};

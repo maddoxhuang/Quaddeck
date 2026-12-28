@@ -59,13 +59,8 @@ std::wstring rating(double value) {
     return text.str();
 }
 
-// Its original title for the picture's side: only a short one in Chinese or
-// Japanese characters, which stand down a column, and not the title again.
 std::wstring sideTitle(const emby::Item& item) {
-    const std::wstring title = utf8ToWideText(item.originalTitle);
-    if (item.originalTitle == item.name || title.empty() || title.size() > 2 * kPanelOriginalColumn) return {};
-    const bool upright = std::all_of(title.begin(), title.end(), [](wchar_t c) { return c >= 0x3040 && c <= 0x9FFF; });
-    return upright ? title : std::wstring();
+    return item.originalTitle == item.name ? std::wstring{} : utf8ToWideText(item.originalTitle);
 }
 
 std::wstring timeLeft(const emby::Item& item) {
@@ -266,7 +261,7 @@ void App::embyToggleLibraryDetails(const std::string& libraryId) {
     scheduleAppSettingsSave();
 }
 
-bool App::embyTryOpenDetails(const emby::Item& item, int param) {
+bool App::embyOpensDetails(const emby::Item& item, int param) const {
     if (item.type != "Movie" && item.type != "Series") return false;
     // A person's page has its own switch: off, its titles play (a series
     // lists its seasons) whatever their libraries say. The resume row is
@@ -276,9 +271,12 @@ bool App::embyTryOpenDetails(const emby::Item& item, int param) {
         return false;
     }
     const auto library = embyItemLibraryId(item);
-    if (!embyLibraryDetailsEnabled(embyLibraries_, emby_.session().serverId, library, embyLibraryType(library))) {
-        return false;
-    }
+    return embyLibraryDetailsEnabled(embyLibraries_, emby_.session().serverId, library, embyLibraryType(library));
+}
+
+bool App::embyTryOpenDetails(const emby::Item& item, int param) {
+    if (!embyOpensDetails(item, param)) return false;
+    const auto library = embyItemLibraryId(item);
     // Freeze the source list. A queued page/refresh may finish, but cannot
     // change what Back returns to or reorder a sequence behind the detail.
     // What it had out is asked for again once the list shows
@@ -594,6 +592,21 @@ void App::embyDetailAction(int action) {
         return;
     }
     if (detail.item.type == "Series") {
+        if (action == 3 && !detail.seasonId.empty()) {
+            const auto season = std::find_if(detail.seasons.begin(), detail.seasons.end(),
+                [&](const emby::Item& item) { return item.id == detail.seasonId; });
+            if (season == detail.seasons.end()) return;
+            EmbyPage page;
+            page.kind = EmbyPage::Kind::Season;
+            page.id = season->id;
+            page.seriesId = detail.item.id;
+            page.itemType = "Season";
+            page.title = emby::displayTitle(*season);
+            detail.scroll = settingsScroll_;
+            page.fromDetails = std::make_shared<EmbyDetails>(detail);
+            embyPushPage(std::move(page));
+            return;
+        }
         if (action != 0) return;
         if (const int next = embyDetailNextEpisode(); next >= 0) {
             embyDetailEpisodeAction(next, 0);
@@ -681,8 +694,7 @@ std::vector<PanelRow> App::buildEmbyDetailRows(float clientWidth) const {
     // beside the sheet's tabs, Back with the name of the page it goes to.
     navigation.options = {L"\u2190", L"Search", L"Favorites", L"Home", L"\u21bb"};
     navigation.toolbar = true;
-    navigation.strip = true;
-    navigation.lead = embyDetailBackName();
+    navigation.lead = embyDetailBackName() + L" \x203A " + utf8ToWideText(item.name);
     // Stays under the header while the page and its episodes scroll.
     navigation.pinned = true;
     rows.push_back(std::move(navigation));
@@ -755,7 +767,7 @@ std::vector<PanelRow> App::buildEmbyDetailRows(float clientWidth) const {
     hero.options = {playLabel,
                     item.type == "Movie" ? L"\u25BE" : L"",
                     media.overview.empty() && !technicalDetails ? L"" : detail.expanded ? L"Less" : L"More details",
-                    item.type == "Movie" ? L"+ Add" : L"",
+                    item.type == "Movie" ? L"+ Add" : media.series && !detail.seasonId.empty() ? L"Episodes" : L"",
                     item.type == "Movie" ? L"\u25BE" : L"",
                     item.favorite ? L"♥" : L"♡",
                     emby::takesPlayedMark(item) ? L"\x2713" : L""};
@@ -849,6 +861,7 @@ std::vector<PanelRow> App::buildEmbyDetailRows(float clientWidth) const {
                     tiles.tileParams.push_back(static_cast<int>(i));
                     tiles.options.push_back(utf8ToWideText(emby::displayTitle(items[i])));
                     tiles.tiles.push_back(embyItemTile(items[i], imageWidth, marks));
+                    tiles.tiles.back().opensDetails = posters;
                 }
                 rows.push_back(std::move(tiles));
             }
@@ -873,7 +886,7 @@ std::vector<PanelRow> App::buildEmbyDetailRows(float clientWidth) const {
         // As words, the chosen one's in the sheet's colour, and how many
         // episodes it has at the right.
         seasons.words = true;
-        if (!detail.episodes.empty()) {
+        if (!detail.episodes.empty() && clientWidth >= 350*uiScale_) {
             const auto count = std::max(static_cast<int>(detail.episodes.size()), detail.childrenTotal);
             seasons.value = std::to_wstring(count) + (count == 1 ? L" episode" : L" episodes");
         }
@@ -891,8 +904,7 @@ std::vector<PanelRow> App::buildEmbyDetailRows(float clientWidth) const {
     if (!detail.episodes.empty()) {
         const PanelMetrics metrics;
         const float innerWidth = panelListSpan(clientWidth, uiScale_, indent).width;
-        const int perLine = std::max(innerWidth >= 198.0F * uiScale_ ? 2 : 1,
-                                     panelTilesPerLine(innerWidth, kEmbyEpisodeTile, uiScale_, metrics));
+        const int perLine = std::max(2, panelLandscapeColumns(innerWidth, uiScale_));
         const float tileWidth = panelTileWidthFor(innerWidth, perLine, uiScale_, metrics);
         const int imageWidth = embyTileImageWidth(tileWidth, false, uiScale_);
         const auto line = static_cast<std::size_t>(perLine);
@@ -902,7 +914,7 @@ std::vector<PanelRow> App::buildEmbyDetailRows(float clientWidth) const {
             episodeLine.id = SettingId::EmbyDetailEpisode;
             episodeLine.tileWidth = tileWidth;
             episodeLine.tileAspect = 16.0F / 9.0F;
-            episodeLine.tileLines = tileWidth < kEmbyNarrowTile ? 3 : 2;
+            episodeLine.tileLines = 2;
             for (std::size_t i = start; i < detail.episodes.size() && i < start + line; ++i) {
                 const auto& episode = detail.episodes[i];
                 episodeLine.tileParams.push_back(static_cast<int>(i));

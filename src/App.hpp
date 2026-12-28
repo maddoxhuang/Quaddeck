@@ -141,20 +141,8 @@ private:
     // How much of the cell's bottom the transport bar covers now, or -- with
     // `settled` -- will cover once it is fully in.
     float paneCoveredBottom(const RectF& cell, bool settled = false) const;
-    // How far above a pane's bottom edge its bottom subtitle lines stand
-    // clear of the bar and of the pane's block, its label or its strip, as
-    // they slide and fade; or, `settled`, of each once it is more than half
-    // in, so a line libass places moves once and not with every frame.
+    // Subtitle lift follows the shared bar. Libass uses the settled distance.
     float paneSubtitleClearance(std::size_t pane, bool settled = false) const;
-    float paneSkipClearance(std::size_t pane) const;
-    // A pane's Skip button while there is something to skip: what it says and
-    // where it stands. `beside`: at the height of its strip, right of it.
-    struct PaneSkipButton {
-        std::wstring caption;
-        OverlayRect rect;
-        bool beside{};
-    };
-    PaneSkipButton paneSkipButton(std::size_t pane);
     void refreshChromeGeometry(const RECT& client);
     void measurePaneTime(std::size_t pane, const std::wstring& whole);
     OverlayHit hitTestAt(POINT local) const;
@@ -527,7 +515,7 @@ private:
     std::vector<std::wstring> shortcutKeys(std::initializer_list<KeyAction> actions) const;
     std::wstring sortShortcut(emby::SortKey key) const;
     // The empty window's line of keys.
-    std::wstring emptyHintKeys() const;
+    int emptyTabAt(POINT local) const;
     // What a row of the sheet or of the settings window does when it is
     // hit: the same state change the menu and the keys make. `ended` is a
     // key box's wait the click ended, which the Keys tab's buttons act on.
@@ -886,6 +874,7 @@ private:
         // `term` once the typing pauses; kept with the page, so Back to it
         // finds the box as it was left.
         TextFieldState field;
+        bool searchTools{};
         // A Search page opened from a library, folder, show or season: that
         // page's id and title. What is under it alone is searched, unless
         // `everyLibrary` was chosen on the page.
@@ -1557,6 +1546,7 @@ private:
     void embyPlayingAncestorsArrived(std::uint64_t account, const std::string& itemId,
                                      const EmbyClient::Response& response);
     void embyToggleLibraryDetails(const std::string& libraryId = {});
+    bool embyOpensDetails(const emby::Item& item, int param) const;
     bool embyTryOpenDetails(const emby::Item& item, int param);
     void embyCloseDetails();
     void embyRequestDetails();
@@ -1715,7 +1705,8 @@ private:
     // its pane closes and the item is looked for, to open where it was;
     // not found, the set is skipped.
     bool videoSetItemGone(std::size_t pane, int status);
-    std::wstring videoSetProblem(const VideoSetVideo& video, bool* alert = nullptr) const;
+    std::wstring videoSetProblem(const VideoSetVideo& video, bool* alert = nullptr,
+                                 std::wstring* brief = nullptr) const;
     // The sheet shows the video sets, as buildSettingsRows chooses its face;
     // and how many sets the list holds, as the face's title says it.
     bool videoSetsFaceShown() const;
@@ -2113,6 +2104,8 @@ private:
     // that went follows again.
     void resumeSubtitleFollow(int pane = -1);
     void activateSubtitleLine(int line);
+    void alignSubtitleLine(int line);
+    void subtitleListAction(int part);
     void showSubtitleLineMenu(POINT local);
     void setSubtitleSize(float size);
     void setSubtitlePosition(float position);
@@ -2701,6 +2694,7 @@ private:
     // The file was there and could not be read: nothing is written over it.
     bool videoSetsReadOnly_{};
     bool videoSetsOpen_{};
+    std::vector<bool> videoSetFolded_;
     float videoSetsScroll_{};
     // The subtitle browser. Its face is the sheet's while this is set and
     // none of those above is; opening the sheet afresh clears it.
@@ -3366,6 +3360,8 @@ private:
     int hotCaptionItem_{-1};
     int pressedCaptionItem_{-1};
     EmptyHintLayout emptyHint_{};
+    int pressedEmptyTab_{-1};
+    int hotEmptyTab_{-1};
     bool hotEmptyOpen_{};
     bool pressedEmptyOpen_{};
     bool hotEmptyEmby_{};

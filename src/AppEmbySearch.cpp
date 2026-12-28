@@ -74,7 +74,9 @@ PanelRow App::embySearchRow() const {
     PanelRow row;
     row.kind = PanelRowKind::TextField;
     row.id = SettingId::EmbySearch;
+    row.options = {L"Back", L"Favorites", L"Home", L"Refresh", L"Filters"};
     const auto& page = embyPages_.back();
+    row.on = page.searchTools;
     row.field.placeholder = page.searchesScope() ? L"Search titles in " + utf8ToWideText(page.scopeTitle)
                                                  : L"Search titles in every library";
     row.field.magnifier = true;
