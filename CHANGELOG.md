@@ -2,6 +2,36 @@
 
 Public releases start at 1.0.0. See [README.md](README.md) for current usage and [ARCHITECTURE.md](ARCHITECTURE.md) for implementation and file-format details.
 
+## 2.0.0 (2026-12-29)
+
+QuadDeck now puts the selected video, timeline and playback controls on one bar. A new four-pane icon identifies the player in Windows.
+
+### Playback and layout
+
+- Click a picture or its number to select it. The bar follows that selection in Independent mode and shows the group in Linked mode. **Controls** puts audio, subtitles, speed, view, offset and repeat on one row per video.
+- Drag upwards while seeking to slow horizontal movement by a factor of 4, 16 or 64. Move A and B directly on the timeline to adjust a loop.
+- Automatic layout fits portrait videos side by side and gives mixed aspect ratios more useful space. **Sound follows Solo** can switch the audio to the enlarged pane and restore the previous mix on return.
+- Right-click a picture and choose **More for this video** for less frequently used controls. Menu choices and timeline drags stay tied to the intended video when a pane changes.
+
+### Browsing and subtitles
+
+- Switch between Emby, Folder, Video sets and Subtitles in the sidebar. Expand the Emby library to fill the window. Lists keep the visible entry in place as their layout changes.
+- Long card titles scroll after a pause. Cards show total and remaining time together where space permits.
+- Emby remembers the Favorites filter by account, server, folder and search scope. Selecting the current video from a different list changes its queue without restarting playback.
+- Emby handles failed sign-in storage more explicitly and checks which files a delete confirmation covers. Server deletion remains disabled by default.
+- Press **Alt+E** to follow text subtitles, jump to a line or align it with the current picture. Enable **Filter by external subtitles** in General to add the **External subs** filter to local and Emby lists.
+- Navigate settings from the keyboard, including search results, drop-downs and numeric controls.
+
+### Video effects
+
+- Optional NVIDIA VFX denoising and frame generation work with one video or Solo. Eligible frame generation targets 60 fps. Denoising and frame generation run before upscaling and HDR.
+- Both options start off and need compatible hardware and separately supplied runtime libraries. The portable ZIP does not bundle NVIDIA VFX or CUDA.
+
+### Compatibility
+
+- Back up settings before upgrading. Version 2.0.0 reads 1.8.0 settings and writes **QCONFIG 34**, which 1.8.0 cannot read. Video sets and visual presets stay at **QSETS 1** and **QSTYLE 4**.
+- The previous global Favorites filter does not carry over to individual folders. Turn it on in the folders where you want it.
+
 ## 1.8.0 (2026-12-09)
 
 This release adds what other Emby clients have and QuadDeck lacked: played
