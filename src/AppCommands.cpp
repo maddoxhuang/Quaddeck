@@ -256,6 +256,7 @@ void App::clearPaneMenuSnapshot() {
 namespace {
 
 constexpr const wchar_t* kVideoChanged = L"The video changed while the menu was open; choose again";
+constexpr const wchar_t* kVideoOpening = L"The video is still opening; choose again once it plays";
 
 // The menu's lines about the one video it was opened on, other than those
 // that keep what they listed themselves: its subtitles, audio tracks and
@@ -301,6 +302,14 @@ void App::runPaneMenuCommand(const PaneMenuSnapshot& snapshot, unsigned command,
             return;
         }
         pane = static_cast<int>(*now);
+        // While its server is asked for it again it has no source, and these
+        // have nothing to act on.
+        const bool held = command == CmdTogglePanePause || command == CmdResetPaneOffset;
+        const bool sound = command == CmdAudioEarlier || command == CmdAudioLater || command == CmdAudioDelayReset;
+        if ((held && !sources_[*now]) || (sound && !paneLogicallyLoaded(*now))) {
+            showNotice(kVideoOpening);
+            return;
+        }
     }
     subtitleMenuOptions_ = snapshot.subtitleOptions;
     subtitleMenuPane_ = snapshot.subtitlePane;
@@ -602,6 +611,15 @@ void App::handleContextCommand(unsigned command, int pane) {
             soloPane_ = -1;
             soloAudioFollow();
             layoutHoverControls();
+        } else {
+            // One of the three or five has no source while its server is
+            // asked for it again: this one, or another.
+            for (std::size_t each = 0; each < active.size(); ++each) {
+                if (active[each] || paths_[each].empty()) continue;
+                const bool its = !active[static_cast<std::size_t>(pane)];
+                showNotice(its ? kVideoOpening : L"Another video is still opening; choose again once it plays");
+                break;
+            }
         }
     }
     else if (command >= CmdLayoutGrid && command <= CmdLayoutLandscape) {
