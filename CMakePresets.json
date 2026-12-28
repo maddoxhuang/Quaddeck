@@ -4,6 +4,7 @@
     {
       "name": "windows-release",
       "displayName": "Windows x64 Release",
+      "description": "Configure QuadDeck for Visual Studio 2022 with the x64-windows vcpkg triplet.",
       "generator": "Visual Studio 17 2022",
       "binaryDir": "${sourceDir}/build/windows",
       "architecture": "x64",
