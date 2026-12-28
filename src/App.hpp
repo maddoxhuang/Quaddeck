@@ -98,6 +98,11 @@ private:
     // or a single video, changes nothing.
     void soloVideoAt(std::size_t position);
     void showAllVideos();
+    // While the sound follows Solo (soloAudio_), makes the video now alone
+    // the only one heard, and back in the grid puts back what was heard
+    // before the first one alone (soloAudioMask). Called wherever soloPane_
+    // comes to name another video or none.
+    void soloAudioFollow();
     // Among several videos: the next one alone (`direction` 1) or the
     // previous (-1), by place, round from the last to the first; from the
     // grid the first or the last (soloStepPosition). Never the grid.
@@ -1937,6 +1942,10 @@ private:
     // 0 puts every video's delay back to none.
     void nudgeAllAudioDelay(int milliseconds);
     void setPitchCorrection(bool on);
+    // F5 > Audio's "Sound follows Solo". Turned on beside a video already
+    // alone, that video takes the sound at once; turned off, the sound
+    // stays where it is and nothing is put back later.
+    void setSoloAudio(bool on);
     // The pane the audio keys act on, -1 for none.
     int audioKeyPane() const;
     int paneAudioTrack(std::size_t pane) const;
@@ -2242,6 +2251,11 @@ private:
     double masterLoopA_{};
     double masterLoopB_{};
     unsigned audioMask_{1};
+    // Whether a video shown alone among several becomes the one heard
+    // (AppSettings::soloAudio), and what was heard before it did. Not
+    // saved: a new deck or session forgets it.
+    bool soloAudio_{};
+    SoloAudioMemory soloAudioMemory_;
     int soloPane_{-1};
     LayoutMode layoutMode_{LayoutMode::Grid2x2};
     DecodeMode decodeMode_{DecodeMode::Automatic};

@@ -118,6 +118,8 @@ bool App::applyStyle(const StyleState& state) {
     controlsLastInteraction_ = GetTickCount64();
     paneViews_ = state.paneViews;
     aloneView_ = state.aloneView;
+    // Solo is left above: what was heard before it is heard again.
+    soloAudioFollow();
     setControlsVisible(true);
     layoutHoverControls();
     updateHoverControls();
@@ -161,6 +163,7 @@ AppSettings App::captureAppSettings() const {
     state.progressLine = progressLine_;
     state.remainingTime = remainingTime_;
     state.seekThumbnails = seekThumbnails_;
+    state.soloAudio = soloAudio_;
     state.subtitles = subtitleSettings_;
     state.keys = keyBindings_;
     state.style = captureStyle();
@@ -330,6 +333,7 @@ bool App::loadAppSettings() {
     progressLine_ = state.progressLine;
     remainingTime_ = state.remainingTime;
     seekThumbnails_ = state.seekThumbnails;
+    soloAudio_ = state.soloAudio;
     subtitleSettings_ = clampSubtitleSettings(state.subtitles);
     keyBindings_ = state.keys;
     decodeMode_ = state.decode;
@@ -416,8 +420,10 @@ void App::applySession(const SessionState& state) {
     // of the timing that maps it is replaced.
     for (std::size_t pane = 0; pane < sources_.size(); ++pane) embyReport(pane, "stopped");
     // These are transient choices from the old deck, not part of QDECK.
-    // In particular, an old Solo must not hide the newly restored layout.
+    // In particular, an old Solo must not hide the newly restored layout,
+    // nor put back the sound heard before it over the session's own.
     soloPane_ = -1;
+    soloAudioMemory_ = {};
     hoverPane_ = -1;
     lastPointerPane_ = -1;
     retireAllSources();

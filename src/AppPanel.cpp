@@ -1700,6 +1700,9 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
     case SettingId::AudioPitch:
         setPitchCorrection(!audioSettings_.pitchCorrection);
         break;
+    case SettingId::AudioSolo:
+        setSoloAudio(!soloAudio_);
+        break;
     case SettingId::AudioLanguage:
         if (hit.part >= 0 && hit.part < kAudioLanguageCount) setAudioLanguage(static_cast<AudioLanguage>(hit.part));
         break;

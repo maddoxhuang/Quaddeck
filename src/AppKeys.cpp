@@ -194,7 +194,7 @@ void App::runKeyAction(KeyAction action) {
     case KeyAction::Fullscreen: toggleFullscreen(); break;
     case KeyAction::Back:
         if (settingsOpen_) closeSettingsPanel();
-        else if (soloPane_ >= 0) { soloPane_ = -1; layoutHoverControls(); }
+        else if (soloPane_ >= 0) { soloPane_ = -1; soloAudioFollow(); layoutHoverControls(); }
         else if (fullscreen_) toggleFullscreen();
         break;
     case KeyAction::Settings: toggleSettingsPanel(); break;

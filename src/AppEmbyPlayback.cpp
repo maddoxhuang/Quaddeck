@@ -52,7 +52,12 @@ std::size_t App::embyPlaybackTarget() const {
 void App::embySelectTarget(std::size_t pane) {
     if (pane >= kMaxPanes) return;
     embyTargetPane_ = static_cast<int>(pane);
-    if (soloPane_ >= 0) soloPane_ = static_cast<int>(pane);
+    // Only when the video alone changes: a click on the one alone selects
+    // it again, and must not take back a sound chosen by hand.
+    if (soloPane_ >= 0 && soloPane_ != static_cast<int>(pane)) {
+        soloPane_ = static_cast<int>(pane);
+        soloAudioFollow();
+    }
     controlsLastInteraction_ = GetTickCount64();
     setControlsVisible(true);
 }
@@ -214,8 +219,13 @@ void App::embyPlayItem(const emby::Item& entry, std::size_t pane, bool fromBegin
     if (add) setAudioMask(audioMask_ & ~(1U << pane));
     else if (emptyDeck) setAudioMask(1U << pane);
     if (emptyDeck && !deviceRecoveryPending_) clock_.play();
+    // Add leaves Solo before its video is selected: selecting moves the
+    // video alone, and while the sound follows Solo that would be heard.
+    if (add) {
+        soloPane_ = -1;
+        soloAudioFollow();
+    }
     if (selectTarget) embySelectTarget(pane);
-    if (add) soloPane_ = -1;
     showNotice(L"V" + std::to_wstring(positionForPane(pane) + 1) + L": " + utf8ToWideText(emby::displayTitle(entry)) +
         (add ? L" · muted" : L"") + (startPlaying ? L"" : L" · paused with all panes"));
     layoutHoverControls();

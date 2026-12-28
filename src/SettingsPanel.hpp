@@ -176,12 +176,14 @@ enum class SettingId {
     ShortcutKey,
     ShortcutCommand,
     // The Audio tab's own rows (AppAudio.cpp): the output and its speakers,
-    // how loud it may go, every video's delay; the effects; the equalizer,
-    // whose bands are EqualizerBand rows (`param` the band, -1 the preamp);
-    // and a video's track and timing (`param` its place on the screen).
+    // how loud it may go, whether the sound follows the video shown alone,
+    // every video's delay; the effects; the equalizer, whose bands are
+    // EqualizerBand rows (`param` the band, -1 the preamp); and a video's
+    // track and timing (`param` its place on the screen).
     AudioDevice,
     AudioSpeakers,
     AudioMaxVolume,
+    AudioSolo,
     AudioDelayAll,
     AudioNormalize,
     AudioNightMode,

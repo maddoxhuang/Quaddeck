@@ -281,6 +281,39 @@ inline int paneShownAlone(const PaneArray<bool>& active, int solo) {
     return alone;
 }
 
+// While the sound follows Solo: what was heard when a video was first shown
+// alone, to be heard again in the grid, and the video the sound was moved
+// to last.
+struct SoloAudioMemory {
+    bool kept{};
+    unsigned before{};
+    int pane{-1};
+    bool operator==(const SoloAudioMemory&) const = default;
+};
+
+// The videos heard once `solo` is the one shown alone among several, or
+// none is (-1, the grid), given the ones heard until then (`mask`) and the
+// panes with a video (`loaded`). While the sound follows Solo the video
+// alone is the only one heard, and what was heard before the first one
+// alone is remembered -- only its loaded panes, so nothing opened in an
+// empty one later is heard for it. Back in the grid that is heard again,
+// unless the sound is no longer the one following left: chosen by hand, or
+// handed on at a video's end, it stays. Without the switch nothing changes
+// and nothing is remembered.
+inline unsigned soloAudioMask(bool follow, int solo, unsigned mask, unsigned loaded, SoloAudioMemory& memory) {
+    const bool alone = solo >= 0 && solo < static_cast<int>(kMaxPanes);
+    if (!follow || !alone) {
+        const bool untouched = memory.kept && mask == (1U << memory.pane);
+        const unsigned heard = follow && untouched ? memory.before : mask;
+        memory = {};
+        return heard;
+    }
+    if (!memory.kept) memory.before = mask & loaded;
+    memory.kept = true;
+    memory.pane = solo;
+    return 1U << solo;
+}
+
 // The views the panes are drawn with. The picture alone in the window wears
 // the one view of a video alone, whichever pane it is; panes that share the
 // window wear their own, so a choice made in one never shows in the other.

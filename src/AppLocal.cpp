@@ -703,11 +703,14 @@ void App::localPlayItem(const std::wstring& path, const std::vector<LocalEntry>&
     seekPaneTo(pane, 0.0, true);
     if (!add && emptyDeck) setAudioMask(1U << pane);
     if (emptyDeck && !deviceRecoveryPending_) clock_.play();
-    if (selectTarget) embySelectTarget(pane);
+    // Add leaves Solo before its video is selected: selecting moves the
+    // video alone, and while the sound follows Solo that would be heard.
     if (add) {
         soloPane_ = -1;
-        expandedPane_ = retainedExpandedPane(expandedPane_, activePanes());
+        soloAudioFollow();
     }
+    if (selectTarget) embySelectTarget(pane);
+    if (add) expandedPane_ = retainedExpandedPane(expandedPane_, activePanes());
     showNotice(L"V" + std::to_wstring(positionForPane(pane) + 1) + L": " + localFileName(file) +
                (add ? L" \x2014 muted" : L"") + (startPlaying ? L"" : L" \x2014 paused with all panes"));
     layoutHoverControls();
@@ -779,7 +782,10 @@ int App::externalLocalPane(const std::wstring& path) const {
 
 void App::focusExternalPane(std::size_t pane) {
     if (pane >= kMaxPanes) return;
-    if (soloPane_ >= 0 && soloPane_ != static_cast<int>(pane)) soloPane_ = -1;
+    if (soloPane_ >= 0 && soloPane_ != static_cast<int>(pane)) {
+        soloPane_ = -1;
+        soloAudioFollow();
+    }
     if (expandedPane_ >= 0 && expandedPane_ != static_cast<int>(pane)) expandedPane_ = -1;
     embySelectTarget(pane);
     lastPointerPane_ = static_cast<int>(pane);

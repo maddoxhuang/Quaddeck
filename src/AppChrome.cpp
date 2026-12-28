@@ -1303,6 +1303,7 @@ void App::toggleSolo(int pane) {
     soloPane_ = soloPane_ == pane ? -1 : pane;
     // The video shown alone is the one the keys are for (soloVideoAt).
     if (soloPane_ >= 0) embyTargetPane_ = soloPane_;
+    soloAudioFollow();
     showNotice(soloPane_ >= 0
         ? L"Solo V" + std::to_wstring(positionForPane(static_cast<std::size_t>(pane)) + 1)
         : L"Back to grid");
@@ -1329,12 +1330,23 @@ void App::soloVideoAt(std::size_t position) {
     // Home and Page Down moved the hidden one that was selected before. Not
     // embySelectTarget, which brings the controls up.
     embyTargetPane_ = pane;
+    soloAudioFollow();
     showNotice(L"Solo V" + std::to_wstring(position + 1));
+}
+
+void App::soloAudioFollow() {
+    unsigned loaded = 0;
+    for (std::size_t pane = 0; pane < kMaxPanes; ++pane) {
+        if (paneLogicallyLoaded(pane)) loaded |= 1U << pane;
+    }
+    const unsigned mask = soloAudioMask(soloAudio_, soloPane_, audioMask_, loaded, soloAudioMemory_);
+    if (mask != audioMask_) setAudioMask(mask);
 }
 
 void App::showAllVideos() {
     if (soloPane_ < 0) return;
     soloPane_ = -1;
+    soloAudioFollow();
     showNotice(L"Back to grid");
 }
 

@@ -66,6 +66,8 @@ void App::loadFiles(const std::vector<std::wstring>& files) {
     clearMasterLoop();
 
     const std::size_t count = std::min<std::size_t>(kMaxPanes, files.size());
+    // A new deck: what the old one's Solo was to put back is not its.
+    soloAudioMemory_ = {};
     audioMask_ &= count >= kMaxPanes ? kAllPaneMask : ((1U << count) - 1U);
     if (audioMask_ == 0 && count > 0) audioMask_ = 1U;
     for (std::size_t index = 0; index < count; ++index) {
@@ -816,14 +818,22 @@ void App::closePane(std::size_t pane) {
     lastVideoMappedTimes_[pane] = -1.0;
     sourceInitialAlignmentPending_[pane] = false;
     sourceProvisionalTargets_[pane] = 0.0;
-    if (soloPane_ == static_cast<int>(pane)) soloPane_ = -1;
+    // What was heard before the sound followed a video alone no longer has
+    // this one; and with the one alone closed, the rest of it is heard
+    // again, through the mask set below.
+    soloAudioMemory_.before &= ~(1U << pane);
+    unsigned heard = audioMask_;
+    if (soloPane_ == static_cast<int>(pane)) {
+        soloPane_ = -1;
+        heard = soloAudioMask(soloAudio_, -1, audioMask_, 0U, soloAudioMemory_);
+    }
     // The last video gone, the loop set over the deck's time goes with it:
     // kept, it sent the clock back under whatever was opened next, which
     // then never started.
     if (!anyPaneLoaded()) clearMasterLoop();
     const auto activeAfterClose = activePanes();
     expandedPane_ = retainedExpandedPane(expandedPane_, activeAfterClose);
-    unsigned newMask = audioMask_ & ~(1U << pane);
+    unsigned newMask = heard & ~(1U << pane);
     if (newMask == 0 && !wasEmbyDeck) {
         for (std::size_t index = 0; index < sources_.size(); ++index) {
             if (paneLogicallyLoaded(index)) { newMask = 1U << index; break; }

@@ -279,6 +279,14 @@ void App::nudgeAllAudioDelay(int milliseconds) {
     scheduleAppSettingsSave();
 }
 
+void App::setSoloAudio(bool on) {
+    if (soloAudio_ == on) return;
+    soloAudio_ = on;
+    soloAudioFollow();
+    showNotice(on ? L"Sound follows Solo: on" : L"Sound follows Solo: off");
+    scheduleAppSettingsSave();
+}
+
 void App::setPitchCorrection(bool on) {
     if (audioSettings_.pitchCorrection == on) return;
     audioSettings_.pitchCorrection = on;
@@ -619,6 +627,9 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows, int chosenVideo) 
     rows.back().slider01 = static_cast<float>(audioSettings_.maxVolume - kAudioMaxVolumeLeast) /
                            static_cast<float>(kAudioMaxVolumeMost - kAudioMaxVolumeLeast);
     rows.back().hint = L"From 100% to 200%. Past 100% the sound is amplified, and a limiter keeps it from clipping.";
+    add.toggle(SettingId::AudioSolo, -1, L"Sound follows Solo", soloAudio_);
+    rows.back().hint = L"Among several videos, the one shown alone becomes the only one heard; back in the grid, "
+                       L"what was heard before is heard again.";
 
     // A video's own, on a card under its tag: whether it is heard, how
     // loud, which of its tracks and how late against its picture. One card

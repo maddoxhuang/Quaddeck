@@ -103,6 +103,8 @@ struct AppSettings {
     SeekMode seek{SeekMode::Linked};
     bool repeatAll{true};
     unsigned audioMask{1};
+    // Whether a video shown alone among several (Solo) becomes the one heard.
+    bool soloAudio{};
     PaneArray<bool> paneRepeat{};
     // Up to the audio's maxVolume over 100.
     float volume{1.0F};
@@ -227,7 +229,9 @@ inline bool readStyle(std::wistream& input, StyleState& state) {
 // shown as All videos while each folder keeps its own, the most recent
 // first, named as 30 names them. The switch is still the `foldersorts`
 // line's.
-inline constexpr int kAppSettingsVersion = 31;
+// 32 adds the `soloaudio` line: whether a video shown alone among several
+// becomes the one heard.
+inline constexpr int kAppSettingsVersion = 32;
 
 // The keys of the actions whose keys differ from their defaults, as
 // keyBindingsFrom takes them; nothing for keys that are not a table.
@@ -339,6 +343,7 @@ inline bool writeAppSettings(std::wostream& output, const AppSettings& state) {
     }
     output << L"folderflats " << state.folderFlats.keys.size() << L'\n';
     for (const auto& key : state.folderFlats.keys) output << L"folderflat " << utf8ToWideText(key) << L'\n';
+    output << L"soloaudio " << state.soloAudio << L'\n';
     return writeStyle(output, state.style);
 }
 
@@ -365,6 +370,7 @@ inline bool readAppSettings(std::wistream& input, AppSettings& state) {
     state.progressLine = false;
     state.remainingTime = false;
     state.seekThumbnails = true;
+    state.soloAudio = false;
     state.audio = AudioSettings{};
     state.video = VideoOutputSettings{};
     state.keys = defaultKeyBindings();
@@ -611,6 +617,10 @@ inline bool readAppSettings(std::wistream& input, AppSettings& state) {
         // A key or a folder twice that this build would not write.
         if (!validateFolderFlats(flats)) return false;
         state.folderFlats = std::move(flats);
+    }
+    // Older files predate the switch: the sound stays where it was chosen.
+    if (version >= 32) {
+        if (!(input >> key) || key != L"soloaudio" || !(input >> state.soloAudio)) return false;
     }
     if (!readStyle(input, state.style) || !std::isfinite(state.volume)) return false;
     state.decode = static_cast<DecodeMode>(std::clamp(decode, 0, 2));

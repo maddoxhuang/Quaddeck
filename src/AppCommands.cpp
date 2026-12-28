@@ -540,6 +540,7 @@ void App::handleContextCommand(unsigned command, int pane) {
                 layoutMode_ = LayoutMode::PortraitStack;
             }
             soloPane_ = -1;
+            soloAudioFollow();
             layoutHoverControls();
         }
     }
@@ -951,6 +952,7 @@ bool App::severalPanesLoaded() const {
 void App::chooseLayout(LayoutMode mode) {
     layoutMode_ = mode;
     soloPane_ = -1;
+    soloAudioFollow();
     showNotice(L"Layout: " + std::wstring(layoutModeName(mode)));
     scheduleAppSettingsSave();
 }
