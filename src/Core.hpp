@@ -34,8 +34,10 @@ enum class LayoutMode {
 };
 // Auto layout normally discovers the one portrait/landscape focus from the
 // current media. App can lock that decision after the set has settled so
-// replacing a file does not unexpectedly move every visible pane.
-enum class AutoLayoutFocus { Dynamic, None, Tall, Wide };
+// replacing a file does not unexpectedly move every visible pane. Row is the
+// decision for three to five sources that are all portrait: no focus, every
+// one side by side.
+enum class AutoLayoutFocus { Dynamic, None, Tall, Wide, Row };
 enum class DecodeMode { Automatic, Hardware, Software };
 enum class ShaderPreset { Normal, Sharpen, Grayscale, Invert, SmartVibrancePlus };
 enum class SeekMode { Linked, Independent };
@@ -1083,15 +1085,44 @@ inline PaneArray<RectF> activeLayoutCells(
         }
         return cells;
     }
-    const bool oneRow = mode == LayoutMode::SideBySide ||
-                        (mode == LayoutMode::Grid2x2 && count <= 2);
-    if (oneRow) {
+    const auto placeOneRow = [&] {
         const float itemWidth = width / static_cast<float>(count);
         for (std::size_t item = 0; item < count; ++item) {
             const float left = itemWidth * static_cast<float>(item);
             const float right = item + 1 == count ? width : left + itemWidth;
             cells[static_cast<std::size_t>(panes[item])] = {left, 0, right - left, height};
         }
+    };
+    const bool oneRow = mode == LayoutMode::SideBySide ||
+                        (mode == LayoutMode::Grid2x2 && count <= 2);
+    if (oneRow) {
+        // Auto does not halve the window between one portrait and one
+        // landscape: the portrait gets the width it fills at full height, no
+        // more than half and no less than a fifth, and the landscape the
+        // rest. Each keeps its side. A kept decision names the tall pane,
+        // which is as wide as a 9:16 picture while its own shape is not one.
+        int tall = -1;
+        if (mode == LayoutMode::Grid2x2 && count == 2) {
+            const float first = aspectRatios[static_cast<std::size_t>(panes[0])];
+            const float second = aspectRatios[static_cast<std::size_t>(panes[1])];
+            if (autoFocus == AutoLayoutFocus::Tall) {
+                if (autoFocusPane == panes[0] || autoFocusPane == panes[1]) tall = autoFocusPane;
+            } else if (autoFocus == AutoLayoutFocus::Dynamic && first > 0.0F && second > 0.0F &&
+                       (first < 0.90F) != (second < 0.90F)) {
+                tall = first < 0.90F ? panes[0] : panes[1];
+            }
+        }
+        if (tall < 0) {
+            placeOneRow();
+            return cells;
+        }
+        const float shape = aspectRatios[static_cast<std::size_t>(tall)];
+        const float tallWidth = std::clamp(
+            std::round(height * (shape > 0.0F && shape < 0.90F ? shape : 9.0F / 16.0F)),
+            width * 0.20F, width * 0.50F);
+        const float split = tall == panes[0] ? tallWidth : width - tallWidth;
+        cells[static_cast<std::size_t>(panes[0])] = {0, 0, split, height};
+        cells[static_cast<std::size_t>(panes[1])] = {split, 0, width - split, height};
         return cells;
     }
     int portraitFocus = -1;
@@ -1117,6 +1148,15 @@ inline PaneArray<RectF> activeLayoutCells(
     bool tallFocus = mode == LayoutMode::PortraitStack;
     bool wideFocus = mode == LayoutMode::LandscapePair;
     if (mode == LayoutMode::Grid2x2 && !explicitFocus) {
+        // Three to five portraits, and nothing else, stand side by side: the
+        // grids below would give each of them a cell wider than it is tall.
+        // A pane the viewer made the large one comes before this.
+        if (autoFocus == AutoLayoutFocus::Row ||
+            (autoFocus == AutoLayoutFocus::Dynamic &&
+             portraitCount == static_cast<int>(count))) {
+            placeOneRow();
+            return cells;
+        }
         const bool lockedFocus = autoFocusPane >= 0 &&
                                  autoFocusPane < static_cast<int>(kMaxPanes) &&
                                  active[static_cast<std::size_t>(autoFocusPane)];

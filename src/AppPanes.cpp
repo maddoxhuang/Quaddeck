@@ -662,33 +662,51 @@ void App::refreshAutoLayoutFocus(const PaneArray<float>& aspects) {
         autoLayoutFocusPane_ = -1;
         changed = true;
     }
-    if (autoLayoutFocus_ == AutoLayoutFocus::Dynamic) {
-        int activeCount = 0;
-        int portraitCount = 0;
-        int landscapeCount = 0;
-        int portraitPane = -1;
-        int landscapePane = -1;
-        bool allAspectsKnown = true;
-        for (std::size_t pane = 0; pane < active.size(); ++pane) {
-            if (!active[pane]) continue;
-            ++activeCount;
-            if (aspects[pane] <= 0.0F) {
-                allAspectsKnown = false;
-                continue;
-            }
-            if (aspects[pane] < 0.90F) {
-                ++portraitCount;
-                portraitPane = static_cast<int>(pane);
-            } else {
-                ++landscapeCount;
-                landscapePane = static_cast<int>(pane);
+    int activeCount = 0;
+    int portraitCount = 0;
+    int landscapeCount = 0;
+    int portraitPane = -1;
+    int landscapePane = -1;
+    bool allAspectsKnown = true;
+    for (std::size_t pane = 0; pane < active.size(); ++pane) {
+        if (!active[pane]) continue;
+        ++activeCount;
+        if (aspects[pane] <= 0.0F) {
+            allAspectsKnown = false;
+            continue;
+        }
+        if (aspects[pane] < 0.90F) {
+            ++portraitCount;
+            portraitPane = static_cast<int>(pane);
+        } else {
+            ++landscapeCount;
+            landscapePane = static_cast<int>(pane);
+        }
+    }
+    if (activeCount == 2) {
+        // Two videos keep their sides whatever they are, so which of them is
+        // the narrow one is decided again whenever both shapes are known: a
+        // list playing on beside another video is not left in a cell shaped
+        // for the file before. While one is still opening, the last decision
+        // stands, so the cells do not go to halves and back at every file.
+        if (allAspectsKnown) {
+            const bool pair = portraitCount == 1;
+            const AutoLayoutFocus focus = pair ? AutoLayoutFocus::Tall : AutoLayoutFocus::None;
+            const int focusPane = pair ? portraitPane : -1;
+            if (focus != autoLayoutFocus_ || focusPane != autoLayoutFocusPane_) {
+                autoLayoutFocus_ = focus;
+                autoLayoutFocusPane_ = focusPane;
+                changed = true;
             }
         }
+    } else if (autoLayoutFocus_ == AutoLayoutFocus::Dynamic) {
         if (activeCount < 3) {
             autoLayoutFocus_ = AutoLayoutFocus::None;
             changed = true;
         } else if (allAspectsKnown) {
-            if (portraitCount == 1) {
+            if (portraitCount == activeCount) {
+                autoLayoutFocus_ = AutoLayoutFocus::Row;
+            } else if (portraitCount == 1) {
                 autoLayoutFocus_ = AutoLayoutFocus::Tall;
                 autoLayoutFocusPane_ = portraitPane;
             } else if (landscapeCount == 1) {
