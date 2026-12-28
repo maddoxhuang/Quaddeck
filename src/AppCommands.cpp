@@ -76,11 +76,6 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
         menu.option(CmdClosePane, L"Close video", false, {}, loaded);
         appendEmbyFavoriteMenu(menu, index);
         appendEmbyDeleteMenu(menu, index);
-        menu.check(CmdSelectAudio, L"Output this audio", audioPaneEnabled(index),
-                   shortcut(audioKeyAction(positionForPane(index))), loaded);
-        menu.check(CmdPaneMute, L"Mute this video", audio_.paneMuted(index), {}, loaded);
-        menu.check(CmdTogglePanePause, L"Pause this video", sources_[index] && sourcePaused_[index], {},
-                   sources_[index] != nullptr);
         const bool onlyVideo = singleLoadedPane() == pane;
         menu.check(CmdTogglePaneRepeat,
                    onlyVideo ? L"Repeat this video"
@@ -92,15 +87,6 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
         if (severalPanesLoaded()) {
             menu.check(CmdToggleSolo, L"Solo this video", soloPane_ == pane,
                        shortcut(soloKeyAction(positionForPane(index))), loaded);
-        }
-        menu.option(CmdResetPaneOffset, L"Reset this video's offset", false, {},
-                    sources_[index] && paneOffsetSeconds(index) != 0.0);
-        const auto active = activePanes();
-        const auto activeCount = static_cast<std::size_t>(
-            std::count(active.begin(), active.end(), true));
-        if (supportsExpandedPaneCount(activeCount)) {
-            // On, the arrangement gives this video the focus; off, it chooses.
-            menu.check(CmdToggleExpanded, L"Make this video the focus", expandedPane_ == pane);
         }
         menu.separator();
 
@@ -129,9 +115,6 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
         PanelMenu audioTracks;
         const std::size_t listedTracks = appendAudioTrackMenu(audioTracks, index);
         menu.submenu(L"Audio track", std::move(audioTracks), listedTracks > 1);
-        PanelMenu audioSync;
-        appendPaneAudioSyncMenu(audioSync, index);
-        menu.submenu(L"Audio sync", std::move(audioSync), loaded);
         // Never greyed: with nothing on offer it is still where a subtitle
         // file is loaded from.
         PanelMenu subtitles;
@@ -141,18 +124,36 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
         PanelMenu chapters;
         if (appendChapterMenu(chapters, index)) menu.submenu(L"Chapters", std::move(chapters));
 
-        PanelMenu paneLoop;
+        // The rest about this video in one card, so that the menu fits its
+        // window: its sound, pause and offset, its sound's timing, its own
+        // loop. What a narrow video's strip gives up first -- Repeat, Solo,
+        // Close, Subtitles -- stays a step nearer, in the menu itself.
+        PanelMenu more;
+        more.check(CmdSelectAudio, L"Output this audio", audioPaneEnabled(index),
+                   shortcut(audioKeyAction(positionForPane(index))), loaded);
+        const bool muted = audio_.paneMuted(index);
+        more.check(CmdPaneMute, L"Mute this video", muted, {}, loaded);
+        more.check(CmdTogglePanePause, L"Pause this video", sources_[index] && sourcePaused_[index], {},
+                   sources_[index] != nullptr);
+        more.option(CmdResetPaneOffset, L"Reset this video's offset", false, {},
+                    sources_[index] && paneOffsetSeconds(index) != 0.0);
+        more.separator();
+        appendPaneAudioSyncMenu(more, index);
+        more.separator();
         const double paneDuration = sources_[index] ? sources_[index]->duration() : 0.0;
         // Among F6 and Emby videos the loop keys are the selected video's.
         const bool keyed = perPaneTimelines() && commandPane() == pane;
         const auto key = [&](KeyAction action) { return keyed ? shortcut(action) : std::wstring(); };
-        paneLoop.option(CmdPaneLoopSetA, L"Set A at current video time  (loops to the end until B is set)", false,
-                        key(KeyAction::LoopA))
+        more.option(CmdPaneLoopSetA, L"Set A at current video time  (loops to the end until B is set)", false,
+                    key(KeyAction::LoopA))
             .option(CmdPaneLoopSetB, L"Set B at current video time", false, key(KeyAction::LoopB))
             .check(CmdPaneLoopToggle, L"Enable A-B loop", sourceLoopEnabled_[index], key(KeyAction::LoopToggle),
                    loopArmed(sourceLoopA_[index], sourceLoopB_[index], paneDuration))
             .option(CmdPaneLoopClear, L"Clear A-B loop");
-        menu.submenu(L"This video A-B loop", std::move(paneLoop));
+        // A video muted by that switch has its speaker lit and its volume as
+        // set on the picture, and is silent. The switch is in the card, so the
+        // line that opens it says why.
+        menu.submenu(muted ? L"More for this video  (muted)" : L"More for this video", std::move(more));
         menu.separator();
     }
 
@@ -190,6 +191,14 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
         // states -- decoder, shader, presets -- stay in the sheet.
         PanelMenu arrangement;
         appendLayoutMenu(arrangement);
+        const auto active = activePanes();
+        const auto activeCount = static_cast<std::size_t>(
+            std::count(active.begin(), active.end(), true));
+        if (pane >= 0 && supportsExpandedPaneCount(activeCount)) {
+            // On, the arrangement gives this video the focus; off, it chooses.
+            // Only here: the bar's own arrangement menu is about no one video.
+            arrangement.separator().check(CmdToggleExpanded, L"Make this video the focus", expandedPane_ == pane);
+        }
         menu.submenu(L"Arrangement", std::move(arrangement));
         PanelMenu seekBars;
         appendSeekModeMenu(seekBars);
@@ -1348,8 +1357,8 @@ bool App::masterLoopRuns() const {
 // Emby videos none is shared: the clock ran on through whatever each pane
 // played before, and sent back from B to A it left a video opened since
 // before its own start, black and silent, never to end. There the keys are
-// the selected video's own loop, in its own time, as "This video A-B loop"
-// in its menu is.
+// the selected video's own loop, in its own time, as the loop lines of
+// "More for this video" in its menu are.
 void App::runLoopKey(KeyAction action) {
     if (!perPaneTimelines()) {
         if (action == KeyAction::LoopA) setMasterLoopA(clock_.position());
