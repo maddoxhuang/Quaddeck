@@ -1,5 +1,6 @@
 # Keep line endings consistent across development environments.
 * text=auto eol=lf
 
+# Preserve the bytes of Windows icons and PNG artwork during checkout.
 *.ico binary
 *.png binary
