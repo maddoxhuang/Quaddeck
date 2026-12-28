@@ -2552,8 +2552,7 @@ private:
     void updateAutoHideControls();
     void updateAutoHideControls(POINT cursor);
     void setControlsVisible(bool visible);
-    // The picture's menu (its contents are ARCHITECTURE.md's inventory),
-    // for a pane or, at -1, for none.
+    // Show the picture menu for a pane, or pass -1 when no pane is selected.
     void showContextMenu(int pane, WindowMenuAnchor anchor);
     void handleContextCommand(unsigned command, int pane);
     void saveStyleDialog();

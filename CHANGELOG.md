@@ -1,6 +1,6 @@
 # QuadDeck changelog
 
-Public releases start at 1.0.0. See [README.md](README.md) for current usage and [ARCHITECTURE.md](ARCHITECTURE.md) for implementation and file-format details.
+Public releases start at 1.0.0. See [README.md](README.md) for current usage and upgrade instructions.
 
 ## 2.0.0 (2026-12-29)
 
