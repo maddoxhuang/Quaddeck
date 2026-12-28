@@ -73,7 +73,7 @@ enum class KeyAction : std::uint8_t {
     SortName, SortSize, SortDate, SortLength, SortRandom, SortReleased, SortPlayed, SortUpdated,
     VideoSets, AddVideoSet,
     SubtitlesToggle, SubtitleNext, SubtitleLoad, SubtitleEarlier, SubtitleLater, SubtitleTimingReset,
-    SubtitleBigger, SubtitleSmaller, SubtitleRaise, SubtitleLower, SubtitlePlaceReset,
+    SubtitleBigger, SubtitleSmaller, SubtitleRaise, SubtitleLower, SubtitlePlaceReset, SubtitleBrowser,
     // In LayoutMode's order, as the Arrangement menu lists them.
     ArrangeAutomatic, ArrangeOneRow, ArrangeTwoRows, ArrangeOneColumn, ArrangePortrait, ArrangeLandscape,
     // One video alone (Solo), by its place on the screen; every video again;
@@ -209,6 +209,8 @@ inline constexpr std::array<KeyActionInfo, kKeyActionCount> kActions{{
     {KeyAction::SubtitleLower, "subtitle-lower", L"Lower subtitles", KeyGroup::Subtitles, true, {alt(kVkDown)}},
     {KeyAction::SubtitlePlaceReset, "subtitle-place-reset", L"Subtitles in place", KeyGroup::Subtitles, false,
      {alt(kVkHome)}},
+    // PotPlayer's key for its own: every line of the subtitle, on the sheet.
+    {KeyAction::SubtitleBrowser, "subtitle-browser", L"Subtitle browser", KeyGroup::Subtitles, false, {alt('E')}},
     // Named as the Arrangement menu names them; Alt with the menu's place.
     {KeyAction::ArrangeAutomatic, "arrange-automatic", L"Automatic", KeyGroup::Arrangement, false, {alt('1')}},
     {KeyAction::ArrangeOneRow, "arrange-one-row", L"One row", KeyGroup::Arrangement, false, {alt('2')}},

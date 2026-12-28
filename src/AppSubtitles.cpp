@@ -668,6 +668,7 @@ void App::loadSubtitleDialog(std::size_t pane) {
 // The viewer's choices
 
 int App::subtitlePane() const {
+    if (subtitleBrowserShown()) return subtitleBrowserPane();
     if (const int pane = commandPane(); pane >= 0) return pane;
     if (const int single = singleLoadedPane(); single >= 0) return single;
     int first = -1;
@@ -787,6 +788,18 @@ void App::resetSubtitleDelay(std::size_t pane) {
     if (pane >= sources_.size()) return;
     subtitleDelay_[pane] = 0.0;
     showNotice(L"Subtitles timed as their file says");
+}
+
+bool App::lineUpSubtitle(std::size_t pane, double start, double now) {
+    if (pane >= sources_.size()) return false;
+    const auto delay = subtitleDelayLiningUp(start, now, kSubtitleDelayLimit);
+    if (!delay) {
+        showNotice(L"Too far apart: subtitles move by 10 minutes at most");
+        return false;
+    }
+    subtitleDelay_[pane] = *delay;
+    showNotice(subtitleNoticeName(pane) + L" lined up  (" + signedSeconds(*delay) + L")");
+    return true;
 }
 
 void App::setSubtitleSize(float size) {
@@ -1007,6 +1020,9 @@ void App::appendSubtitleMenu(PanelMenu& menu, std::size_t pane) const {
     menu.separator();
     menu.option(CmdSubtitleCycle, L"Next subtitle", false, shortcut(KeyAction::SubtitleNext), !options.empty());
     menu.option(CmdSubtitleLoad, L"Load subtitle file...", false, shortcut(KeyAction::SubtitleLoad), loaded);
+    menu.option(CmdSubtitleBrowser, L"Subtitle browser",
+                loaded && subtitleBrowserShown() && subtitleBrowserPane() == static_cast<int>(pane),
+                shortcut(KeyAction::SubtitleBrowser), loaded);
     menu.separator();
     const bool timed = loaded && selection.kind != SubtitleKind::None;
     menu.option(CmdSubtitleEarlier, L"Earlier by 0.5 s", false, shortcut(KeyAction::SubtitleEarlier), timed);

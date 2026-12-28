@@ -236,7 +236,9 @@ inline bool readStyle(std::wistream& input, StyleState& state) {
 // becomes the one heard.
 // 33 adds the `subtitlefilter` line: whether the browsers offer to list only
 // the videos with external subtitles, and whether they do.
-inline constexpr int kAppSettingsVersion = 33;
+// 34 is 33 with the subtitle browser's key among the actions, for the reason
+// 17 was 16 with the arrangements'.
+inline constexpr int kAppSettingsVersion = 34;
 
 // The keys of the actions whose keys differ from their defaults, as
 // keyBindingsFrom takes them; nothing for keys that are not a table.

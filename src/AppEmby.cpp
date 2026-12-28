@@ -614,6 +614,7 @@ void App::embyLoadSubtitle(std::size_t pane, int streamIndex, bool converted) {
     if (pane >= embyPanes_.size() || !embyPanes_[pane]) return;
     auto& state = *embyPanes_[pane];
     state.subtitleStream = streamIndex;
+    state.subtitleFailed.reset();
     subtitles_[pane].reset();
     if (streamIndex < 0 || state.mediaSourceId.empty()) return;
     // An ASS stream is asked for as it is: the server's conversion to SRT
@@ -646,6 +647,7 @@ void App::embySubtitleArrived(std::uint64_t serial, int streamIndex, bool ass, E
     const auto found = embySubtitleWanted(serial, streamIndex);
     if (!found) return;
     if (response.status == 401) {
+        embyPanes_[*found]->subtitleFailed = SubtitleRead::Unreadable;
         embySessionExpired();
         return;
     }
@@ -678,6 +680,7 @@ void App::embySubtitleRead(std::size_t pane, int streamIndex, bool ass, Subtitle
         return;
     }
     if (!read.track) {
+        embyPanes_[pane]->subtitleFailed = read.result;
         showNotice(read.result == SubtitleRead::TooLarge ? std::wstring(L"The subtitle stream is too large (over 16 MiB)")
                    : read.result == SubtitleRead::Unreadable ? L"Subtitles unavailable: " + utf8ToWideText(error)
                                                              : L"The subtitle stream has no lines");

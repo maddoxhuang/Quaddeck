@@ -46,6 +46,7 @@ void App::openSheet() {
     // The face is chosen by the caller, which sets it right after.
     embyBrowserOpen_ = false;
     videoSetsOpen_ = false;
+    subtitleBrowserOpen_ = false;
     settingsOpen_ = true;
     controlsLastInteraction_ = GetTickCount64();
     setControlsVisible(true);
@@ -67,6 +68,10 @@ bool App::embyBrowserDocked() const {
     return embyBrowserOpen_ && anyPaneLoaded() && !embySignInPage();
 }
 
+bool App::sheetDocked() const {
+    return embyBrowserDocked() || (subtitleBrowserFace() && anyPaneLoaded());
+}
+
 float App::embyDockWidth(float clientWidth) const {
     // A quarter of the window, or as wide as its edge was dragged to; never
     // so narrow that a tile does not fit (dockedSheetWidth).
@@ -74,14 +79,14 @@ float App::embyDockWidth(float clientWidth) const {
 }
 
 float App::videoAreaWidth(float clientWidth) const {
-    if (!settingsOpen_ || !embyBrowserDocked()) return clientWidth;
+    if (!settingsOpen_ || !sheetDocked()) return clientWidth;
     return std::max(0.0F, clientWidth - embyDockWidth(clientWidth));
 }
 
 bool App::sheetEdgeAt(POINT local) const {
     // The sheet shown and docked, nothing over it, and the pointer beside
     // its edge under the caption's strip.
-    if (!sheetTakesPointer() || !embyBrowserDocked() || panelMenu_ || syncPanel_) return false;
+    if (!sheetTakesPointer() || !sheetDocked() || panelMenu_ || syncPanel_) return false;
     const OverlayRect& sheet = panelLayout_.sheet;
     const float x = static_cast<float>(local.x);
     const float y = static_cast<float>(local.y);
@@ -109,7 +114,8 @@ bool App::browserListOnCards() const {
 }
 
 float& App::sheetScrollSlot() {
-    if (!embyBrowserOpen_ && videoSetsOpen_) return videoSetsScroll_;
+    if (subtitleBrowserFace()) return subtitleBrowserScroll_;
+    if (!embyBrowserOpen_) return videoSetsScroll_;
     if (browserSource_ == BrowserSource::Emby && embyDetails_) return embyDetails_->scroll;
     return browserSource_ == BrowserSource::Local ? localListScroll_ : embyListScroll_;
 }
@@ -140,8 +146,14 @@ void App::switchSheet(int part) {
 // Signed out, the Emby side is the sign-in page, as Ctrl+E.
 void App::showSheetFace(SheetFace face) {
     controlsLastInteraction_ = GetTickCount64();
-    if (face == SheetFace::Emby) embyOpenBrowser();
-    else if (face == SheetFace::VideoSets) showVideoSets();
+    if (face == SheetFace::Emby) {
+        embyOpenBrowser();
+        return;
+    }
+    if (face == SheetFace::VideoSets) {
+        showVideoSets();
+        return;
+    }
 }
 
 void App::selectSettingsTab(SettingsTab tab) {
@@ -186,6 +198,7 @@ std::vector<PanelRow> App::buildSettingsRows(float clientWidth, std::vector<Pane
                                                       : buildEmbyRows(clientWidth, runs);
     }
     if (videoSetsOpen_) return buildVideoSetRows();
+    if (subtitleBrowserOpen_) return buildSubtitleBrowserRows(clientWidth, runs);
     return buildSettingsTabRows();
 }
 
@@ -500,7 +513,8 @@ App::ListRowMarks App::listRowMarks() const {
 }
 
 void App::fillListRow(PanelRow& row, const ListRowMarks& marks) const {
-    if (row.id == SettingId::LocalItem) fillLocalRowContent(row, marks);
+    if (row.id == SettingId::SubtitleLine) fillSubtitleLineRow(row);
+    else if (row.id == SettingId::LocalItem) fillLocalRowContent(row, marks);
     else fillEmbyRowContent(row, marks);
 }
 
@@ -530,6 +544,21 @@ std::vector<PanelRow> App::withListRuns(std::vector<PanelRow> rows, std::vector<
 // near the screen are filled again once laid out (fillListWindow), from
 // whatever their entries hold now.
 void App::composePanelRows(std::vector<PanelRow> rows, std::vector<PanelListRun> runs) {
+    // The subtitle browser's list, which ends its sheet, grows a few lines at
+    // a time while a stream is read. A bare row says only which line it is,
+    // so the new ones go behind those there are.
+    if (runs.size() == 1 && panelRuns_.size() == 1 && runs[0].id == SettingId::SubtitleLine &&
+        runs[0].entries > panelRuns_[0].entries && runs[0].at == panelRuns_[0].at && rows.size() == runs[0].at &&
+        panelRows_.size() == panelRuns_[0].at + panelRuns_[0].rowCount()) {
+        PanelListRun grown = panelRuns_[0];
+        grown.entries = runs[0].entries;
+        if (runs[0].sameShape(grown)) {
+            for (std::size_t index = panelRuns_[0].rowCount(); index < runs[0].rowCount(); ++index) {
+                panelRows_.push_back(runs[0].bareRow(index));
+            }
+            panelRuns_[0] = std::move(grown);
+        }
+    }
     std::size_t listed = 0;
     for (const auto& run : runs) listed += run.rowCount();
     const bool keep = !runs.empty() && runs.size() == panelRuns_.size() &&
@@ -907,23 +936,24 @@ void App::centreFirstVideo(std::size_t pane, int param, std::wstring key) {
 
 void App::refreshPanelGeometry(const RECT& client) {
     noteHeldEntry();
+    refreshSubtitleBrowser();
     const float clientWidth = static_cast<float>(client.right);
     // The browser is the whole window with nothing playing and docked at
-    // the right beside a video; the sign-in page keeps its sheet.
+    // the right beside a video, where the subtitle browser is too; the
+    // sign-in page keeps its sheet.
     float sheetWidth = 0.0F;
-    if (embyBrowserOpen_ && !embySignInPage()) {
-        sheetWidth = embyBrowserDocked() ? embyDockWidth(clientWidth) : clientWidth;
-    }
+    if (sheetDocked()) sheetWidth = embyDockWidth(clientWidth);
+    else if (embyBrowserOpen_ && !embySignInPage()) sheetWidth = clientWidth;
     // Every frame: the rows but a browser list's, which come as runs and
     // whose rows stay while the list keeps its shape.
     std::vector<PanelListRun> runs;
     auto rows = buildSettingsRows(sheetWidth > 0.0F ? sheetWidth : std::min(clientWidth, PanelMetrics{}.width * uiScale_),
                                   &runs);
     // The video sets stand on cards, a set a card, as the settings window's
-    // rows do, and so does a browser's list, a section a card; the other
-    // faces, and a list of pictures, on none.
+    // rows do, and so does a browser's list, a section a card, and the
+    // subtitle browser's; the other faces, and a list of pictures, on none.
     PanelMetrics metrics{};
-    metrics.cards = videoSetsFaceShown() || browserListOnCards();
+    metrics.cards = videoSetsFaceShown() || browserListOnCards() || subtitleBrowserFace();
     const float rowWidth = std::max(0.0F, (sheetWidth > 0.0F ? sheetWidth :
         std::min(clientWidth, metrics.width * uiScale_)) - 2.0F * metrics.pad * uiScale_);
     // A note on a card is narrower by the card's padding; a pinned one, or
@@ -954,14 +984,17 @@ void App::refreshPanelGeometry(const RECT& client) {
     const ListShape shape = shownListShape(sheetWidth);
     if (returnToHeldEntry(asked, shape)) layOut();
     holdListEntry(shape);
+    if (returnToSubtitlePlace()) layOut();
     panelScrollMarks_.clear();
     if (!panelRuns_.empty()) {
         const auto marks = listRowMarks();
         fillListWindow(marks);
         placePanelScrollMarks(marks);
     }
-    // The next frame lays the list out where a followed step took it.
+    // The next frame lays the list out where a followed step took it, or
+    // the line being said.
     applyListFollow();
+    applySubtitleFollow();
     if (embyBrowserOpen_ && settingsOpen_) embyRequestVisibleImages();
     if (embyBrowserOpen_ && settingsOpen_ && browserSource_ == BrowserSource::Emby) {
         embyLoadMoreNearEnd();
@@ -980,6 +1013,7 @@ PanelHit App::panelHitAt(POINT local) const {
 
 void App::scrollSettingsPanel(int wheelDelta) {
     listFollow_.reset();
+    endSubtitleFollow();
     settingsScroll_ = std::clamp(
         settingsScroll_ - static_cast<float>(wheelDelta) / WHEEL_DELTA * 56.0F * uiScale_,
         0.0F, panelLayout_.maxScroll);
@@ -1921,6 +1955,9 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
     case SettingId::VideoSetEntry:
     case SettingId::VideoSetName:
         videoSetPanelAction(row, hit.part);
+        break;
+    case SettingId::SubtitleLine:
+        activateSubtitleLine(row.param);
         break;
     default:
         break;

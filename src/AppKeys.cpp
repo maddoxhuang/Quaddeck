@@ -69,7 +69,7 @@ void App::runKeyAction(KeyAction action) {
                 slot->resumeTicks = 0;
             }
             pendingSeekDirection_ = 0;
-            alignBrowserPanesToTime(0.0, false);
+            if (alignBrowserPanesToTime(0.0, false)) resumeSubtitleFollow();
         } else if (perPaneTimelines()) {
             const auto pane = embyPlaybackTarget();
             if (embyPanes_[pane]) {
@@ -77,8 +77,10 @@ void App::runKeyAction(KeyAction action) {
                 embyPanes_[pane]->resumeTicks = 0;
             }
             seekPaneTo(pane, 0.0);
+            resumeSubtitleFollow(static_cast<int>(pane));
         } else {
             seekAbsolute(0.0);
+            resumeSubtitleFollow();
         }
         break;
     case KeyAction::SeekBack: seekRelative(-5.0); break;
@@ -158,6 +160,7 @@ void App::runKeyAction(KeyAction action) {
     case KeyAction::SubtitleRaise: setSubtitlePosition(subtitleSettings_.position + 0.02F); break;
     case KeyAction::SubtitleLower: setSubtitlePosition(subtitleSettings_.position - 0.02F); break;
     case KeyAction::SubtitlePlaceReset: setSubtitlePosition(SubtitleSettings{}.position); break;
+    case KeyAction::SubtitleBrowser: toggleSubtitleBrowser(); break;
     // As the Arrangement menu and the Picture tab choose it, with one video
     // too: the choice is kept for the next set.
     case KeyAction::ArrangeAutomatic:

@@ -435,7 +435,7 @@ void App::handleContextCommand(unsigned command, int pane) {
     else if (validPane && (command == CmdSubtitleOff || (command >= CmdSubtitleFirst && command <= CmdSubtitleLast) ||
                            command == CmdSubtitleCycle || command == CmdSubtitleLoad ||
                            command == CmdSubtitleEarlier || command == CmdSubtitleLater ||
-                           command == CmdSubtitleSyncReset)) {
+                           command == CmdSubtitleSyncReset || command == CmdSubtitleBrowser)) {
         // For the video the menu was built for, not whatever the pane has
         // gone on to under it; dropped when that video has gone.
         if (const auto target = menuCommandPane(subtitleMenuPane_, subtitleMenuSerial_, pane)) {
@@ -456,6 +456,11 @@ void App::handleContextCommand(unsigned command, int pane) {
             else if (command == CmdSubtitleLoad) loadSubtitleDialog(at);
             else if (command == CmdSubtitleEarlier) nudgeSubtitleDelay(at, -0.5);
             else if (command == CmdSubtitleLater) nudgeSubtitleDelay(at, 0.5);
+            else if (command == CmdSubtitleBrowser) {
+                // Its line was ticked where the browser lists this video.
+                if (subtitleBrowserShown() && subtitleBrowserPane() == static_cast<int>(at)) closeSettingsPanel();
+                else showSubtitleBrowser(static_cast<int>(at));
+            }
             else resetSubtitleDelay(at);
         }
     }

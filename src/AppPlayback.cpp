@@ -83,6 +83,7 @@ void App::togglePlayback() {
 }
 
 void App::stopPlayback() {
+    resumeSubtitleFollow();
     const bool independentDeck = perPaneTimelines();
     // Linked, each video starts its offset away from the others' zero.
     const bool linkedBrowser = linkedBrowserSeekBars();
@@ -142,10 +143,12 @@ void App::seekRelative(double delta) {
     flashSeekLine(-1);
     if (linkedBrowserSeekBars()) {
         const auto shown = barTime();
-        alignBrowserPanesToTime(std::clamp(shown.position, 0.0,
-            std::max(shown.duration, 0.0)) + delta);
+        if (alignBrowserPanesToTime(std::clamp(shown.position, 0.0,
+                std::max(shown.duration, 0.0)) + delta)) resumeSubtitleFollow();
         return;
     }
+    // Independent, only the video it moves; -1, as all go, without one.
+    resumeSubtitleFollow(activeSeekMode() == SeekMode::Independent ? commandPane() : -1);
     if (deviceRecoveryPending_) {
         seekAbsolute(deviceRecoveryPosition_ + delta, SeekStyle::Fast);
         return;
@@ -282,8 +285,8 @@ void App::seekAbsolute(double position, SeekStyle style, bool keepEmbyPhotos) {
 // (finishLinkedBrowserSet). Rebase all
 // offsets against the same new master-clock sample before issuing one fast
 // seek, so a slow network pane does not hold the other pictures.
-void App::alignBrowserPanesToTime(double requested, bool announce) {
-    if (!linkedBrowserSeekBars() || !std::isfinite(requested)) return;
+bool App::alignBrowserPanesToTime(double requested, bool announce) {
+    if (!linkedBrowserSeekBars() || !std::isfinite(requested)) return false;
     const auto origins = paneOrigins();
     const auto aligned = [&](std::size_t pane) {
         return origins[pane] != PaneOrigin::Empty && origins[pane] != PaneOrigin::EmbyPhoto;
@@ -312,7 +315,7 @@ void App::alignBrowserPanesToTime(double requested, bool announce) {
         if (refusal) {
             pendingSeekDirection_ = 0;
             showNotice(refusal);
-            return;
+            return false;
         }
         // The rail runs to where the last video ends among the others, each
         // counted from its offset.
@@ -320,7 +323,7 @@ void App::alignBrowserPanesToTime(double requested, bool announce) {
     }
     if (longest <= 0.0) {
         pendingSeekDirection_ = 0;
-        return;
+        return false;
     }
     const double target = std::clamp(requested, 0.0, longest);
     duration_ = target;
@@ -345,6 +348,7 @@ void App::alignBrowserPanesToTime(double requested, bool announce) {
     browserSeekAligned_ = true;
     seekAbsolute(target, SeekStyle::Fast, true);
     if (announce) showNotice(L"Aligned video time to " + formatTime(target));
+    return true;
 }
 
 void App::parkClockForBarrier(double position) {

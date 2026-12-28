@@ -17,6 +17,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -93,6 +94,19 @@ struct HardwareVideoFrame {
     // that did not take it from a pool.
     std::shared_ptr<BgraBufferPool> bgraPool;
 };
+
+// How far a reader of a stream's cues has come (VideoSource::
+// subtitleCuesSince): `order` names one gathering of them, which only grows
+// at its end; made anew, or given a line between two it had, it is another.
+struct SubtitleCuesMark {
+    std::uint64_t order{};
+    int stream{-1};
+    std::size_t count{};
+};
+
+// What there was to read since: nothing, more after the cues had already, or
+// all of them again.
+enum class SubtitleCuesRead { Same, More, Anew };
 
 // One subtitle stream of the container, as the menu lists it: a stream of
 // text, one of pictures (PGS, VobSub, DVB), or one of neither that is
@@ -321,6 +335,14 @@ public:
     // The chosen stream's lines at a source time, of the cues read so far.
     SubtitleLines subtitleLinesAt(double seconds) const;
     std::size_t subtitleCueCount() const;
+    // The cues of that stream read since `mark`, which is moved on to now,
+    // into `cues`: those after the ones it had, or all of them where they
+    // are no longer the same with more behind (SubtitleCuesRead). Sorted by
+    // start; nothing is copied while nothing has come.
+    SubtitleCuesRead subtitleCuesSince(int streamIndex, SubtitleCuesMark& mark, std::vector<SubtitleCue>& cues) const;
+    // Whether its budget for subtitles is spent: no more lines are read from
+    // this video until it is opened again.
+    bool subtitlesCutShort() const { return subtitleSaturated_; }
     // A text stream as libass is to be given it: the header its decoder
     // hands over, and whether the stream is plain (anything but ASS or SSA,
     // so the header is FFmpeg's stand-in rather than the stream's own).
@@ -558,11 +580,20 @@ private:
     std::size_t subtitleEntryLimit_{200000};
     std::size_t subtitleRetainedBytes_{};
     std::size_t subtitleRetainedEntries_{};
-    bool subtitleSaturated_{};
+    // Written by the worker alone, asked by the window thread.
+    std::atomic<bool> subtitleSaturated_{};
     // The cues read so far of each of those streams, under their own lock:
     // the window thread asks for the lines of every frame.
     mutable std::mutex subtitleMutex_;
     std::vector<std::pair<int, SubtitleTrack>> subtitleCues_;
+    // SubtitleCuesMark::order, a number no other source and no earlier
+    // gathering has had: one for all the streams, and one of its own for
+    // each that was given a line between two it had, which says nothing of
+    // the others. Under the same lock.
+    static std::uint64_t nextSubtitleCuesOrder();
+    void gatherSubtitleCuesAnew();
+    std::uint64_t subtitleCuesOrder_{nextSubtitleCuesOrder()};
+    std::unordered_map<int, std::uint64_t> subtitleStreamOrders_;
     // The same streams for libass: header, plainness and events. Under the
     // same lock.
     struct SubtitleStreamEvents {

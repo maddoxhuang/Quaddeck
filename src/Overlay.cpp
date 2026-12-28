@@ -2274,7 +2274,33 @@ void Overlay::drawPanel(const OverlayScene& scene) {
             // A search result about one video has its tag the same way.
             const bool playedTag = row.current && row.playingPosition >= 0;
             const bool tagged = playedTag || (row.videoTag && row.video >= 0);
-            if (row.current && !playedTag) currentMark(geometry.row, row.playingPosition, alpha, s);
+            const bool timed = row.leadWidth > 0.0F;
+            if (row.current && !playedTag) currentMark(geometry.row, timed ? row.video : row.playingPosition, alpha, s);
+            if (timed) {
+                // The subtitle browser's: the time in its column, then the
+                // line; on a row of two lines its two rows of text, or one
+                // too long for the width wrapped over both.
+                const auto boxes = panelTimedLine(geometry.row, row.leadWidth, s);
+                const bool split = row.twoLine &&
+                    (!row.value.empty() || measureText(row.label, OverlayTextStyle::Body, s) > boxes.text.width);
+                const D2D1_COLOR_F color = row.current ? withAlpha(paneTextColor(row.video), rowAlpha) : textColor;
+                text(row.lead, OverlayTextStyle::Small,
+                     split ? OverlayRect{boxes.time.x, boxes.first.y, boxes.time.width, boxes.first.height} : boxes.time,
+                     withAlpha(kTextDim, rowAlpha), DWRITE_TEXT_ALIGNMENT_TRAILING, true);
+                if (!split) {
+                    text(row.label, OverlayTextStyle::Body, boxes.text, color, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+                } else if (row.value.empty()) {
+                    // Lines of exactly the two boxes' height: at the font's
+                    // own the tops of a third showed under the second.
+                    mediaText(row.label, OverlayTextStyle::Body,
+                              {boxes.first.x, boxes.first.y, boxes.first.width, boxes.second.bottom() - boxes.first.y},
+                              kPanelTimedLineHeight * s, color);
+                } else {
+                    text(row.label, OverlayTextStyle::Body, boxes.first, color, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+                    text(row.value, OverlayTextStyle::Body, boxes.second, color, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+                }
+                break;
+            }
             const OverlayRect add = geometry.addParts.empty() ? OverlayRect{} : geometry.addParts[0];
             // On a line, not a picture, Add is a button as a toolbar's,
             // edged.

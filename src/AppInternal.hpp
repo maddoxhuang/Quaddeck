@@ -279,6 +279,7 @@ enum ContextCommand : unsigned {
     CmdOpenEmby, CmdSubtitleOff,
     CmdSubtitleCycle, CmdSubtitleLoad,
     CmdSubtitleEarlier, CmdSubtitleLater, CmdSubtitleSyncReset,
+    CmdSubtitleBrowser,
     CmdPlayOrderFirst, CmdPlayOrderLast = CmdPlayOrderFirst + kPlayOrderCount - 1,
     CmdLoopList,
     CmdSubtitleFirst, CmdSubtitleLast = CmdSubtitleFirst + 63,

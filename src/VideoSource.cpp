@@ -367,7 +367,7 @@ bool VideoSource::open(const std::wstring& path, ID3D11Device* device,
     }
     {
         std::scoped_lock lock(subtitleMutex_);
-        subtitleCues_.clear();
+        gatherSubtitleCuesAnew();
         subtitleEvents_.clear();
     }
     colourMatrix_.store(static_cast<int>(SubtitleMatrix::None));
@@ -726,6 +726,37 @@ std::size_t VideoSource::subtitleCueCount() const {
     return 0;
 }
 
+std::uint64_t VideoSource::nextSubtitleCuesOrder() {
+    static std::atomic<std::uint64_t> order{};
+    return ++order;
+}
+
+void VideoSource::gatherSubtitleCuesAnew() {
+    subtitleCues_.clear();
+    subtitleCuesOrder_ = nextSubtitleCuesOrder();
+    subtitleStreamOrders_.clear();
+}
+
+SubtitleCuesRead VideoSource::subtitleCuesSince(int streamIndex, SubtitleCuesMark& mark,
+                                                std::vector<SubtitleCue>& cues) const {
+    cues.clear();
+    std::scoped_lock lock(subtitleMutex_);
+    const auto found = std::find_if(subtitleCues_.begin(), subtitleCues_.end(),
+                                    [streamIndex](const auto& held) { return held.first == streamIndex; });
+    const std::size_t count = found == subtitleCues_.end() ? 0 : found->second.cues.size();
+    const auto own = subtitleStreamOrders_.find(streamIndex);
+    const std::uint64_t order = own == subtitleStreamOrders_.end() ? subtitleCuesOrder_ : own->second;
+    const bool same = mark.order == order && mark.stream == streamIndex && mark.count <= count;
+    const std::size_t from = same ? mark.count : 0;
+    mark = {order, streamIndex, count};
+    if (same && from == count) return SubtitleCuesRead::Same;
+    if (from < count) {
+        const auto& held = found->second.cues;
+        cues.assign(held.begin() + static_cast<std::ptrdiff_t>(from), held.end());
+    }
+    return same ? SubtitleCuesRead::More : SubtitleCuesRead::Anew;
+}
+
 bool VideoSource::subtitleStreamHeader(int streamIndex, std::string& header, bool& plain) const {
     std::scoped_lock lock(subtitleMutex_);
     for (const auto& stream : subtitleEvents_) {
@@ -892,7 +923,7 @@ void VideoSource::closeSubtitleDecoders() {
     for (auto& reader : subtitleReaders_) avcodec_free_context(&reader.codec);
     subtitleReaders_.clear();
     std::scoped_lock lock(subtitleMutex_);
-    subtitleCues_.clear();
+    gatherSubtitleCuesAnew();
     subtitleEvents_.clear();
     subtitlePictureStreams_.clear();
     subtitlePictures_.clear();
@@ -1214,7 +1245,12 @@ void VideoSource::retainSubtitle(SubtitleReader& reader, const AVSubtitle& subti
         std::scoped_lock lock(subtitleMutex_);
         for (auto& [streamIndex, track] : subtitleCues_) {
             if (streamIndex == reader.streamIndex && cue) {
-                insertSubtitleCue(track, std::move(*cue));
+                // Behind every line it has, or among them: read after a seek
+                // back to a part not played yet.
+                const bool last = track.cues.empty() || track.cues.back().start <= cue->start;
+                if (insertSubtitleCue(track, std::move(*cue)) && !last) {
+                    subtitleStreamOrders_[streamIndex] = nextSubtitleCuesOrder();
+                }
                 break;
             }
         }

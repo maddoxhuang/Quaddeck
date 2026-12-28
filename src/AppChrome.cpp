@@ -195,6 +195,12 @@ void App::updateDockAnimation() {
     dockAnimationTick_ = now;
     dockProgress_ = advanceOverlayAnimation(dockProgress_, controlsVisible_, elapsed, kDockAnimationMs);
     settingsAlpha_ = advanceOverlayAnimation(settingsAlpha_, settingsOpen_, elapsed, kPanelSlideMs);
+    // Off the screen, the subtitle browser lets go of its list and the
+    // subtitle; it starts from neither when it is opened. Not while it is
+    // only covered: a chooser of a pane to replace gives the sheet back.
+    if (subtitleBrowser_.serial != 0 && !(subtitleBrowserOpen_ && (settingsOpen_ || settingsAlpha_ > 0.0F))) {
+        subtitleBrowser_ = {};
+    }
     for (std::size_t pane = 0; pane < paneChromeAlpha_.size(); ++pane) {
         paneChromeAlpha_[pane] = advanceOverlayAnimation(
             paneChromeAlpha_[pane], paneChromeWanted_[pane], elapsed, kChromeFadeMs);
@@ -1330,9 +1336,12 @@ void App::buildOverlayScene() {
     OverlayPanelScene& panel = scene.panel;
     panel.alpha = settingsAlpha_;
     const bool videoSetsFace = videoSetsFaceShown();
+    const bool subtitlesFace = subtitleBrowserFace();
     panel.title = embyBrowserOpen_ ? (browserSource_ == BrowserSource::Local ? L"Folder" : L"Emby")
-                  : videoSetsFace  ? L"Video sets" : L"Emby";
+                  : videoSetsFace  ? L"Video sets"
+                  : subtitlesFace  ? L"Subtitles" : L"Emby";
     panel.titleNote = videoSetsFace ? videoSetCountText()
+                    : subtitlesFace ? subtitleBrowserTitleNote()
                     : embyBrowserOpen_ && browserSource_ != BrowserSource::Local ? embyTitleNote()
                                                                                   : std::wstring();
     panel.thumbnails = &thumbnails_;
@@ -1356,7 +1365,7 @@ void App::buildOverlayScene() {
     panel.dragRow = controlDrag_ == ControlDrag::PanelSlider ? panelDragRow_ : -1;
     panel.scrollbarHot = hotPanelKind_ == PanelHitKind::Scrollbar;
     panel.scrollbarDragging = controlDrag_ == ControlDrag::PanelScrollbar;
-    panel.edgeHot = sheetEdgeHot_ && embyBrowserDocked();
+    panel.edgeHot = sheetEdgeHot_ && sheetDocked();
     if (shown) panel.scrollMarks = panelScrollMarks_;
     else panel.scrollMarks.clear();
 
@@ -1662,9 +1671,10 @@ void App::seekFromSourceBar(std::size_t pane, double target, SeekStyle style) {
 
     if (linkedBrowserSeekBars()) {
         // This video at that time, the others at it less its offset.
-        alignBrowserPanesToTime(target - browserOffsets_[pane]);
+        if (alignBrowserPanesToTime(target - browserOffsets_[pane])) resumeSubtitleFollow();
         return;
     }
+    resumeSubtitleFollow(paneSeekAffectsAll(pane, target) ? -1 : static_cast<int>(pane));
 
     if (paneSeekAffectsAll(pane, target)) {
         // Dragging a rail is coarse positioning. Avoid waiting for every
@@ -2178,10 +2188,18 @@ void App::updateControlDrag(POINT local) {
         break;
     case ControlDrag::PanelScroll:
         // The content follows the pointer, as a page dragged by hand.
+        endSubtitleFollow();
         settingsScroll_ = std::clamp(
             panelPressScroll_ - static_cast<float>(local.y - panelPressPoint_.y), 0.0F, panelLayout_.maxScroll);
         break;
     case ControlDrag::PanelScrollbar:
+        // Let go where it was held, the thumb leaves the list where it is,
+        // though lines read meanwhile have moved the thumb.
+        if (subtitleBrowserFace()) {
+            if (local.y == subtitleBrowser_.thumbPointer) break;
+            subtitleBrowser_.thumbPointer = local.y;
+        }
+        endSubtitleFollow();
         settingsScroll_ = panelScrollForThumbTop(panelLayout_, uiScale_,
                                                  static_cast<float>(local.y) - panelThumbGrab_);
         break;
@@ -2243,9 +2261,10 @@ void App::endControlDrag(bool commit) {
         // any of them is being opened, all of them too, nothing is sought and
         // why is said.
         if (linkedBrowserSeekBars()) {
-            alignBrowserPanesToTime(dragFraction_ * railLength);
+            if (alignBrowserPanesToTime(dragFraction_ * railLength)) resumeSubtitleFollow();
             break;
         }
+        resumeSubtitleFollow();
         if (const auto shown = barTime(); shown.pane >= 0) {
             if (shown.duration > 0.0) {
                 seekBarTimelinePane(static_cast<std::size_t>(shown.pane), dragFraction_ * shown.duration, style);
@@ -2499,7 +2518,7 @@ std::optional<App::RepeatControl> App::repeatControlAt(POINT local) const {
     // the video beside a docked browser.
     if (sheetTakesPointer()) {
         const PanelHit hit = panelHitAt(local);
-        if (!(embyBrowserDocked() && hit.kind == PanelHitKind::Outside)) return panelRepeatControl(hit, panelRows_);
+        if (!(sheetDocked() && hit.kind == PanelHitKind::Outside)) return panelRepeatControl(hit, panelRows_);
     }
     const OverlayHit hit = hitTestAt(local);
     switch (hit.kind) {
@@ -2545,6 +2564,10 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 hasEmptySlot = hasEmptySlot || !paneLogicallyLoaded(pane);
             }
             targetPane = incomingDropTarget(hasEmptySlot, pointerPane);
+            // On the subtitle browser a subtitle is for the video it lists,
+            // not for the one beneath the sheet (subtitlePane).
+            const auto over = panelHitAt(point).kind;
+            if (subtitleBrowserShown() && over != PanelHitKind::None && over != PanelHitKind::Outside) pointerPane = -1;
         }
         onDrop(drop, targetPane, pointerPane);
         return 0;
@@ -2619,7 +2642,7 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         // The video beside a docked browser is still the player: a click
         // there is not a click outside the sheet.
         if (sheetTakesPointer() &&
-            !(embyBrowserDocked() && panelHitAt(local).kind == PanelHitKind::Outside)) {
+            !(sheetDocked() && panelHitAt(local).kind == PanelHitKind::Outside)) {
             const PanelHit panelHit = panelHitAt(local);
             // The viewer takes the list: a step it was following gives way.
             listFollow_.reset();
@@ -2636,6 +2659,7 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 // thumb jumps under the pointer; on a playing video's mark,
                 // to that video.
                 panelThumbGrab_ = panelThumbGrab(panelLayout_, uiScale_, static_cast<float>(local.y), panelScrollMarks_);
+                subtitleBrowser_.thumbPointer = local.y - 1;
                 beginControlDrag(ControlDrag::PanelScrollbar, -1, local);
                 return 0;
             }
@@ -2971,11 +2995,12 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             const PanelHit panelHit = panelHitAt(local);
             if (panelHit.kind != PanelHitKind::Outside) {
                 // On a text box: cut, copy, paste and the rest. On an Emby
-                // item: mark or unmark it. Anywhere else on the sheet a
-                // right-click does nothing.
+                // item: mark or unmark it. On a subtitle's line: line it up.
+                // Anywhere else on the sheet a right-click does nothing.
                 const TextFieldId field =
                     panelHit.kind == PanelHitKind::Field ? fieldAt(panelHit) : TextFieldId::None;
                 if (field != TextFieldId::None && fieldShown(field)) showFieldMenu(field, local);
+                else if (subtitleBrowserShown()) showSubtitleLineMenu(local);
                 else showEmbyItemMenu(local);
                 return 0;
             }

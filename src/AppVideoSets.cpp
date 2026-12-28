@@ -197,6 +197,7 @@ void App::showVideoSets() {
     if (wasOpen) rememberSheetScroll();
     openSheet();
     embyBrowserOpen_ = false;
+    subtitleBrowserOpen_ = false;
     videoSetsOpen_ = true;
     cancelVideoSetRename();
     restoreSheetScroll();

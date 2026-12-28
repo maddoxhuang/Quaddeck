@@ -22,6 +22,7 @@
 #include "SettingsPanel.hpp"
 #include "SingleInstance.hpp"
 #include "SourceReaper.hpp"
+#include "SubtitleList.hpp"
 #include "SyncState.hpp"
 #include "VideoSets.hpp"
 #include "VideoSource.hpp"
@@ -354,6 +355,10 @@ private:
     // Docked only with something to browse: the sign-in page is a sheet
     // like the settings, over the videos.
     bool embyBrowserDocked() const;
+    // Whether the sheet's face stands docked beside the videos, a click on
+    // which does not close it: the browser's, and the subtitle browser's
+    // while there is a video to list.
+    bool sheetDocked() const;
     float embyDockWidth(float clientWidth) const;
     // The docked browser's left edge under `local`, a grip either side of
     // it, while nothing lies over the sheet: dragged, it widens or narrows
@@ -912,6 +917,9 @@ private:
         emby::SkipMarks skip;
         std::vector<emby::MediaStream> streams;
         int subtitleStream{-1};
+        // Why that stream's text has not come and will not: said where its
+        // lines would be listed.
+        std::optional<SubtitleRead> subtitleFailed;
         // The account's favorite mark as the item reply gave it, then as
         // QuadDeck set it; nothing until the item has come.
         std::optional<bool> favorite;
@@ -1989,6 +1997,9 @@ private:
     static bool isSubtitleFile(const std::wstring& path);
     // The pane a subtitle key acts on: the one keyboard commands go to,
     // else the only video, else the first with subtitles on offer; -1.
+    // While the subtitle browser is up it is the one that lists: the
+    // pointer crosses other videos on its way to the sheet, and lies over
+    // whichever is beneath it.
     int subtitlePane() const;
     std::wstring subtitleLabel(std::size_t pane) const;
     // One pane's lines shown or hidden, its choice kept.
@@ -2005,6 +2016,44 @@ private:
     // Positive shows the lines later. PotPlayer's `,` `.` and `/`.
     void nudgeSubtitleDelay(std::size_t pane, double seconds);
     void resetSubtitleDelay(std::size_t pane);
+    // Shows the lines so much later, or earlier, that the one its subtitle
+    // starts at `start` has just started at `now` of the video. Whether it
+    // could: no further than the keys go.
+    bool lineUpSubtitle(std::size_t pane, double start, double now);
+    // The subtitle browser (AppSubtitleBrowser.cpp, SubtitleList.hpp), as
+    // PotPlayer's Alt+E: a face of the sheet with every line of the subtitle
+    // the selected video shows, the ones on screen marked and the list
+    // following them. A click on a line plays from it; its right-click menu
+    // lines the subtitle up with it. No file is ever written.
+    void toggleSubtitleBrowser();
+    // On the pane's subtitle, which it selects; -1 for `subtitlePane()`.
+    void showSubtitleBrowser(int pane = -1);
+    // The face is the sheet's, open or on its way out; and open.
+    bool subtitleBrowserFace() const;
+    bool subtitleBrowserShown() const;
+    // The video it lists: the selected one, which a click on another
+    // changes; -1 without any.
+    int subtitleBrowserPane() const;
+    // After the title: which video, among several.
+    std::wstring subtitleBrowserTitleNote() const;
+    // Every frame before the rows are built: the list as the subtitle is
+    // now, and the time in it.
+    void refreshSubtitleBrowser();
+    // A list the viewer has scrolled keeps the line it stands at.
+    void noteSubtitlePlace();
+    bool returnToSubtitlePlace();
+    bool subtitleLinesInTwo(float sheetWidth) const;
+    std::vector<PanelRow> buildSubtitleBrowserRows(float sheetWidth, std::vector<PanelListRun>* runs) const;
+    void fillSubtitleLineRow(PanelRow& row) const;
+    // Run with the sheet laid out: the list to the line being said, until
+    // the viewer scrolls it by hand.
+    void applySubtitleFollow();
+    void endSubtitleFollow();
+    // The viewer sent `pane` somewhere, or every video (-1): the list of one
+    // that went follows again.
+    void resumeSubtitleFollow(int pane = -1);
+    void activateSubtitleLine(int line);
+    void showSubtitleLineMenu(POINT local);
     void setSubtitleSize(float size);
     void setSubtitlePosition(float position);
     void setSubtitleLanguage(int language);
@@ -2142,7 +2191,8 @@ private:
     void seekRelative(double delta);
     void seekAbsolute(double position, SeekStyle style = SeekStyle::Synchronized,
                       bool keepEmbyPhotos = false);
-    void alignBrowserPanesToTime(double target, bool announce = true);
+    // Whether it sought: refused, it says why and moves nothing.
+    bool alignBrowserPanesToTime(double target, bool announce = true);
     void toggleAudioPane(std::size_t pane);
     void setAudioMask(unsigned mask);
     void refreshAudioControls();
@@ -2591,6 +2641,46 @@ private:
     bool videoSetsReadOnly_{};
     bool videoSetsOpen_{};
     float videoSetsScroll_{};
+    // The subtitle browser. Its face is the sheet's while this is set and
+    // none of those above is; opening the sheet afresh clears it.
+    bool subtitleBrowserOpen_{};
+    float subtitleBrowserScroll_{};
+    struct SubtitleBrowser {
+        // The video and its subtitle the list is of.
+        std::uint64_t serial{};
+        SubtitleSelection selection;
+        // What it was made from: a file's or the server's track, or how far
+        // a stream inside the video had been read, asked again at `readAt`.
+        std::shared_ptr<const SubtitleTrack> track;
+        SubtitleCuesMark mark;
+        ULONGLONG readAt{};
+        SubtitleList list;
+        // The time now in the subtitle's own; none while the video shows
+        // no picture.
+        std::optional<double> at;
+        bool follow{true};
+        // Not following: the line the list stands at and where in the view,
+        // as of `scroll`; `atTop`, at the sheet's very top, over the list.
+        struct Held {
+            SubtitleListEntry entry;
+            PanelListPlace place;
+            float scroll{};
+            bool atTop{};
+        };
+        std::optional<Held> held;
+        // The subtitle the same video had before it was left with none, as
+        // when it is opened again and its subtitle found anew, and where
+        // its list stood.
+        struct Left {
+            SubtitleSelection selection;
+            std::optional<Held> held;
+            bool follow{true};
+        };
+        std::optional<Left> left;
+        // Where the pointer last moved the list's scrollbar.
+        LONG thumbPointer{};
+    };
+    SubtitleBrowser subtitleBrowser_;
     // The set last played, and what it opened in each pane (empty where it
     // has fewer videos); videoSetPlaying says whether it still plays.
     int videoSetIndex_{-1};

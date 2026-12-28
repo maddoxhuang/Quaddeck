@@ -222,6 +222,9 @@ enum class SettingId {
     VideoSetEntry,
     VideoSetName,
     VideoSetsOrder,
+    // A line of the subtitle browser (AppSubtitleBrowser.cpp), `param` its
+    // place in the list.
+    SubtitleLine,
     // The switch on the Audio and Subtitles tabs' Videos header: which
     // video's card they show (a part's `tileParams` its place on the screen).
     SettingsVideo,
@@ -310,6 +313,14 @@ struct PanelRow {
     std::wstring hint;
     // Right-aligned text on a slider or buttons row: "65%", "+0.50 s".
     std::wstring value;
+    // Item, of the subtitle browser: when its line is said, small and dim in
+    // a column of `leadWidth` 96-DPI units at the row's left, 0 on any other
+    // row. The line has the rest (panelTimedLine): `label`, and on a row of
+    // two lines `value` under it as the line's second, or the label over
+    // both where it is too long for one. `current` while it is on screen, in
+    // the colour of `video` where there are several.
+    std::wstring lead;
+    float leadWidth{};
     bool on{};
     bool enabled{true};
     // Segments of a Choice row, or the captions of a Buttons row.
@@ -761,6 +772,32 @@ inline PanelTwoLineItem panelTwoLineItem(const OverlayRect& row, const OverlayRe
     };
     boxes.tag = mark(tagWidth, 20.0F * s, 4.0F * s);
     if (favorite) boxes.heart = mark(20.0F * s, 20.0F * s, 0.0F);
+    return boxes;
+}
+
+// Where a row of the subtitle browser has what it says, in 96-DPI units:
+// the gap after the time, and on a row of two lines each line's height.
+inline constexpr float kPanelTimedLineGap = 12.0F;
+inline constexpr float kPanelTimedLineHeight = 21.0F;
+
+struct PanelTimedLine {
+    OverlayRect time;    // the row's height
+    OverlayRect text;    // the row's height
+    OverlayRect first;   // on two lines: the upper, and the one under it
+    OverlayRect second;
+};
+
+// The boxes of the subtitle browser's row `row`, its time in a column of
+// `leadWidth`. The two lines stand together in the row's middle.
+inline PanelTimedLine panelTimedLine(const OverlayRect& row, float leadWidth, float scale) {
+    const float s = std::max(0.0F, scale);
+    PanelTimedLine boxes;
+    boxes.time = {row.x + 8.0F * s, row.y, std::min(leadWidth * s, std::max(0.0F, row.width - 16.0F * s)), row.height};
+    const float left = boxes.time.right() + kPanelTimedLineGap * s;
+    boxes.text = {left, row.y, std::max(0.0F, row.right() - 8.0F * s - left), row.height};
+    const float height = kPanelTimedLineHeight * s;
+    boxes.first = {left, row.y + row.height * 0.5F - height, boxes.text.width, height};
+    boxes.second = {left, row.y + row.height * 0.5F, boxes.text.width, height};
     return boxes;
 }
 

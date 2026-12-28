@@ -78,6 +78,7 @@ if(WIN32)
     src/AppTextFields.cpp
     src/AppKeys.cpp
     src/AppSubtitles.cpp
+    src/AppSubtitleBrowser.cpp
     src/AppAudio.cpp
     src/AppVideo.cpp
     src/AppVideoSets.cpp
