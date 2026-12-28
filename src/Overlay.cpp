@@ -614,6 +614,12 @@ void Overlay::flatCard(const OverlayRect& box, float radius, float alpha, float 
     strokeRound(box, radius, withAlpha(kCardEdge, alpha), std::max(1.0F, scale));
 }
 
+// Its box is its outer edge; strokeRound's radius is its middle line's.
+void Overlay::focusRing(const PanelRing& ring, float alpha, float scale) {
+    const float width = kPanelRingWidth * scale;
+    strokeRound(ring.box, std::max(0.0F, ring.radius - width * 0.5F), withAlpha(kText, alpha), width);
+}
+
 void Overlay::currentMark(const OverlayRect& box, int video, float alpha, float scale) {
     if (!box.visible()) return;
     const float inset = controlRadius(box, scale);
@@ -2491,6 +2497,15 @@ void Overlay::drawPanel(const OverlayScene& scene) {
         }
     }
     context_->PopAxisAlignedClip();
+    // The keyboard's ring, over whatever it is round: a control's scrolls
+    // out of sight with the rows, a page name's does not.
+    if (panel.ring.box.visible()) {
+        if (panel.ring.withRows) {
+            context_->PushAxisAlignedClip(toRect(layout.content), D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+        focusRing(panel.ring, alpha, s);
+        if (panel.ring.withRows) context_->PopAxisAlignedClip();
+    }
     // The scrollbar: a thin thumb that widens under the pointer or a drag.
     const OverlayRect thumb = panelScrollThumb(layout, s);
     if (thumb.visible()) {

@@ -935,6 +935,7 @@ void App::swapPanes(std::size_t first, std::size_t second) {
     forEachVideoArray([&](auto& perPane) { std::swap(perPane[first], perPane[second]); });
     if (embyTargetPane_ == static_cast<int>(first)) embyTargetPane_ = static_cast<int>(second);
     else if (embyTargetPane_ == static_cast<int>(second)) embyTargetPane_ = static_cast<int>(first);
+    swapSettingsRingPanes(static_cast<int>(first), static_cast<int>(second));
     {
         // Whether its lines are shown goes with the video too.
         const bool firstShown = subtitlesShownFor(subtitleSettings_, first);

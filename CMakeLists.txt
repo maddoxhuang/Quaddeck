@@ -66,6 +66,7 @@ if(WIN32)
     src/Overlay.cpp
     src/AppPanel.cpp
     src/AppSettingsWindow.cpp
+    src/AppSettingsKeys.cpp
     src/WindowSurface.cpp
     src/AppEmby.cpp
     src/AppEmbyBrowser.cpp

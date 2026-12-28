@@ -255,7 +255,7 @@ void App::appendKeyRows(std::vector<PanelRow>& rows) const {
         note.label = std::wstring(L"Press the new key for \x201C") + keyActionInfo(waiting->action).label +
                      L"\x201D, with Ctrl, Alt or Shift if you like. Esc cancels.";
     } else {
-        note.label = L"Click a key box, then press the key for it. A key another action had is moved, "
+        note.label = L"Click or press Enter on a key box, then press the key. A key another action had is moved, "
                      L"not shared.";
     }
     rows.push_back(std::move(note));
@@ -296,7 +296,7 @@ void App::appendKeyRows(std::vector<PanelRow>& rows) const {
             defaults += (defaults.empty() ? L"" : L", ") + keyChordName(chord);
         }
         row.hint = std::wstring(info.label) + L"  \x00B7  default " + (defaults.empty() ? L"none" : defaults);
-        if (action == KeyAction::Back) row.hint += L"  \x00B7  closes the sheet, else leaves Solo, else fullscreen; in the settings window, closes it";
+        if (action == KeyAction::Back) row.hint += L"  \x00B7  closes the sheet, else leaves Solo, else fullscreen; in the settings window, steps back, then closes it";
         rows.push_back(std::move(row));
     }
 }

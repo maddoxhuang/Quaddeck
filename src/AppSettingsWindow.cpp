@@ -12,7 +12,9 @@
 // colours and controls under it. Its header has no switches: the sheet's
 // faces are reached from the sheet. A drop-down's list hangs from
 // its box in a popup of its own, owned by it and painted by the same
-// Overlay, free to reach past the window as a Windows combo box's is.
+// Overlay, free to reach past the window as a Windows combo box's is. Its
+// keys are the player's but where a list, a number, the search box or a
+// key box has them, and from Tab on the ring's (AppSettingsKeys.cpp).
 
 #include "App.hpp"
 #include "AppInternal.hpp"
@@ -66,6 +68,31 @@ std::wstring spinBoxDigits(std::wstring_view text) {
         else if (c >= 0xFF10 && c <= 0xFF19) digits += static_cast<wchar_t>(L'0' + (c - 0xFF10));
     }
     return digits;
+}
+
+// A button of the mouse going down, in a window or on its frame.
+bool mousePress(UINT message) {
+    switch (message) {
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONDBLCLK:
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONDBLCLK:
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+    case WM_NCRBUTTONDOWN:
+    case WM_NCRBUTTONDBLCLK:
+    case WM_NCMBUTTONDOWN:
+    case WM_NCMBUTTONDBLCLK:
+    case WM_NCXBUTTONDOWN:
+    case WM_NCXBUTTONDBLCLK:
+        return true;
+    default:
+        return false;
+    }
 }
 
 int spinBoxNumber(const std::wstring& digits) {
@@ -124,6 +151,8 @@ void App::openSettingsWindow() {
 
 void App::closeSettingsWindow() {
     auto& settings = settingsWindow_;
+    dropSettingsRing();
+    dropSettingsRingKeys();
     keyCapture_.reset();
     closeSettingsDropDown();
     endSpinEdit(true);
@@ -195,6 +224,8 @@ LRESULT CALLBACK App::settingsWindowProc(HWND window, UINT message, WPARAM wPara
 LRESULT App::handleSettingsWindowMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     const HWND window = settingsWindow_.window;
     const auto local = [&] { return POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)}; };
+    // The mouse taken up gives the keys back to the player.
+    if (mousePress(message)) dropSettingsRing();
     switch (message) {
     case WM_NCCALCSIZE:
         // No title bar, as the player has none: its own strip is the caption.
@@ -319,6 +350,7 @@ LRESULT App::handleSettingsWindowMessage(UINT message, WPARAM wParam, LPARAM lPa
         scrollSettingsWindow(GET_WHEEL_DELTA_WPARAM(wParam));
         return 0;
     case WM_KEYDOWN: {
+        settingsRingOtherKey(wParam);
         // The media keys are the player's application commands, made by
         // Windows from the default handling (handleMessage, WM_KEYDOWN).
         if (wParam >= VK_BROWSER_BACK && wParam <= VK_LAUNCH_APP2) {
@@ -336,25 +368,44 @@ LRESULT App::handleSettingsWindowMessage(UINT message, WPARAM wParam, LPARAM lPa
         // text box has (handleMessage).
         if (settingsWindow_.spinEdit && !keyChordLeavesTextBox(keyBindings_, keyChordOf(wParam, alt))) {
             spinEditKey(wParam, keyHeld(VK_CONTROL), keyHeld(VK_SHIFT));
+            // Tab set it; with the ring there it goes on as well.
+            if (wParam == VK_TAB && settingsWindow_.ring) settingsRingKey(wParam, lParam, alt);
             return 0;
         }
         // And so has the search box with the typing, an input method's
         // VK_PROCESSKEY among them.
         if (settingsWindow_.searchFocused && !keyChordLeavesTextBox(keyBindings_, keyChordOf(wParam, alt))) {
-            settingsSearchKey(wParam, keyHeld(VK_CONTROL), keyHeld(VK_SHIFT));
+            if (!settingsSearchRingKey(wParam, lParam, alt)) {
+                settingsSearchKey(wParam, keyHeld(VK_CONTROL), keyHeld(VK_SHIFT));
+            }
             return 0;
         }
-        if (capturingKey()) captureKey(wParam, lParam, alt);
-        else settingsWindowShortcut(wParam, lParam, alt);
+        // Then the ring, once there is one, and Tab, which brings it; what
+        // it leaves is the player's. A key taken into a box is that box's
+        // for as long as it is down.
+        if (capturingKey()) {
+            captureKey(wParam, lParam, alt);
+            if (settingsWindow_.ring) spendSettingsRingKey(wParam);
+        } else if (!settingsRingKey(wParam, lParam, alt)) {
+            settingsWindowShortcut(wParam, lParam, alt);
+        }
         return 0;
     }
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+        settingsRingKeyUp(wParam);
+        return DefWindowProcW(window, message, wParam, lParam);
     case WM_SYSKEYDOWN: {
+        settingsRingOtherKey(wParam);
         // As the player's (handleMessage): a key taken drops its character;
         // Alt+F4 reaches Windows and closes this window, Alt+Space its menu.
         // An open list closes first.
         closeSettingsDropDown();
         const bool alt = (lParam & (1LL << 29)) != 0;
-        if (capturingKey() ? captureKey(wParam, lParam, alt) : settingsWindowShortcut(wParam, lParam, alt)) {
+        const bool capturing = capturingKey();
+        if (capturing ? captureKey(wParam, lParam, alt)
+                      : settingsRingKeySpent(wParam, lParam) || settingsWindowShortcut(wParam, lParam, alt)) {
+            if (capturing && settingsWindow_.ring) spendSettingsRingKey(wParam);
             altCharTaken_ = true;
             return 0;
         }
@@ -404,7 +455,9 @@ LRESULT App::handleSettingsWindowMessage(UINT message, WPARAM wParam, LPARAM lPa
     case WM_KILLFOCUS:
         // A key box stops waiting, a drop-down's list closes, a number
         // being typed is set and the search box loses the typing, when the
-        // keyboard goes elsewhere.
+        // keyboard goes elsewhere. The ring waits for its return, a key
+        // still down is no longer its own.
+        dropSettingsRingKeys();
         keyCapture_.reset();
         closeSettingsDropDown();
         endSpinEdit(true);
@@ -447,6 +500,7 @@ void App::refreshSettingsWindowGeometry(const RECT& client) {
     // finds in place of the tab's rows.
     metrics.tabSearch = true;
     metrics.tabSearchClear = !settings.search.text.empty();
+    keepSettingsRingVideo();
     const std::wstring query = panelSearchQuery(settings.search.text);
     if (query.empty()) {
         settings.results.clear();
@@ -534,6 +588,7 @@ void App::refreshSettingsWindowGeometry(const RECT& client) {
         }
     }
     followSettingsSliderDrag();
+    followSettingsRing();
     layoutSettingsDropDown();
 }
 
@@ -576,6 +631,7 @@ void App::buildSettingsWindowScene(const RECT& client) {
                                      0.0F, 1.0F);
         }
     }
+    panel.ring = settingsRingMark();
     panel.switchCaptions.clear();
     panel.hotKind = settings.hotKind;
     panel.hotRow = settings.hotRow;
@@ -583,8 +639,19 @@ void App::buildSettingsWindowScene(const RECT& client) {
     panel.pressedKind = settings.pressedKind;
     panel.pressedRow = settings.pressedRow;
     panel.pressedPart = settings.pressedPart;
+    // Enter or Space down on the ring's control lights it as a press does.
+    if (settings.ringPress && settingsRingPressNow(settings.ringPress->key) == settings.ringPress) {
+        panel.pressedKind = settings.ringPress->kind;
+        panel.pressedRow = settings.ring->onPages ? -1 : settings.ring->stop.row;
+        panel.pressedPart = settings.ringPress->part;
+    }
     panel.dragRow = settings.drag == SettingsWindow::Drag::Slider ? settings.dragRow : -1;
     panel.dragPart = settings.drag == SettingsWindow::Drag::Slider ? settings.dragPart : -1;
+    if (settings.ring && settings.ring->held) {
+        // A band held by the keys is lit as one the pointer holds.
+        panel.dragRow = settings.ring->stop.row;
+        panel.dragPart = settings.ring->stop.part;
+    }
     panel.scrollbarHot = settings.hotKind == PanelHitKind::Scrollbar;
     panel.scrollbarDragging = settings.drag == SettingsWindow::Drag::Scrollbar;
     panel.scrollMarks.clear();
@@ -1434,6 +1501,7 @@ LRESULT App::handleSettingsListMessage(UINT message, WPARAM wParam, LPARAM lPara
         return panelMenuItemAt(open.layout, open.items, static_cast<float>(GET_X_LPARAM(lParam)),
                                static_cast<float>(GET_Y_LPARAM(lParam)));
     };
+    if (mousePress(message)) dropSettingsRing();
     switch (message) {
     case WM_MOUSEACTIVATE:
         // A click on it leaves the keys, and the list, with the settings
@@ -1533,8 +1601,12 @@ void App::settingsDropDownKey(WPARAM key) {
         return;
     case VK_RETURN:
     case VK_SPACE:
-        if (line >= 0) chooseSettingsDropDown(line);
-        else closeSettingsDropDown();
+        if (line >= 0) {
+            chooseSettingsDropDown(line);
+            keepSettingsKeyboard();
+        } else {
+            closeSettingsDropDown();
+        }
         return;
     case VK_UP:
     case VK_LEFT:
@@ -1570,16 +1642,23 @@ void App::settingsDropDownKey(WPARAM key) {
 }
 
 bool App::settingsWindowShortcut(WPARAM key, LPARAM lParam, bool alt) {
-    if (keyActionFor(keyBindings_, keyChordOf(key, alt)) == KeyAction::Back) {
-        // Back from a search's results is to the tab; from a tab, the
-        // window is put away.
-        if (!(lParam & (1LL << 30))) {
+    const auto action = keyActionFor(keyBindings_, keyChordOf(key, alt));
+    if (action == KeyAction::Back) {
+        // A step back at a time: the ring goes first, then a search's
+        // results for the tab; from a tab, the window is put away.
+        if (!(lParam & (1LL << 30)) && !settingsRingBack()) {
             if (!settingsWindow_.search.text.empty()) clearSettingsSearch(true);
             else closeSettingsWindow();
         }
         return true;
     }
-    return runShortcut(key, lParam, alt);
+    const bool taken = runShortcut(key, lParam, alt);
+    // These two open a dialog, as a press on `Load…` does. With no ring the
+    // keys are the player's anyway.
+    if (settingsWindow_.ring && (action == KeyAction::OpenFiles || action == KeyAction::SubtitleLoad)) {
+        keepSettingsKeyboard();
+    }
+    return taken;
 }
 
 bool App::pointerOverSettingsWindow(POINT screen) const {

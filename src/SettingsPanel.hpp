@@ -2323,6 +2323,222 @@ inline PanelHit settingsPanelHitTest(
 }
 
 // ---------------------------------------------------------------------------
+// The ring: the settings window by the keyboard (AppSettingsKeys.cpp)
+
+// Where the ring can stand among the rows: on one control of a row -- the
+// row's place, and which of its segments, buttons, key boxes or bands -- or,
+// `trailing`, on the small button at the end of a slider.
+struct PanelRingStop {
+    int row{-1};
+    int part{};
+    bool trailing{};
+    bool operator==(const PanelRingStop&) const = default;
+};
+
+// How many places the ring has along a row, for Left and Right: one a
+// segment, button, key box or band; one in all for a switch, a rail, a line
+// and for a drop-down's or a spin box's box; none for a row that only says
+// something. A greyed row has as many as when it is live.
+inline int panelRingParts(const PanelRow& row) {
+    switch (row.kind) {
+    case PanelRowKind::Toggle:
+    case PanelRowKind::Slider:
+    case PanelRowKind::Item:
+        return 1;
+    case PanelRowKind::Choice:
+        return row.dropDown ? (row.options.empty() ? 0 : 1) : static_cast<int>(row.options.size());
+    case PanelRowKind::Buttons:
+        return row.spinBox ? 1 : static_cast<int>(row.options.size());
+    case PanelRowKind::Header:
+    case PanelRowKind::Shortcut:
+    case PanelRowKind::Equalizer:
+        return static_cast<int>(row.options.size());
+    default:
+        return 0;
+    }
+}
+
+// Whether the ring stops at a row as it goes up and down: a live control,
+// but never the buttons over the Keys tab's list. Those put every key back,
+// or clear one, at once and with no way back, so they are the mouse's alone.
+inline bool panelRingStopsAt(const PanelRow& row) {
+    return row.enabled && row.id != SettingId::ShortcutCommand && panelRingParts(row) > 0;
+}
+
+// The part the ring comes to a row on: of segments the one chosen, so a key
+// pressed out of habit there chooses what is chosen already; else the first.
+inline int panelRingFirstPart(const PanelRow& row) {
+    const bool segments = row.kind == PanelRowKind::Header || (row.kind == PanelRowKind::Choice && !row.dropDown);
+    return segments && row.selected >= 0 && row.selected < panelRingParts(row) ? row.selected : 0;
+}
+
+// The next stop down (`direction` 1) or up (-1) from one, or the first or
+// the last from none: every live control in the rows' order, a slider's
+// button right after its rail. None past the last.
+inline std::optional<PanelRingStop> panelRingStep(const std::vector<PanelRow>& rows, std::optional<PanelRingStop> from,
+                                                  int direction) {
+    const int count = static_cast<int>(rows.size());
+    if (from && from->row >= 0 && from->row < count) {
+        const PanelRow& row = rows[static_cast<std::size_t>(from->row)];
+        if (direction > 0 && !from->trailing && row.trailingToggle && panelRingStopsAt(row)) {
+            return PanelRingStop{from->row, 0, true};
+        }
+        if (direction < 0 && from->trailing) return PanelRingStop{from->row, 0, false};
+    }
+    for (int i = from ? from->row + direction : direction > 0 ? 0 : count - 1; i >= 0 && i < count; i += direction) {
+        const PanelRow& row = rows[static_cast<std::size_t>(i)];
+        if (panelRingStopsAt(row)) return PanelRingStop{i, panelRingFirstPart(row), direction < 0 && row.trailingToggle};
+    }
+    return std::nullopt;
+}
+
+// The part beside one along its row, the same at an end.
+inline int panelRingStepPart(const PanelRow& row, int part, int direction) {
+    const int to = part + direction;
+    return to >= 0 && to < panelRingParts(row) ? to : part;
+}
+
+// Where the ring goes when its row does: the stop now where the row was, or
+// after it, else the last one left. None when no control is.
+inline std::optional<PanelRingStop> panelRingNear(const std::vector<PanelRow>& rows, int wasRow) {
+    for (std::size_t i = static_cast<std::size_t>(std::max(0, wasRow)); i < rows.size(); ++i) {
+        if (panelRingStopsAt(rows[i])) return PanelRingStop{static_cast<int>(i), panelRingFirstPart(rows[i])};
+    }
+    return panelRingStep(rows, std::nullopt, -1);
+}
+
+// What a press on the ring's control is: the hit the mouse has there, so
+// both go the same way (App::activateSettingsHit). A spin box's is its
+// number, a slider's its rail, which has nothing to press.
+inline PanelHit panelRingHit(const std::vector<PanelRow>& rows, const PanelRingStop& stop) {
+    if (stop.row < 0 || stop.row >= static_cast<int>(rows.size())) return {};
+    const PanelRow& row = rows[static_cast<std::size_t>(stop.row)];
+    if (stop.trailing) return {PanelHitKind::Trailing, stop.row};
+    switch (row.kind) {
+    case PanelRowKind::Toggle: return {PanelHitKind::Toggle, stop.row};
+    case PanelRowKind::Item: return {PanelHitKind::Item, stop.row};
+    case PanelRowKind::Slider: return {PanelHitKind::Slider, stop.row};
+    case PanelRowKind::Equalizer: return {PanelHitKind::Slider, stop.row, stop.part};
+    case PanelRowKind::Header: return {PanelHitKind::Segment, stop.row, stop.part};
+    case PanelRowKind::Choice:
+        return row.dropDown ? PanelHit{PanelHitKind::DropDown, stop.row}
+                            : PanelHit{PanelHitKind::Segment, stop.row, stop.part};
+    case PanelRowKind::Buttons:
+    case PanelRowKind::Shortcut:
+        return row.spinBox ? PanelHit{PanelHitKind::Field, stop.row} : PanelHit{PanelHitKind::Button, stop.row, stop.part};
+    default: return {};
+    }
+}
+
+// The control the ring is round, as the layout has it.
+inline OverlayRect panelRingControl(const PanelLayout& layout, const std::vector<PanelRow>& rows,
+                                    const PanelRingStop& stop) {
+    const auto index = static_cast<std::size_t>(std::max(0, stop.row));
+    if (stop.row < 0 || index >= rows.size() || index >= layout.rows.size()) return {};
+    const PanelRow& row = rows[index];
+    const PanelRowGeometry& geometry = layout.rows[index];
+    if (stop.trailing) return geometry.trailing;
+    if (row.kind == PanelRowKind::Item) return geometry.row;
+    if (row.kind == PanelRowKind::Toggle || row.kind == PanelRowKind::Slider || row.dropDown || row.spinBox) {
+        return geometry.control;
+    }
+    return stop.part >= 0 && static_cast<std::size_t>(stop.part) < geometry.parts.size()
+        ? geometry.parts[static_cast<std::size_t>(stop.part)] : OverlayRect{};
+}
+
+// The ring as it is drawn: its outer edge and how round that is, and
+// whether it is cut off with the rows as they scroll. Empty for none.
+inline constexpr float kPanelRingWidth = 2.0F;
+struct PanelRing {
+    OverlayRect box;
+    float radius{};
+    bool withRows{};
+};
+
+// Round a control the ring stands just outside it, its corners the
+// control's (Overlay's controlRadius, a switch's its half height) and its
+// own width more. A page's name, a result and a band of the equalizer fill
+// their place, so there it runs along their own edge, inside.
+inline PanelRing panelRingInside(const OverlayRect& box, float scale, bool withRows) {
+    return {box, 8.0F * scale, withRows};
+}
+
+inline PanelRing panelRingRound(const PanelLayout& layout, const std::vector<PanelRow>& rows, const PanelRingStop& stop,
+                                float scale) {
+    const OverlayRect box = panelRingControl(layout, rows, stop);
+    if (!box.visible()) return {};
+    const PanelRowKind kind = rows[static_cast<std::size_t>(stop.row)].kind;
+    if (kind == PanelRowKind::Item || kind == PanelRowKind::Equalizer) return panelRingInside(box, scale, true);
+    const float width = kPanelRingWidth * scale;
+    const float corner = kind == PanelRowKind::Toggle ? box.height * 0.5F : std::min(8.0F * scale, box.height * 0.25F);
+    return {{box.x - width, box.y - width, box.width + 2.0F * width, box.height + 2.0F * width}, corner + width, true};
+}
+
+// Whether the ring's control is on the screen: its middle within the
+// content. A key does nothing to one the wheel took away but show it again.
+inline bool panelRingInView(const PanelLayout& layout, const std::vector<PanelRow>& rows, const PanelRingStop& stop) {
+    const OverlayRect box = panelRingControl(layout, rows, stop);
+    if (!box.visible()) return false;
+    if (static_cast<std::size_t>(stop.row) < layout.pinnedRows) return true;
+    const float middle = box.y + box.height * 0.5F;
+    return middle >= layout.content.y && middle <= layout.content.bottom();
+}
+
+// The least scroll that shows a row, 12 DIPs clear of the content's edges:
+// with its heading, where the row is the first under one -- a note between
+// them, which speaks for the rows under it, goes along -- and room for both.
+inline float panelRingScroll(const PanelLayout& layout, const std::vector<PanelRow>& rows, int row, float scale) {
+    const auto index = static_cast<std::size_t>(std::max(0, row));
+    if (row < 0 || index < layout.pinnedRows || index >= layout.rows.size() || index >= rows.size()) return layout.scroll;
+    const float margin = 12.0F * scale;
+    const OverlayRect& box = layout.rows[index].row;
+    const float bottom = box.bottom() + margin;
+    float top = box.y - margin;
+    std::size_t over = index;
+    while (over > layout.pinnedRows && rows[over - 1].kind == PanelRowKind::Note) --over;
+    if (over > layout.pinnedRows && rows[over - 1].kind == PanelRowKind::Header) {
+        const float heading = layout.rows[over - 1].row.y;
+        if (bottom - heading <= layout.content.height) top = heading;
+    }
+    float moved = std::max(0.0F, bottom - layout.content.bottom());
+    if (top - moved < layout.content.y) moved = top - layout.content.y;
+    return std::clamp(layout.scroll + moved, 0.0F, layout.maxScroll);
+}
+
+// Where the ring comes onto a page from the page names: the first control
+// all in view, so a page scrolled down is not taken back to its top; else
+// the first with its middle in view, else the page's first.
+inline std::optional<PanelRingStop> panelRingFirstInView(const PanelLayout& layout, const std::vector<PanelRow>& rows) {
+    std::optional<PanelRingStop> partly;
+    for (auto stop = panelRingStep(rows, std::nullopt, 1); stop; stop = panelRingStep(rows, stop, 1)) {
+        const OverlayRect box = panelRingControl(layout, rows, *stop);
+        if (box.y >= layout.content.bottom()) break;
+        if (box.y >= layout.content.y && box.bottom() <= layout.content.bottom()) return stop;
+        if (!partly && panelRingInView(layout, rows, *stop)) partly = stop;
+    }
+    return partly ? partly : panelRingStep(rows, std::nullopt, 1);
+}
+
+
+// About one view further up or down, for the page keys: the farthest stop
+// whose middle is within the content's height of this one's, but at least
+// the next. The same stop at an end.
+inline PanelRingStop panelRingPage(const PanelLayout& layout, const std::vector<PanelRow>& rows, PanelRingStop from,
+                                   int direction) {
+    const auto middle = [&](const PanelRingStop& stop) {
+        const OverlayRect box = panelRingControl(layout, rows, stop);
+        return box.y + box.height * 0.5F;
+    };
+    const float start = middle(from);
+    PanelRingStop at = from;
+    for (auto stop = panelRingStep(rows, from, direction); stop; stop = panelRingStep(rows, stop, direction)) {
+        if (at != from && std::abs(middle(*stop) - start) > layout.content.height) break;
+        at = *stop;
+    }
+    return at;
+}
+
+// ---------------------------------------------------------------------------
 // The settings window
 
 // What the window manager is told a point of the settings window is. Its

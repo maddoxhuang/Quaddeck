@@ -166,6 +166,9 @@ void App::showSheetFace(SheetFace face) {
 void App::selectSettingsTab(SettingsTab tab) {
     if (!settingsWindow_.open || tab == settingsTab_) return;
     settingsTab_ = tab;
+    // The ring was on the page before, or its name; whoever chose this one
+    // by key puts it back.
+    dropSettingsRing();
     if (tab == SettingsTab::General) {
         refreshFileTypesStatus();
         embyMeasureImageCache();

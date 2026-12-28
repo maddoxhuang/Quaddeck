@@ -172,6 +172,9 @@ struct OverlayPanelScene {
     // setting a search result led to. -1 for none.
     int flashRow{-1};
     float flash{};
+    // The ring round what the keyboard is on, the settings window's alone:
+    // empty for none (panelRingRound).
+    PanelRing ring;
     // One icon a tab, beside its caption (settingsTabGlyph), drawn where the
     // icon face is installed; empty for none.
     std::wstring tabGlyphs;
@@ -547,6 +550,10 @@ private:
     // A card in the page, as the settings window's rows stand on: a raised
     // card's ground and edge, `radius` round, with no shadow.
     void flatCard(const OverlayRect& box, float radius, float alpha, float scale);
+    // What the keyboard is on in the settings window: a ring in the text's
+    // white, which no other mark has -- the accent says what is chosen, open
+    // or being typed into, and one of those may have the ring round it.
+    void focusRing(const PanelRing& ring, float alpha, float scale);
     // What is being played, or the tab being shown: tinted in the video's
     // colour with a bar at its left.
     void currentMark(const OverlayRect& box, int video, float alpha, float scale);

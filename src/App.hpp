@@ -545,8 +545,69 @@ private:
     void renderSettingsList(ID3D11Device* device);
 
     // A key pressed in the window: the player's shortcut, but Esc (Back)
-    // puts the window away. False for a key bound to nothing.
+    // puts the window away, the ring and a search first. False for a key
+    // bound to nothing.
     bool settingsWindowShortcut(WPARAM key, LPARAM lParam, bool alt);
+    // The settings window by the keyboard (AppSettingsKeys.cpp): from Tab on
+    // a ring stands round a page's name or a control (SettingsWindow::ring),
+    // and Tab, the arrows, Enter, Space and Esc are its own; every other key
+    // is the player's as before. True for a key the ring took. An open list,
+    // a number being typed, the search box and a waiting key box have the
+    // keys before it.
+    bool settingsRingKey(WPARAM key, LPARAM lParam, bool alt);
+    // Down, Enter and Tab in the search box, which lead out of it.
+    bool settingsSearchRingKey(WPARAM key, LPARAM lParam, bool alt);
+    // A key let go: what Enter or Space went down on is pressed now.
+    void settingsRingKeyUp(WPARAM key);
+    // A file dialog or a message a key press opened, on the ring's control
+    // or a list's line or as the player's shortcut for it, has closed: it is
+    // the player's, so Windows gave the player the keyboard. The settings
+    // window has it back, or the ring's next key would be the player's.
+    void keepSettingsKeyboard();
+    // Any other key drops what Enter or Space went down on.
+    void settingsRingOtherKey(WPARAM key);
+    // An open list, a number being typed, the search box or a waiting key
+    // box has the keys.
+    bool settingsKeysElsewhere() const;
+    // The ring and its keys gone, as a press of the mouse leaves them; and
+    // the keys alone, as the keyboard leaving the window does.
+    void dropSettingsRing();
+    void dropSettingsRingKeys();
+    // Esc, or the key Back has, lets go of the band held, else takes the
+    // ring away: false with none.
+    bool settingsRingBack();
+    // A key held on from a press that was the ring's, or went into a key box
+    // with the ring there, and is done with: nobody's.
+    bool settingsRingKeySpent(WPARAM key, LPARAM lParam) const;
+    void spendSettingsRingKey(WPARAM key);
+    // It has the keys, and is drawn: not under a list, a number being typed
+    // or a waiting key box, nor while another window has the keyboard.
+    bool settingsRingShown() const;
+    PanelRing settingsRingMark() const;
+    // The rows and the layout as they stand now, before a key acts on them.
+    void refreshSettingsRing();
+    // The ring's row found again among the rows just built; gone, the ring
+    // is on the nearest control left. A video's row keeps its video's card
+    // shown when the video moves (keepSettingsRingVideo, before the rows),
+    // and goes with it to another pane (swapPanes).
+    void followSettingsRing();
+    void keepSettingsRingVideo();
+    void swapSettingsRingPanes(int first, int second);
+    int settingsRingPane(const PanelRow& row, int part) const;
+    void ringOnSettingsPages();
+    void ringOnSettingsStop(const PanelRingStop& stop);
+    void ringOnSettingsSearch();
+    void showSettingsRing();
+    void enterSettingsPage();
+    void stepSettingsRing(int direction, bool round);
+    void settingsRingPagesKey(WPARAM key, bool repeat, int direction);
+    void settingsRingSideways(int direction);
+    // The ring is on a number, which a digit starts to type.
+    bool settingsRingOnNumber() const;
+    // The ring's band of the equalizer moved by a step, while it is held.
+    void settingsRingBandStep(int direction);
+    // One step of a slider for a key, as a share of its rail.
+    float settingsRingSliderStep(const PanelRow& row) const;
     // The window is up and the pointer is on it, whatever lies beneath.
     bool pointerOverSettingsWindow(POINT screen) const;
     LRESULT settingsWindowFrameHit(POINT screen) const;
@@ -3294,6 +3355,51 @@ private:
         bool listFramed{};
         OverlayScene listScene;
         WindowSurface listSurface;
+        // The ring the keys move (AppSettingsKeys.cpp), from Tab until Esc, a
+        // press of the mouse or the window put away; none leaves the keys to
+        // the player. On the page names, or on one control of the rows. The
+        // rows are built again every frame, so its row is found again by what
+        // it is (followSettingsRing): its id, label and param, or for a row
+        // about one video its id, label and the pane that video is in, as a
+        // drag's is (dragPane); the subtitle row by its id and pane alone,
+        // as its label is the subtitle's name. `stop` is its place among the
+        // rows now, its row -1 for a setting of a page not built yet.
+        struct Ring {
+            bool onPages{true};
+            SettingId id{SettingId::None};
+            int param{-1};
+            std::wstring label;
+            // The pane, and the place that video had when the row was found;
+            // for the Videos header the segment's video.
+            int pane{-1};
+            int video{-1};
+            PanelRingStop stop;
+            // The equalizer's band it is on is held: Up and Down change that
+            // instead of going on to the next control.
+            bool held{};
+        };
+        std::optional<Ring> ring;
+        // Enter or Space down on the ring's control, which acts when the key
+        // comes up, and only on what it went down on: the key and all that
+        // says what the control is, a button's or a segment's caption too.
+        struct RingPress {
+            WPARAM key{};
+            PanelHitKind kind{PanelHitKind::None};
+            SettingId id{SettingId::None};
+            int param{-1};
+            int pane{-1};
+            int part{-1};
+            std::wstring label;
+            std::wstring caption;
+            bool operator==(const RingPress&) const = default;
+        };
+        std::optional<RingPress> ringPress;
+        // The key the ring took last, until it comes up, and whether it goes
+        // on acting as it repeats: not once the ring has gone, or has moved
+        // off what the key was pressed on. It stays the ring's all the same,
+        // so the player never gets the rest of it.
+        WPARAM ringKey{};
+        bool ringKeyActs{};
         // Where the last click let go, for the double-click that follows it.
         std::optional<RepeatControl> released;
         // The slider the last press took, by its row's id, its part and its
@@ -3327,6 +3433,12 @@ private:
     // line a setting, its path from its tab, and where it is, in `results`.
     std::vector<PanelRow> buildSettingsSearchRows(const std::wstring& query,
                                                   std::vector<SettingsWindow::SearchResult>& results) const;
+    // The ring sent to a setting a search found, once its page is built; the
+    // ring round a control of the rows as they stand; and what Enter or
+    // Space would press where the ring is, none for nothing.
+    void ringOnSettingsResult(const SettingsWindow::SearchResult& target);
+    SettingsWindow::Ring settingsRingAt(const PanelRingStop& stop) const;
+    std::optional<SettingsWindow::RingPress> settingsRingPressNow(WPARAM key) const;
     int panelDragRow_{-1};
     std::wstring noticeText_;
     ULONGLONG noticeUntil_{};
