@@ -3450,6 +3450,9 @@ private:
         SettingId pressedId{SettingId::None};
         int pressedParam{-1};
         std::wstring pressedCaption;
+        // And the video the row, or the header's tag, was about: with one
+        // closed, the next one's row stands in its place and reads the same.
+        std::optional<PaneVideo> pressedVideo;
         // A press that may become a drag of the content: where it started
         // and the scroll then. The thumb drag keeps where it was grabbed.
         bool pressArmed{};

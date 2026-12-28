@@ -885,6 +885,10 @@ void App::settingsWindowPress(POINT local) {
             settings.pressedId = row.id;
             settings.pressedParam = panelRowParam(row, hit.part);
             settings.pressedCaption = panelPressCaption(row, hit.kind, hit.part);
+            if (const int pane = settingsRingPane(row, hit.part); pane >= 0) {
+                const PaneVideo video = paneVideo(static_cast<std::size_t>(pane));
+                if (video.serial != 0) settings.pressedVideo = video;
+            }
         }
         settings.pressArmed = true;
         break;
@@ -1178,6 +1182,7 @@ void App::settingsWindowMove(POINT local, bool leftDown) {
             settings.pressedId = SettingId::None;
             settings.pressedParam = -1;
             settings.pressedCaption.clear();
+            settings.pressedVideo.reset();
             settings.drag = SettingsWindow::Drag::Scroll;
             settingsWindowMove(local, leftDown);
             return;
@@ -1215,6 +1220,7 @@ void App::settingsWindowRelease(POINT local) {
     const SettingId id = settings.pressedId;
     const int param = settings.pressedParam;
     const std::wstring caption = std::move(settings.pressedCaption);
+    const std::optional<PaneVideo> video = std::move(settings.pressedVideo);
     // A press on no control -- the blank, a heading, a row's label, a greyed
     // row -- is armed with no kind (settingsWindowPress, Sheet).
     const bool sheetPress = settings.pressArmed && kind == PanelHitKind::None;
@@ -1223,6 +1229,7 @@ void App::settingsWindowRelease(POINT local) {
     settings.pressedId = SettingId::None;
     settings.pressedParam = -1;
     settings.pressedCaption.clear();
+    settings.pressedVideo.reset();
     settings.pressArmed = false;
     if (settings.window && GetCapture() == settings.window) ReleaseCapture();
     // Let go without having become a scroll, it is a click too, and ends a
@@ -1243,6 +1250,11 @@ void App::settingsWindowRelease(POINT local) {
         const auto& current = settings.rows[static_cast<std::size_t>(row)];
         if (current.id != id || panelRowParam(current, part) != param ||
             panelPressCaption(current, kind, part) != caption) return;
+        // One about a video, only while it is still about that one.
+        if (video) {
+            const auto held = paneOfVideo(*video);
+            if (!held || static_cast<int>(*held) != settingsRingPane(current, part)) return;
+        }
     }
     activateSettingsHit(hit);
 }
@@ -1262,6 +1274,7 @@ void App::settingsWindowCancelPress() {
     settings.pressedId = SettingId::None;
     settings.pressedParam = -1;
     settings.pressedCaption.clear();
+    settings.pressedVideo.reset();
     settings.pressArmed = false;
     if (settings.window && GetCapture() == settings.window) ReleaseCapture();
 }
