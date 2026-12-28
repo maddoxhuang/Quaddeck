@@ -1,4 +1,5 @@
-// Legacy QuadDeck adaptive approximation kept for existing presets.
+// Existing presets can load this standalone shader, which adapts the
+// vibrance strength to each pixel's chroma using fixed coefficients.
 // Derived from aston89's Smart-vibrance-for-reshade (GPL-3.0,
 // https://github.com/aston89/Smart-vibrance-for-reshade); see LICENSE.
 // For the complete four-parameter Smart Vibrance Plus effect, select the
