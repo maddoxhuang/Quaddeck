@@ -1,6 +1,8 @@
 include(FindPackageHandleStandardArgs)
 
 set(_FFMPEG_COMPONENTS ${FFmpeg_FIND_COMPONENTS})
+# Without an explicit component list, look for the demuxer, codec, utility,
+# video scaling and audio resampling libraries used by the player.
 if(NOT _FFMPEG_COMPONENTS)
   set(_FFMPEG_COMPONENTS avformat avcodec avutil swscale swresample)
 endif()
