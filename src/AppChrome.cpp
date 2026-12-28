@@ -894,6 +894,7 @@ void App::updateHoverControls(POINT cursor) {
 void App::buildOverlayScene() {
     // What a dragged rail stands for may have changed since the last frame.
     followSeekDrag();
+    followLoopDrag();
     RECT client{};
     GetClientRect(videoWindow_, &client);
     OverlayScene& scene = scene_;
@@ -1837,6 +1838,7 @@ void App::beginLoopPointDrag(int pane, int point, POINT local) {
     loopDragGrab_ = static_cast<float>(local.x) - railPointX(rail, inset, point == 1 ? shares.b01 : shares.a01);
     loopDragPressX_ = local.x;
     loopDragMoved_ = false;
+    loopDrag_ = {};
     beginControlDrag(ControlDrag::LoopPoint, pane, local);
 }
 
@@ -1930,6 +1932,9 @@ void App::beginControlDrag(ControlDrag kind, int pane, POINT local) {
     dragPane_ = pane;
     fineSeek_ = {};
     seekDrag_ = {};
+    POINT corner{};
+    ClientToScreen(videoWindow_, &corner);
+    dragWindowX_ = corner.x;
     if (kind == ControlDrag::MasterSeek || kind == ControlDrag::PaneSeek) {
         const auto origins = paneOrigins();
         for (std::size_t each = 0; each < kMaxPanes; ++each) {
@@ -1938,11 +1943,35 @@ void App::beginControlDrag(ControlDrag kind, int pane, POINT local) {
                 seekDrag_.videos[each] = paneVideo(each);
             }
         }
-        seekDrag_.length = seekDragLength();
-        seekDrag_.origin = seekDragOrigin();
+        followSeekDrag();
     }
     SetCapture(videoWindow_);
     updateControlDrag(local);
+}
+
+OverlayRect App::draggedRail() const {
+    if (controlDrag_ != ControlDrag::MasterSeek && controlDrag_ != ControlDrag::PaneSeek &&
+        controlDrag_ != ControlDrag::LoopPoint) return {};
+    if (controlDrag_ == ControlDrag::MasterSeek || dragPane_ < 0) return barLayout_[BarItem::Seek];
+    return dragPane_ < static_cast<int>(kMaxPanes) ? paneChrome_[static_cast<std::size_t>(dragPane_)].timeline
+                                                  : OverlayRect{};
+}
+
+void App::followDraggedWindow() {
+    POINT corner{};
+    if (!ClientToScreen(videoWindow_, &corner)) return;
+    const LONG moved = std::exchange(dragWindowX_, corner.x) - corner.x;
+    if (moved == 0) return;
+    const float way = static_cast<float>(moved);
+    fineSeek_.x += way;
+    fineSeek_.loose = true;
+    loopDragPressX_ += moved;
+    loopDragGrab_ += way;
+    loopDrag_.x += way;
+}
+
+RailClock App::deckClock(std::size_t pane) const {
+    return deckRailClock(startDelays_[pane], syncAdjustments_[pane], playbackRates_[pane]);
 }
 
 double App::seekDragLength() const {
@@ -1966,14 +1995,6 @@ double App::seekDragLength() const {
         ? sources_[pane]->duration() : 0.0;
 }
 
-// The videos F6 or Emby opened share a time that is each one's own less its
-// offset; the last one left has the bar for its own.
-std::optional<double> App::seekDragOrigin() const {
-    const int own = controlDrag_ == ControlDrag::MasterSeek ? barTime().pane : -1;
-    if (own < 0) return std::nullopt;
-    return browserOffsets_[static_cast<std::size_t>(own)];
-}
-
 void App::followSeekDrag() {
     if (controlDrag_ != ControlDrag::MasterSeek && controlDrag_ != ControlDrag::PaneSeek) return;
     bool begunOnVideo = false;
@@ -1991,26 +2012,112 @@ void App::followSeekDrag() {
         endControlDrag(false);
         return;
     }
+    // A rail that another place or another width moved from under a pointer
+    // that rests -- a video closed, the window sized or moved -- still has
+    // the mark at the time chosen: from there the drag goes by the way moved.
+    // The share would else be read anew from wherever the pointer is.
+    followDraggedWindow();
+    if (const OverlayRect rail = draggedRail(); rail.visible()) {
+        const OverlayRect& was = seekDrag_.rail;
+        if (was.visible() && (rail.x != was.x || rail.width != was.width)) fineSeek_.loose = true;
+        seekDrag_.rail = rail;
+    }
     const double length = seekDragLength();
     if (length <= 0.0) return;
-    // The same moment is counted an offset apart in the shared time and in
-    // one video's own. While the rail is one video's own it counts from its
-    // start, and an offset set or reset meanwhile moves nothing on it.
-    const auto origin = seekDragOrigin();
-    const double later = origin.has_value() != seekDrag_.origin.has_value()
-        ? origin.value_or(0.0) - seekDrag_.origin.value_or(0.0) : 0.0;
-    if (seekDrag_.length > 0.0 && (length != seekDrag_.length || later != 0.0)) {
+    BarRail counts = BarRail::Deck;
+    PaneArray<std::optional<RailClock>> clocks{};
+    if (controlDrag_ == ControlDrag::MasterSeek) {
+        const int own = barTime().pane;
+        counts = linkedBrowserSeekBars() ? BarRail::Shared : own >= 0 ? BarRail::Own : BarRail::Deck;
+        for (std::size_t each = 0; each < kMaxPanes; ++each) {
+            const auto pane = paneOfVideo(seekDrag_.videos[each]);
+            if (!pane) continue;
+            // The videos F6 or Emby opened share a time that is each one's
+            // own less its offset.
+            if (counts == BarRail::Shared) clocks[each] = RailClock{1.0, browserOffsets_[*pane]};
+            else if (counts == BarRail::Deck) clocks[each] = deckClock(*pane);
+            else if (static_cast<int>(*pane) == own) clocks[each] = RailClock{};
+        }
+    }
+    if (seekDrag_.length > 0.0) {
         const double stands = dragFraction_ * seekDrag_.length;
-        seekDrag_.kept = (dragFraction_ == seekDrag_.shown ? seekDrag_.kept : stands) + later;
-        dragFraction_ = fineSeekRescaled(fineSeek_, dragFraction_, seekDrag_.length, length, seekDrag_.kept - stands);
-        seekDrag_.shown = dragFraction_;
+        const double chosen = dragFraction_ == seekDrag_.shown ? seekDrag_.kept : stands;
+        // The same moment of a video that was on the rail and still is, where
+        // the rail counts another time now. While it counts the same one, an
+        // offset set or reset meanwhile moves nothing on it. Of several, one
+        // that has a frame at that moment, neither over nor yet to begin, and
+        // of those the one whose number changes least; with none, the time
+        // stays the number it was. The only one goes to its end or its start.
+        double now = chosen;
+        if (counts != seekDrag_.counts) {
+            int both = 0;
+            for (std::size_t each = 0; each < kMaxPanes; ++each) both += clocks[each] && seekDrag_.clocks[each] ? 1 : 0;
+            std::optional<double> same;
+            for (std::size_t each = 0; each < kMaxPanes; ++each) {
+                if (!clocks[each] || !seekDrag_.clocks[each]) continue;
+                const RailClock& was = *seekDrag_.clocks[each];
+                const auto pane = paneOfVideo(seekDrag_.videos[each]);
+                const double ends = pane && sources_[*pane] ? sources_[*pane]->duration() : 0.0;
+                const double at = chosen * was.rate + was.start;
+                constexpr double kRounding = 0.001;
+                if (both > 1 && (at < -kRounding || (ends > 0.0 && at > ends + kRounding))) continue;
+                const double moment = railTimeOf(chosen, was, *clocks[each]);
+                if (!same || std::abs(moment - chosen) < std::abs(*same - chosen)) same = moment;
+            }
+            now = same.value_or(chosen);
+        }
+        if (length != seekDrag_.length || now != chosen) {
+            dragFraction_ = fineSeekRescaled(fineSeek_, dragFraction_, seekDrag_.length, length, now - stands);
+            seekDrag_.kept = now;
+            seekDrag_.shown = dragFraction_;
+        }
     }
     seekDrag_.length = length;
-    seekDrag_.origin = origin;
+    seekDrag_.counts = counts;
+    seekDrag_.clocks = clocks;
+}
+
+void App::followLoopDrag() {
+    if (controlDrag_ != ControlDrag::LoopPoint) return;
+    followDraggedWindow();
+    const RailLoopTimes loop = loopDragRail();
+    // Another's loop there, or none: let go now, it moves nothing.
+    if (!loop.shown || loop.owner != loopDragOwner_ || loop.duration <= 0.0) return;
+    auto& drag = loopDrag_;
+    const RailClock clock = loop.timeline ? deckClock(static_cast<std::size_t>(loop.owner)) : RailClock{};
+    const bool begun = drag.length > 0.0;
+    if (begun) {
+        // An offset set by a key is the clock's at once and the deck's length
+        // only with the next frame: a time past the rail's end is kept, as a
+        // seek's is, for the length that reaches it.
+        const double stands = dragFraction_ == drag.shown ? drag.kept : static_cast<double>(dragFraction_) * drag.length;
+        const double now = railTimeOf(stands, drag.clock, clock);
+        if (loop.duration != drag.length || now != stands) {
+            dragFraction_ = static_cast<float>(std::clamp(now / loop.duration, 0.0, 1.0));
+            drag.kept = now;
+            drag.shown = dragFraction_;
+        }
+    }
+    drag.length = loop.duration;
+    drag.clock = clock;
+    const OverlayRect rail = draggedRail();
+    if (!rail.visible()) return;
+    // Its mark moved from under the pointer, by that or with the rail: taken
+    // again where it is now, so that a pointer at rest moves nothing.
+    if (begun && (dragFraction_ != drag.share || rail.x != drag.rail.x || rail.width != drag.rail.width)) {
+        // Of a time past the rail's end, from where that would be.
+        const float inset = (dragPane_ < 0 ? kBarSeekInset : kRailInset) * uiScale_;
+        const float past = dragFraction_ == drag.shown
+            ? static_cast<float>(drag.kept / loop.duration) - dragFraction_ : 0.0F;
+        loopDragGrab_ = drag.x - railPointX(rail, inset, dragFraction_) - past * std::max(0.0F, rail.width - 2.0F * inset);
+    }
+    drag.rail = rail;
+    drag.share = dragFraction_;
 }
 
 void App::updateControlDrag(POINT local) {
     followSeekDrag();
+    followLoopDrag();
     const float x = static_cast<float>(local.x);
     const float y = static_cast<float>(local.y);
     switch (controlDrag_) {
@@ -2032,13 +2139,12 @@ void App::updateControlDrag(POINT local) {
     case ControlDrag::LoopPoint: {
         // Along the rail it was taken on, less where on its mark it was
         // taken; a rail that has gone keeps the point where it was.
-        const bool onBar = dragPane_ < 0;
-        const OverlayRect rail = onBar ? barLayout_[BarItem::Seek]
-            : dragPane_ < static_cast<int>(kMaxPanes) ? paneChrome_[static_cast<std::size_t>(dragPane_)].timeline
-            : OverlayRect{};
-        if (rail.visible()) {
-            dragFraction_ = railFraction(x - loopDragGrab_, rail, (onBar ? kBarSeekInset : kRailInset) * uiScale_);
+        if (const OverlayRect rail = draggedRail(); rail.visible()) {
+            const float inset = (dragPane_ < 0 ? kBarSeekInset : kRailInset) * uiScale_;
+            dragFraction_ = railFraction(x - loopDragGrab_, rail, inset);
+            loopDrag_.share = dragFraction_;
         }
+        loopDrag_.x = x;
         loopDragMoved_ = loopDragMoved_ || local.x != loopDragPressX_;
         // The window has the pointer captured, which asks for no cursor.
         SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));

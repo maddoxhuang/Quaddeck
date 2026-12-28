@@ -1000,9 +1000,10 @@ struct FineSeekMetrics {
 };
 
 // A seek drag's step -- 0 at the rail, 1 to 3 above it -- and whether it has
-// had one since the press; `x` is where the pointer was last. `loose`: what
-// the rail stands for got another length during the drag (fineSeekRescaled).
-// As made, a drag at its rail.
+// had one since the press; `x` is where the pointer was last. `loose`: the
+// mark is no longer under the pointer, since what the rail stands for got
+// another length during the drag (fineSeekRescaled), or the rail another
+// place in its window or the window on the screen. As made, at its rail.
 struct FineSeek {
     int step{};
     bool used{};

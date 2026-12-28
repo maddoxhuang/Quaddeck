@@ -158,15 +158,22 @@ private:
     bool draggingRailOrVolume() const;
     bool dragTakesPointer() const;
     void beginControlDrag(ControlDrag kind, int pane, POINT local);
-    // How long what the dragged seek rail stands for is, 0 while not known;
-    // and the offset of the one video that has the bar's rail for its own,
-    // none where the rail is another.
+    // The rail a seek or a loop's point is dragged on: the bar's, or its
+    // pane's own; nothing where that one is not up.
+    OverlayRect draggedRail() const;
+    // The window it is in moved on the screen, to fullscreen, say: a pointer
+    // at rest there has another x in the window, which is no way moved.
+    void followDraggedWindow();
+    // How long what the dragged seek rail stands for is, 0 while not known.
     double seekDragLength() const;
-    std::optional<double> seekDragOrigin() const;
-    // A seek's drag keeps the time it chose when those change, and is called
-    // off once none of the videos it was begun on is there: a file opened in
+    // A seek's drag keeps the time it chose when that changes, or what the
+    // bar's rail counts, and its mark when the rail moves; it is called off
+    // once none of the videos it was begun on is there: a file opened in
     // their place is not sought at the old one's time.
     void followSeekDrag();
+    // So does the drag of a loop's point, for as long as the rail shows the
+    // loop it was taken from.
+    void followLoopDrag();
     void updateControlDrag(POINT local);
     void endControlDrag(bool commit);
     void activateBarItem(BarItem item);
@@ -3256,13 +3263,21 @@ private:
     // How far up from its rail a seek's drag has been pulled (MasterSeek and
     // PaneSeek); at the rail, never pulled up, before and after each.
     FineSeek fineSeek_{};
+    // Where on the screen the window's left edge was last, during that drag
+    // and a loop point's (followDraggedWindow).
+    LONG dragWindowX_{};
+    // The bar's rail counts the deck's time, the one F6 or Emby videos share,
+    // or that of the one video that has it for its own.
+    enum class BarRail { Deck, Shared, Own };
     // What that drag was begun on (followSeekDrag): the videos of its rail,
-    // the length its share is of, and the offset of the one that has the
-    // bar's rail for its own (seekDragOrigin).
+    // the length its share is of, on the bar what the rail counts and how
+    // each of the videos stands to that, and where the rail was.
     struct SeekDragSubject {
         PaneArray<PaneVideo> videos{};
         double length{};
-        std::optional<double> origin;
+        BarRail counts{BarRail::Deck};
+        PaneArray<std::optional<RailClock>> clocks{};
+        OverlayRect rail;
         // The time last kept through a change of those, and the share that
         // stands for it: a rail that does not reach it stands at its end,
         // and the next one that does has it again.
@@ -3270,6 +3285,8 @@ private:
         float shown{-1.0F};
     };
     SeekDragSubject seekDrag_{};
+    // The deck's time against a video opened on it.
+    RailClock deckClock(std::size_t pane) const;
     // A loop point's drag: which point (0 A, 1 B), whose loop it took (-1
     // the shared time's), how far from the point's mark the pointer took
     // it, and whether it has moved since. The point under the pointer on
@@ -3279,6 +3296,20 @@ private:
     float loopDragGrab_{};
     int loopDragPressX_{};
     bool loopDragMoved_{};
+    // What its share is of and, where that is the deck's time and the loop a
+    // video's own, how they stand to each other; the rail and the share it
+    // was last grabbed at, and where the pointer was (followLoopDrag).
+    struct LoopDragSubject {
+        double length{};
+        RailClock clock;
+        OverlayRect rail;
+        float share{};
+        float x{};
+        // As a seek's: the time last kept, and the share that stands for it.
+        double kept{};
+        float shown{-1.0F};
+    };
+    LoopDragSubject loopDrag_{};
     int hotBarLoopPoint_{-1};
     int hotPaneLoopPoint_{-1};
     int dropTargetPane_{-1};

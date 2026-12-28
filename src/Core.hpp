@@ -492,6 +492,28 @@ inline double timelineForSourceTime(
     return std::max(delay, delay + (std::max(0.0, sourceSeconds) - syncAdjustmentSeconds) / rate);
 }
 
+// How the time a rail counts stands to a video's own: the video's is the
+// rail's times `rate`, plus `start`. As made, the rail is the video's own.
+struct RailClock {
+    double rate{1.0};
+    double start{};
+    bool operator==(const RailClock&) const = default;
+};
+
+// The deck's, for a video opened on it: sourceTime, running on before the
+// video's start.
+inline RailClock deckRailClock(double startDelaySeconds, double syncAdjustmentSeconds, double playbackRate = 1.0) {
+    const double rate = std::clamp(playbackRate, 0.25, 4.0);
+    return {rate, syncAdjustmentSeconds - std::max(0.0, startDelaySeconds) * rate};
+}
+
+// Where the same moment of a video is on a rail that counts by `to`, given
+// where it is on one that counts by `from`.
+inline double railTimeOf(double seconds, const RailClock& from, const RailClock& to) {
+    if (from == to || to.rate <= 0.0) return seconds;
+    return (seconds * from.rate + from.start - to.start) / to.rate;
+}
+
 // The adjustment under which a pane shows sourceSeconds at timelineSeconds:
 // sourceTime turned round for the adjustment. Zero asked for is the pane's
 // own start put at that moment of the timeline.
