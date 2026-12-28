@@ -156,6 +156,7 @@ AppSettings App::captureAppSettings() const {
     state.ownFolderSorts = ownFolderSorts_;
     state.folderSorts = folderSorts_;
     state.folderFlats = folderFlats_;
+    state.embyFavoriteFilters = embyFavoriteFilters_;
     state.externalSubtitleFilter = externalSubtitleFilter_;
     state.embyDelete = embyDeleteEnabled_;
     state.playOrder = playOrder_;
@@ -323,6 +324,8 @@ bool App::loadAppSettings() {
     videoOutput_ = clampVideoOutputSettings(state.video);
     applyVideoOutput();
     embyBrowser_ = clampEmbyBrowserPrefs(state.embyBrowser);
+    embyBrowser_.favorites = false;
+    embyFavoriteFilters_ = std::move(state.embyFavoriteFilters);
     embyLibraries_ = state.embyLibraries;
     ownFolderSorts_ = state.ownFolderSorts;
     folderSorts_ = state.folderSorts;

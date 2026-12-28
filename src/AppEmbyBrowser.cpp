@@ -460,7 +460,7 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
         rows.back().selected = embyShownView();
         rows.back().columnNames = !tiles && !narrowList;
         rows.back().buttonsOn = {false, false, arrange && embyBrowser_.unplayed,
-                                 favoritesOffered && embyBrowser_.favorites,
+                                 favoritesOffered && embyPageFavorites(embyPages_.back()),
                                  flatOffered && embyPageFlat(embyPages_.back()),
                                  personPage ? embyBrowser_.personDetails
                                             : libraryDetails && embyLibraryDetailsEnabled(embyLibraries_,
@@ -878,7 +878,7 @@ std::string App::embyListPath(const EmbyPage& page, int startIndex, int limit) c
     arrangement.descending = pageSort.descending;
     arrangement.unplayed = embyBrowser_.unplayed;
     arrangement.flat = embyPageFlat(page);
-    arrangement.favorites = embyBrowser_.favorites;
+    arrangement.favorites = embyPageFavorites(page);
     arrangement.filter = page.filter;
     return emby::itemsPath(userId,
                            emby::listQuery(embyListPage(page), arrangement, startIndex, limit, kEmbyListFields));
@@ -901,7 +901,7 @@ std::vector<std::string> App::embySearchParents(const EmbyPage& page) const {
 std::string App::embySearchPath(const std::string& parentId, const std::string& term) const {
     return emby::itemsPath(emby_.session().userId,
                            emby::searchQuery(parentId, term,
-                                             emby::arrangementFilters(embyBrowser_.unplayed, embyBrowser_.favorites),
+                                             emby::arrangementFilters(embyBrowser_.unplayed, embyListsFavoritesOnly()),
                                              kEmbySearchPerLibrary, kEmbyListFields));
 }
 
@@ -1575,22 +1575,33 @@ void App::embyToggleUnplayed() {
     if (embyBrowserOpen_ && embyPageAcceptsFilters()) embyRequestPage();
 }
 
-void App::embyToggleFavoritesFilter() {
-    embyBrowser_.favorites = !embyBrowser_.favorites;
-    if (embyBrowserOpen_ && embyPageAcceptsFilters() && embyPages_.back().kind != EmbyPage::Kind::Favorites) {
-        embyRequestPage();
+std::string App::embyFavoriteFilterKey(const EmbyPage& page) const {
+    if (page.kind == EmbyPage::Kind::Search) {
+        // Keep the choice for the search scope, independent of the words typed.
+        return embyPageKeySortKey(page.searchesScope() ? "search:" + page.scopeId : "search");
     }
+    if (page.kind == EmbyPage::Kind::Favorites) return {};
+    return embyPageSortKey(page);
+}
+
+bool App::embyPageFavorites(const EmbyPage& page) const {
+    return embyFavoriteFilters_.contains(embyFavoriteFilterKey(page));
+}
+
+void App::embyToggleFavoritesFilter() {
+    if (!embyPageAcceptsFilters()) return;
+    const auto key = embyFavoriteFilterKey(embyPages_.back());
+    if (key.empty()) return;
+    if (!embyFavoriteFilters_.erase(key)) embyFavoriteFilters_.insert(key);
+    if (embyBrowserOpen_) embyRequestPage();
 }
 
 bool App::embyListsFavoritesOnly() const {
     // The list under an information page counts too: what is unmarked
     // there leaves it.
     if (embyPages_.empty()) return false;
-    const auto kind = embyPages_.back().kind;
-    return kind == EmbyPage::Kind::Favorites ||
-           (embyBrowser_.favorites && (kind == EmbyPage::Kind::Library || kind == EmbyPage::Kind::Folder ||
-                                       kind == EmbyPage::Kind::Playlist || kind == EmbyPage::Kind::Search ||
-                                       kind == EmbyPage::Kind::Person));
+    const auto& page = embyPages_.back();
+    return page.kind == EmbyPage::Kind::Favorites || embyPageFavorites(page);
 }
 
 void App::embySetFlat(bool flat) {
@@ -2696,7 +2707,7 @@ void App::embySearchArrived(std::uint64_t serial, const std::shared_ptr<EmbySear
         embyNoteError_ = true;
     } else {
         embyNote_ = !embyItems_.empty()  ? L"Matches the start of a word in a title."
-                  : embyBrowser_.favorites ? L"No favorite's title starts a word with that."
+                  : embyListsFavoritesOnly() ? L"No favorite's title starts a word with that."
                                            : L"No title starts a word with that.";
         embyNoteError_ = false;
     }
@@ -3011,7 +3022,7 @@ bool App::embyPageTakesExternal(const EmbyPage& page) const {
     case EmbyPage::Kind::Library:
         if (page.collectionType == "boxsets" || page.collectionType == "playlists") return false;
         // Its favorites can be episodes; else it lists its series.
-        return page.collectionType != "tvshows" || embyBrowser_.favorites;
+        return page.collectionType != "tvshows" || embyPageFavorites(page);
     default: return false;
     }
 }

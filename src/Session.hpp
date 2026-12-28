@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <istream>
 #include <ostream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -83,6 +84,7 @@ struct AppSettings {
     bool ownFolderSorts{};
     FolderSorts folderSorts;
     FolderFlats folderFlats;
+    std::set<std::string> embyFavoriteFilters;
     // Whether the browsers offer to list only the videos with external
     // subtitles; that it is on is embyBrowser's externalSubtitles.
     bool externalSubtitleFilter{};
@@ -360,6 +362,10 @@ inline bool writeAppSettings(std::wostream& output, const AppSettings& state) {
     if (state.rtxVideo.frameGeneration || state.rtxVideo.aiDenoise) {
         output << L"nvidiavfx " << state.rtxVideo.frameGeneration << L' ' << state.rtxVideo.aiDenoise << L'\n';
     }
+    for (const auto& key : state.embyFavoriteFilters) {
+        if (!validFolderSortKey(key) || key.front() != 'e') return false;
+        output << L"embyfavoritefilter " << utf8ToWideText(key) << L'\n';
+    }
     return output.good();
 }
 
@@ -379,6 +385,7 @@ inline bool readAppSettings(std::wistream& input, AppSettings& state) {
     state.ownFolderSorts = false;
     state.folderSorts = FolderSorts{};
     state.folderFlats = FolderFlats{};
+    state.embyFavoriteFilters.clear();
     state.externalSubtitleFilter = false;
     state.embyDelete = false;
     state.playOrder = PlayOrder::InOrder;
@@ -646,16 +653,23 @@ inline bool readAppSettings(std::wistream& input, AppSettings& state) {
         state.embyBrowser.externalSubtitles = state.externalSubtitleFilter && on;
     }
     if (!readStyle(input, state.style) || !std::isfinite(state.volume)) return false;
-    if (version >= 34 && !input.eof()) {
-        input >> std::ws;
+    if (version >= 34) {
         std::wstring line;
-        if (!input.eof() && std::getline(input, line)) {
+        while (!input.eof()) {
+            input >> std::ws;
+            if (input.eof() || !std::getline(input, line)) break;
             std::wistringstream fields(line);
-            bool frameGeneration{}, aiDenoise{};
-            if ((fields >> key) && key == L"nvidiavfx" && (fields >> frameGeneration >> aiDenoise) &&
-                (fields >> std::ws).eof()) {
+            if (!(fields >> key)) continue;
+            if (key == L"nvidiavfx") {
+                bool frameGeneration{}, aiDenoise{};
+                if (!(fields >> frameGeneration >> aiDenoise) || !(fields >> std::ws).eof()) continue;
                 state.rtxVideo.frameGeneration = frameGeneration;
                 state.rtxVideo.aiDenoise = aiDenoise;
+            } else if (key == L"embyfavoritefilter") {
+                std::wstring name;
+                if (!(fields >> name) || !(fields >> std::ws).eof()) continue;
+                const auto filter = wideToUtf8Text(name);
+                if (validFolderSortKey(filter) && filter.front() == 'e') state.embyFavoriteFilters.insert(filter);
             }
         }
     }

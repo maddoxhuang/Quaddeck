@@ -101,7 +101,7 @@ struct EmbyBrowserPrefs {
     bool descending{};
     bool unplayed{};
     bool flat{};         // every video under a folder, subfolders flattened
-    bool favorites{};    // only the account's favorites under the page
+    bool favorites{};    // legacy global filter in QCONFIG, ignored when opening a page
     // Only the videos with a subtitle file of their own, in F6 and Emby
     // alike; never on while F5 > General's switch does not offer it.
     bool externalSubtitles{};

@@ -1161,6 +1161,8 @@ private:
     void embyFilterValuesArrived(std::uint64_t account, const std::string& libraryId, emby::FilterKind kind,
                                  const EmbyClient::Response& response);
     // The whole page, or only the account's favorites under it.
+    std::string embyFavoriteFilterKey(const EmbyPage& page) const;
+    bool embyPageFavorites(const EmbyPage& page) const;
     void embyToggleFavoritesFilter();
     // The page lists only favorites: the Favorites page, or a page the
     // filter is on for.
@@ -2801,6 +2803,7 @@ private:
     bool ownFolderSorts_{};
     FolderSorts folderSorts_;
     FolderFlats folderFlats_;
+    std::set<std::string> embyFavoriteFilters_;
     // F5 > General: whether the toolbars offer "External subs".
     bool externalSubtitleFilter_{};
     std::optional<EmbyDetails> embyDetails_;
