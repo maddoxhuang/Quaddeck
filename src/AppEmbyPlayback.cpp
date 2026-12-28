@@ -89,8 +89,18 @@ int App::embyPlayingPane(const std::string& itemId) const {
 void App::embyRequestPlay(const emby::Item& item, const emby::PlaybackQueue& queue, bool add, bool fromBeginning) {
     if (!emby_.session().signedIn() || (!emby::isPlayableVideo(item) && !emby::isPhoto(item))) return;
     if (const int existing = embyPlayingPane(item.id); existing >= 0) {
-        embySelectTarget(static_cast<std::size_t>(existing));
-        showNotice(L"Already open in " + embyTargetLabel());
+        const auto pane = static_cast<std::size_t>(existing);
+        embySelectTarget(pane);
+        if (!add && !fromBeginning && emby::isPlayableVideo(item) && emby::queueIndex(queue, item.id) >= 0) {
+            auto& state = *embyPanes_[pane];
+            state.queue = queue;
+            state.queueReorderSerial = 0;
+            state.neighbourStep.reset();
+            updateTitle();
+            showNotice(L"Playlist updated for " + embyTargetLabel());
+        } else {
+            showNotice(L"Already open in " + embyTargetLabel());
+        }
         return;
     }
     std::size_t pane = embyPlaybackTarget();
