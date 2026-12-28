@@ -759,7 +759,7 @@ private:
     // still there, at that scroll; else it is read again where the list
     // stands and nothing moves, so what else scrolls or changes a list, or
     // the rows over it, need not know of it.
-    struct HeldEntry {
+    struct HeldPlace {
         PanelListPlace place;
         // What the entry is (listEntryKey); empty for no place, with only
         // `centre` to say.
@@ -768,6 +768,17 @@ private:
         // then and not when the list is put back: one that fits its sheet
         // for a while is at its top too, and still goes back to its entry.
         bool atTop{};
+        // The shape the list had when it was read.
+        ListShape from;
+    };
+    struct HeldEntry : HeldPlace {
+        // The one before, where rows came or went over a list that stopped
+        // short of it at its end: for another shape the list is held at what
+        // it then showed, and in the shape the first was read in it goes
+        // back to that. So a line more of Continue watching while a video is
+        // stopped does not cost the place it was opened from, nor does what
+        // the list then shows changing in its turn.
+        std::optional<HeldPlace> before;
         // The entry the first video was opened from: to the middle, once,
         // when the list is next laid out, if a pane still has that video
         // (`video`: its subtitleSerial_). Kept apart from the place, where
@@ -779,10 +790,12 @@ private:
         };
         std::optional<Centre> centre;
         float scroll{};
-        // Whether the list stood at the place when last laid out. One that
-        // fits its sheet for a while, or stops at its end, does not, and
-        // what comes or goes over it then says nothing of the place.
-        bool reached{};
+        // The scroll that would have stood the list at the place when it was
+        // last laid out, also past its ends (panelListPlaceScroll): another
+        // one now, and something came or went over the entry. A list that
+        // stops at its end does not stand there, so its own scroll, which
+        // stays, would not say so.
+        std::optional<double> at;
         ListShape shape;
     };
     // Emby (AppEmby.cpp): one page of the browser, and what a pane playing

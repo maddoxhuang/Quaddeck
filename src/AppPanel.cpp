@@ -784,9 +784,11 @@ void App::noteHeldEntry() {
     held.place = *place;
     held.key = listEntryKey(place->param);
     held.atTop = scroll <= 0.0F;
+    held.from = held.shape;
+    held.before.reset();
     held.centre.reset();
     held.scroll = settingsScroll_;
-    held.reached = true;
+    held.at = scroll;
 }
 
 bool App::returnToHeldEntry(float asked, const ListShape& shape) {
@@ -824,15 +826,39 @@ bool App::returnToHeldEntry(float asked, const ListShape& shape) {
         if (held.shape == shape) {
             // Nothing to go back for. The list changed, or came lower or
             // higher with the rows over it, and the entry is no longer the
-            // one in view here: another is read.
+            // one in view here: another is read. All of a list that fits its
+            // sheet is in view, which says nothing of the entry.
             const auto at = panelListPlaceScroll(panelLayout_, panelRuns_, id, held.place, uiScale_);
-            if (listEntryKey(held.place.param) != held.key || !at ||
-                (held.reached && std::abs(*at - asked) > kHeldPlaceSlack)) slot->reset();
+            const bool there = at && listEntryKey(held.place.param) == held.key;
+            if (there && (panelLayout_.maxScroll <= 0.0F || !held.at ||
+                          std::abs(*at - *held.at) <= kHeldPlaceSlack)) return false;
+            const auto shown = panelListPlaceAt(panelLayout_, panelRuns_, panelLayout_.scroll, uiScale_);
+            // Another has its place, or it stood there: the viewer has seen
+            // it go. With one before it, which the viewer chose, that one is
+            // still gone back to, and only what the list shows is read again.
+            const bool gone = !there || std::abs(*held.at - asked) <= kHeldPlaceSlack;
+            if (!shown || (gone && !held.before)) {
+                slot->reset();
+                return false;
+            }
+            if (!held.before) held.before = static_cast<const HeldPlace&>(held);
+            held.place = *shown;
+            held.key = listEntryKey(shown->param);
+            held.atTop = panelLayout_.scroll <= 0.0F;
+            held.from = shape;
             return false;
+        }
+        if (held.before && held.before->from == shape) {
+            HeldPlace before = std::move(*held.before);
+            held.before.reset();
+            if (find(before.place.param, before.key)) static_cast<HeldPlace&>(held) = std::move(before);
         }
         const bool there = find(held.place.param, held.key);
         to = held.atTop ? 0.0F : panelScrollToListPlace(panelLayout_, panelRuns_, id, held.place, uiScale_);
-        if (!there) slot->reset();
+        // Gone, its place is read again where the list comes to stand
+        // (holdListEntry), beside the one before it.
+        if (!there && held.before) held.key.clear();
+        else if (!there) slot->reset();
     }
     if (!to) return false;
     // A list being dragged by hand goes on from where it is put.
@@ -845,19 +871,23 @@ bool App::returnToHeldEntry(float asked, const ListShape& shape) {
 void App::holdListEntry(const ListShape& shape) {
     auto* const slot = shownHeldEntry();
     if (!slot || panelRuns_.empty()) return;
-    if (!*slot) {
+    if (!*slot || (*slot)->key.empty()) {
         const auto place = panelListPlaceAt(panelLayout_, panelRuns_, panelLayout_.scroll, uiScale_);
-        if (!place) return;
-        HeldEntry& held = slot->emplace();
+        if (!place) {
+            slot->reset();
+            return;
+        }
+        if (!*slot) slot->emplace();
+        HeldEntry& held = **slot;
         held.place = *place;
         held.key = listEntryKey(place->param);
         held.atTop = panelLayout_.scroll <= 0.0F;
+        held.from = shape;
     }
     HeldEntry& held = **slot;
     held.scroll = settingsScroll_;
     held.shape = shape;
-    const auto at = panelListPlaceScroll(panelLayout_, panelRuns_, panelRuns_.front().id, held.place, uiScale_);
-    held.reached = at && std::abs(*at - settingsScroll_) <= kHeldPlaceSlack;
+    held.at = panelListPlaceScroll(panelLayout_, panelRuns_, panelRuns_.front().id, held.place, uiScale_);
 }
 
 void App::centreFirstVideo(std::size_t pane, int param, std::wstring key) {

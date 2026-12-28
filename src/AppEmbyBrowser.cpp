@@ -295,7 +295,8 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
     };
     // The list of a narrow sheet has two lines a video. The folders, seasons
     // or series leading it keep one, as a run of their own; the look for
-    // them ends at the first of the others, so a long library costs nothing.
+    // them ends at the first of the others. A list of nothing else is gone
+    // through every frame: about 0.14 ms for 20000 series.
     const bool narrowList = !tiles && browserListInTwoLines(clientWidth, uiScale_);
     const auto pageListing = [&](std::size_t from, std::size_t entries, bool upright) {
         std::size_t leading = 0;
