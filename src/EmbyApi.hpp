@@ -2041,7 +2041,9 @@ inline void applyPlayedMark(std::vector<Item>& items, const std::string& itemId,
     }
 }
 
-// The paths a DeleteInfo reply names; nothing for a reply without them.
+// The paths a DeleteInfo reply names; nothing for a reply without them, or
+// with one that is no path: the viewer is asked about every file that goes
+// or about none.
 inline std::optional<std::vector<std::string>> parseDeleteInfo(const std::string& text) {
     if (text.size() > kMaximumItemReplyBytes) return std::nullopt;
     const auto j = detail::parseJson(text);
@@ -2050,7 +2052,9 @@ inline std::optional<std::vector<std::string>> parseDeleteInfo(const std::string
     if (paths == j->end() || !paths->is_array()) return std::nullopt;
     std::vector<std::string> list;
     for (const auto& path : *paths) {
-        if (path.is_string()) list.push_back(path.get<std::string>());
+        if (!path.is_string()) return std::nullopt;
+        list.push_back(path.get<std::string>());
+        if (list.back().empty()) return std::nullopt;
     }
     return list;
 }

@@ -1288,8 +1288,9 @@ private:
     // asked first whether the item, its series and its season are favorites
     // and which files go with it; a window of its own then asks to confirm,
     // naming them, the player held still behind it (AppEmbyDeleteWindow.cpp).
-    // Confirmed, the marks are asked again and the video, closed where it
-    // plays, is deleted. One deletion at a time.
+    // Confirmed, the marks and the files are asked again -- other files than
+    // the window named, and nothing is deleted -- and the video, closed where
+    // it plays, is deleted. One deletion at a time.
     void embyAskDelete(const emby::Item& item);
     void embyDeleteCheck(std::uint64_t serial);
     void embyDeleteItemArrived(std::uint64_t serial, const EmbyClient::Response& response);

@@ -141,8 +141,9 @@ void App::embyDeleteGuardsArrived(std::uint64_t serial, const EmbyClient::Respon
     embyDeleteJudge(serial, list->items);
 }
 
-// Every mark answered: a refusal ends it here. Before the sheet, the files
-// that go with the item are asked for; after it, the item is deleted.
+// Every mark answered: a refusal ends it here. The files that go with the
+// item are asked for, for the window to name before it, and after it to be
+// sure that they are still the ones it named.
 void App::embyDeleteJudge(std::uint64_t serial, const std::vector<emby::Item>& guards) {
     if (!embyDeleteCurrent(serial)) return;
     const auto& fresh = embyPendingDelete_->fresh;
@@ -150,10 +151,6 @@ void App::embyDeleteJudge(std::uint64_t serial, const std::vector<emby::Item>& g
         appendDiagnostic("Emby: item " + fresh.id + " was not deleted: " + wideToUtf8Text(refusalText(refusal)));
         showNotice(L"Not deleted: " + utf8ToWideText(emby::displayTitle(fresh)) + L" -- " + refusalText(refusal));
         embyPendingDelete_.reset();
-        return;
-    }
-    if (embyPendingDelete_->stage == EmbyPendingDelete::Stage::Deleting) {
-        embyDeleteSend(serial);
         return;
     }
     emby_.request("GET", emby::deleteInfoPath(fresh.id), "",
@@ -172,6 +169,23 @@ void App::embyDeleteInfoArrived(std::uint64_t serial, const EmbyClient::Response
         return;
     }
     auto& pending = *embyPendingDelete_;
+    if (pending.stage == EmbyPendingDelete::Stage::Deleting) {
+        // Confirmed for the files the window named, in whatever order: with
+        // others by now the viewer is to see them first.
+        auto named = pending.paths;
+        auto now = *paths;
+        std::sort(named.begin(), named.end());
+        std::sort(now.begin(), now.end());
+        if (named == now) {
+            embyDeleteSend(serial);
+            return;
+        }
+        appendDiagnostic("Emby: item " + pending.fresh.id + " was not deleted: the files that go with it changed");
+        showNotice(L"Not deleted: " + utf8ToWideText(emby::displayTitle(pending.fresh)) +
+                   L" -- the files that go with it changed; choose Delete again to see them", 6000);
+        embyPendingDelete_.reset();
+        return;
+    }
     pending.paths = *paths;
     pending.stage = EmbyPendingDelete::Stage::Asking;
     // Another dialog holds the player (an Open dialog, say): a second one
@@ -193,7 +207,8 @@ void App::embyConfirmDelete() {
         return;
     }
     // A mark may have been set since the window asked, on another device
-    // too: the marks are asked again, and only then is the item deleted.
+    // too, or a file come beside the video: both are asked again, and only
+    // then is the item deleted.
     pending.stage = EmbyPendingDelete::Stage::Deleting;
     appendDiagnostic("Emby: deleting item " + pending.fresh.id + " was confirmed; checking it again");
     embyDeleteCheck(pending.serial);
@@ -252,6 +267,7 @@ void App::embyDeleteArrived(std::uint64_t serial, const EmbyClient::Response& re
 void App::embyDeleteFailed(std::uint64_t serial, const std::wstring& reason, const EmbyClient::Response* response) {
     if (!embyDeleteCurrent(serial)) return;
     const auto itemId = embyPendingDelete_->item.id;
+    const bool confirmed = embyPendingDelete_->stage == EmbyPendingDelete::Stage::Deleting;
     embyPendingDelete_.reset();
     if (response && response->status == 401) {
         embySessionExpired();
@@ -259,8 +275,9 @@ void App::embyDeleteFailed(std::uint64_t serial, const std::wstring& reason, con
     }
     const std::string detail = response ? ": " + response->error : std::string{};
     appendDiagnostic("Emby: item " + itemId + " was not deleted: " + wideToUtf8Text(reason) + detail);
+    // Confirmed, it is taken for deleted unless this is read.
     showNotice(L"Not deleted: " + reason +
-               (response ? L" (" + utf8ToWideText(response->error) + L")" : std::wstring{}));
+               (response ? L" (" + utf8ToWideText(response->error) + L")" : std::wstring{}), confirmed ? 6000 : 1500);
 }
 
 // The server no longer has it: every copy QuadDeck holds goes -- the list
@@ -343,7 +360,8 @@ DeleteDialogContent App::embyDeleteDialogContent() const {
     }
     content.files.reserve(pending.paths.size());
     for (const auto& path : pending.paths) content.files.push_back(utf8ToWideText(path));
-    const std::wstring what = pending.paths.empty()       ? L"Emby names no file for it: only its entry goes."
+    // With none named, not a promise that no file goes.
+    const std::wstring what = pending.paths.empty()       ? L"Emby names no file that goes with it."
                               : pending.paths.size() == 1 ? L"Emby deletes this file from its disk."
                                                           : L"Emby deletes these " + std::to_wstring(pending.paths.size()) +
                                                                 L" files from its disk.";
