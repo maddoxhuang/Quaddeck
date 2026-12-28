@@ -283,6 +283,7 @@ void App::fieldKey(WPARAM key, bool ctrl, bool shift) {
         break;
     case VK_ESCAPE:
         if (id == TextFieldId::VideoSetName) cancelVideoSetRename();
+        else if (fullEmby_ && fieldComposition_.empty()) returnFromFullEmby();
         else blurField();
         return;
     case 'A':

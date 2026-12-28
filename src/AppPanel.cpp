@@ -33,6 +33,10 @@ constexpr std::array<float, 4> kVibranceMax{3.0F, 1.0F, 0.01F, 80.0F};
 // list, less than any row.
 constexpr double kHeldPlaceSlack = 2.0;
 
+// How wide a page of settings and notes gets in the whole window, in 96-DPI
+// units.
+constexpr float kSheetPageColumn = 520.0F;
+
 std::wstring seconds(double value, int precision = 2) {
     std::wostringstream text;
     text << std::showpos << std::fixed << std::setprecision(precision) << value << L" s";
@@ -43,7 +47,8 @@ std::wstring seconds(double value, int precision = 2) {
 
 void App::openSheet() {
     if (settingsOpen_) return;
-    // The face is chosen by the caller, which sets it right after.
+    // The face the sheet closed with stays set while it fades out, or another
+    // would show there: it is let go of here, for the one asked for.
     embyBrowserOpen_ = false;
     videoSetsOpen_ = false;
     subtitleBrowserOpen_ = false;
@@ -55,7 +60,6 @@ void App::openSheet() {
 void App::toggleEmbyBrowser() {
     if (settingsOpen_ && embyBrowserOpen_) {
         closeSettingsPanel();
-        embyBrowserOpen_ = false;
         return;
     }
     // F6 follows the explicitly selected video, including in a mixed deck.
@@ -64,13 +68,7 @@ void App::toggleEmbyBrowser() {
     else embyOpenBrowser();
 }
 
-bool App::embyBrowserDocked() const {
-    return embyBrowserOpen_ && anyPaneLoaded() && !embySignInPage();
-}
-
-bool App::sheetDocked() const {
-    return embyBrowserDocked() || (subtitleBrowserFace() && anyPaneLoaded());
-}
+bool App::sheetDocked() const { return anyPaneLoaded() && !fullEmby_; }
 
 float App::embyDockWidth(float clientWidth) const {
     // A quarter of the window, or as wide as its edge was dragged to; never
@@ -84,14 +82,64 @@ float App::videoAreaWidth(float clientWidth) const {
 }
 
 bool App::sheetEdgeAt(POINT local) const {
-    // The sheet shown and docked, nothing over it, and the pointer beside
-    // its edge under the caption's strip.
-    if (!sheetTakesPointer() || !sheetDocked() || panelMenu_ || syncPanel_) return false;
-    const OverlayRect& sheet = panelLayout_.sheet;
+    // The sheet shown and docked, nothing over it, and the pointer on its
+    // pole, under the number, or beside it.
+    if (!sheetTakesPointer() || !sheetDocked() || panelMenu_) return false;
+    const OverlayRect& pole = panelLayout_.pole;
     const float x = static_cast<float>(local.x);
     const float y = static_cast<float>(local.y);
-    return sheet.visible() && std::abs(x - sheet.x) <= kDockedSheetGrip * uiScale_ &&
-           y >= std::max(sheet.y, captionInset()) && y < sheet.bottom();
+    // The floating bar can end beside the pole: while it is up its last key
+    // is its own to the end.
+    if (dockProgress_ > 0.05F && barLayout_.row.contains(x, y)) return false;
+    // What stands on the bar along the bottom reaches over the pole.
+    if (barOverSheetAt(local)) return false;
+    // So can the strip of a video under the sheet, folded or not: the grip
+    // under the pointer would keep it from coming up again.
+    if (paneStripAt(local, false) >= 0) return false;
+    return pole.visible() && x >= pole.x - kDockedSheetGrip * uiScale_ && x < pole.right() &&
+           y >= pole.y && y < pole.bottom();
+}
+
+bool App::sheetKeyAt(POINT local) const {
+    const PanelHit hit = panelHitAt(local);
+    // A page's own keys on that line among them.
+    return hit.kind == PanelHitKind::Close || hit.kind == PanelHitKind::Switch ||
+           (hit.kind == PanelHitKind::Button && hit.row >= 0 && hit.row == panelLayout_.stripRow);
+}
+
+int App::sheetPosition() const { return static_cast<int>(positionForPane(embyPlaybackTarget())); }
+
+SheetFrame App::sheetFrame(float clientHeight) {
+    SheetFrame frame;
+    frame.tabWords.reserve(kSheetFaces.size());
+    for (const auto face : kSheetFaces) {
+        const std::wstring name = sheetFaceName(face);
+        // In the chosen tab's face, the wider, so that no tab moves as
+        // another is chosen.
+        frame.tabWords.push_back(overlay_.ready() ? overlay_.measureText(name, OverlayTextStyle::DeckTab, uiScale_)
+                                                  : 7.0F * uiScale_ * static_cast<float>(name.size()));
+    }
+    const SheetFace face = shownSheetFace();
+    frame.face = static_cast<int>(face);
+    frame.wholePage = !sheetDocked();
+    frame.fullEmby = fullEmby_;
+    // The sheet stands on the bar along the bottom while that is up. The
+    // floating one is beside it.
+    frame.steadyFoot = barLayout_.capsule ? clientHeight : std::max(0.0F, clientHeight - barLayout_.row.height);
+    frame.foot = dockProgress_ > 0.05F ? frame.steadyFoot : clientHeight;
+    frame.paintFoot = dockProgress_ < 1.0F ? clientHeight : frame.foot;
+    if (fullEmby_) {
+        frame.foot = frame.steadyFoot = frame.paintFoot = clientHeight;
+    } else if (syncPanel_ && syncPanel_->layout.card.visible()) {
+        const float top = std::max(0.0F, syncPanel_->layout.card.y);
+        frame.foot = frame.paintFoot = std::min(frame.foot, top);
+        frame.steadyFoot = std::min(frame.steadyFoot, frame.foot);
+    }
+    // A page of settings and notes across the whole window would read badly;
+    // the browser's lists and pictures use it all.
+    const bool browses = (face == SheetFace::Emby && !embySignInPage()) || face == SheetFace::Folder;
+    if (frame.wholePage && !browses) frame.column = kSheetPageColumn;
+    return frame;
 }
 
 void App::setEmbyDockWidth(float width) {
@@ -104,13 +152,6 @@ void App::setEmbyDockWidth(float width) {
     if (chosen == embyBrowser_.dockWidth) return;
     embyBrowser_.dockWidth = chosen;
     refreshPanelGeometry(client);
-}
-
-bool App::browserListOnCards() const {
-    // A list of pictures has its tiles side by side, on none.
-    if (!embyBrowserOpen_) return false;
-    if (browserSource_ == BrowserSource::Local) return !localPendingPlay_ && embyBrowser_.view == 0;
-    return emby_.session().signedIn() && !embyPendingPlay_ && !embyDetails_ && !embyPageShowsTiles();
 }
 
 float& App::sheetScrollSlot() {
@@ -127,20 +168,43 @@ void App::rememberSheetScroll() {
 
 void App::restoreSheetScroll() { settingsScroll_ = sheetScrollSlot(); }
 
-// The video sets' header leads to the Emby browser; the browser and the
-// folder list have no switch, since the bar's Sets button and Ctrl+O bring
-// the sets up. The settings are a window of their own, which F5 and the
-// menu bring up.
-std::vector<SheetFace> App::sheetSwitches() const {
-    if (embyBrowserOpen_) return {};
-    return {SheetFace::Emby};
+SheetFace App::shownSheetFace() const {
+    if (chooserFades()) return SheetFace::Folder;
+    if (embyBrowserOpen_) return browserSource_ == BrowserSource::Local ? SheetFace::Folder : SheetFace::Emby;
+    if (videoSetsOpen_) return SheetFace::VideoSets;
+    return subtitleBrowserOpen_ ? SheetFace::Subtitles : SheetFace::Emby;
 }
 
 void App::switchSheet(int part) {
-    if (!settingsOpen_) return;
-    const auto switches = sheetSwitches();
-    if (part < 0 || static_cast<std::size_t>(part) >= switches.size()) return;
-    showSheetFace(switches[static_cast<std::size_t>(part)]);
+    if (settingsOpen_ && part == kSheetExpand && sheetDocked() && shownSheetFace() == SheetFace::Emby) {
+        openFullEmby(true);
+        return;
+    }
+    if (!settingsOpen_ || part < 0 || static_cast<std::size_t>(part) >= kSheetFaces.size()) return;
+    const SheetFace face = kSheetFaces[static_cast<std::size_t>(part)];
+    // Explorer's chooser given up for a face: its Cancel says that the files
+    // are not opened, a tab does not.
+    std::wstring dropped;
+    if (localPendingPlay_ && localPendingPlay_->external) {
+        dropped = L"Not opened: " + localFileName(localPendingPlay_->path);
+        if (!externalOpenBatches_.empty()) {
+            const auto& batch = externalOpenBatches_.front();
+            const std::size_t left = batch.files.size() - std::min(batch.next, batch.files.size());
+            if (left > 1) dropped = std::to_wstring(left) + L" files not opened";
+        }
+    }
+    const bool own = face == shownSheetFace();
+    if (own) {
+        // Its own tab leads back from a chooser of the video to replace.
+        embyCancelReplacement();
+        localCancelReplacement();
+    }
+    // Explorer's gives back what it covered, another face or no sheet at all:
+    // the tab is still for its own.
+    if (!own || !settingsOpen_ || shownSheetFace() != face) showSheetFace(face);
+    if (!dropped.empty()) showNotice(dropped);
+    // Chosen by hand, the sheet is no more the edge's, to go with the pointer.
+    embyBrowserByEdge_ = false;
 }
 
 // Signed out, the Emby side is the sign-in page, as Ctrl+E.
@@ -150,8 +214,17 @@ void App::showSheetFace(SheetFace face) {
         embyOpenBrowser();
         return;
     }
+    if (face == SheetFace::Folder) {
+        openLocalList();
+        return;
+    }
     if (face == SheetFace::VideoSets) {
         showVideoSets();
+        return;
+    }
+    if (face == SheetFace::Subtitles) {
+        // The lines of the video the sheet is for.
+        showSubtitleBrowser(subtitleBrowserPane());
         return;
     }
 }
@@ -170,6 +243,10 @@ void App::selectSettingsTab(SettingsTab tab) {
 }
 
 void App::closeSettingsPanel() {
+    if (fullEmby_) {
+        returnFromFullEmby();
+        return;
+    }
     embyCancelReplacement();
     localCancelReplacement();
     if (!settingsOpen_) return;
@@ -239,7 +316,8 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
 
         add.header(L"Timing");
         add.note(L"Offset: seconds a video sits ahead of the master timeline; negative keeps it waiting.");
-        // Each video's row says which it is by its tag, as its strip does.
+        // Each video's row says which it is by its tag, as its strip does by
+        // its number.
         const auto tagged = [&](std::size_t position) {
             rows.back().video = static_cast<int>(position);
             rows.back().videoTag = true;
@@ -300,8 +378,8 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
                  L"video brought. Size and raising apply to their speech, not to the signs the script places.");
         rows.back().wrapNote = true;
         // One video's card at a time under the Videos header, as on the
-        // Audio tab, the same one: its tag on its switch as on its strip;
-        // then what it shows, its timing, and the ways to change both.
+        // Audio tab, the same one: its tag on its switch; then what it
+        // shows, its timing, and the ways to change both.
         std::vector<int> videos;
         for (std::size_t position = 0; position < kMaxPanes; ++position) {
             if (paneLogicallyLoaded(paneForPosition(position))) videos.push_back(static_cast<int>(position));
@@ -488,6 +566,16 @@ App::ListRowMarks App::listRowMarks() const {
             for (const auto& id : known->second) mark(marks.embyHolding, id);
         }
     }
+    const double timeline = clock_.position();
+    for (std::size_t pane = 0; pane < sources_.size(); ++pane) {
+        if (!sources_[pane] || !sources_[pane]->ready()) continue;
+        const double length = sources_[pane]->duration();
+        const auto place = static_cast<std::size_t>(positionForPane(pane));
+        if (length > 0.0 && place < marks.playheads.size()) {
+            marks.playheads[place] =
+                static_cast<float>(std::clamp(mappedSourceTime(pane, timeline) / length, 0.0, 1.0));
+        }
+    }
     marks.localPlaying.fill(-1);
     marks.localHolding.fill(-1);
     marks.localPositions.fill(-1);
@@ -596,7 +684,7 @@ void App::fillListWindow(const ListRowMarks& marks) {
     const auto& content = panelLayout_.content;
     const float margin = content.height;
     const float top = content.y - margin;
-    const float bottom = content.bottom() + margin;
+    const float bottom = std::max(content.bottom() + margin, panelLayout_.shown.bottom());
     const std::size_t count = std::min(panelRows_.size(), panelLayout_.rows.size());
     for (std::size_t i = panelFirstRowReaching(panelLayout_, top); i < count; ++i) {
         auto& geometry = panelLayout_.rows[i];
@@ -796,7 +884,7 @@ std::optional<int> App::listEntryParam(const std::wstring& key, int beside) cons
 App::ListShape App::shownListShape(float sheetWidth) const {
     // A folder has no posters (localSetView).
     const int view = browserSource_ != BrowserSource::Local ? embyShownView() : embyBrowser_.view == 0 ? 0 : 2;
-    return {sheetWidth, panelLayout_.content.height, uiScale_, view};
+    return {sheetWidth, panelLayout_.steadyHeight, uiScale_, view};
 }
 
 void App::noteHeldEntry() {
@@ -935,45 +1023,55 @@ void App::centreFirstVideo(std::size_t pane, int param, std::wstring key) {
 }
 
 void App::refreshPanelGeometry(const RECT& client) {
+    const float clientWidth = static_cast<float>(client.right);
+    // The whole window with nothing playing, docked at the right beside a
+    // video.
+    const float sheetWidth = sheetDocked() ? embyDockWidth(clientWidth) : clientWidth;
+    if (chooserFades()) {
+        const SheetFrame frame = sheetFrame(static_cast<float>(client.bottom));
+        const float scroll = panelLayout_.scroll;
+        settingsPanelLayoutInto(panelLayout_, clientWidth, static_cast<float>(client.bottom), uiScale_, panelRows_,
+                                scroll, settingsAlpha_, {}, sheetWidth, captionInset(), 0, &frame);
+        layoutPanelMenu();
+        return;
+    }
     noteHeldEntry();
     refreshSubtitleBrowser();
-    const float clientWidth = static_cast<float>(client.right);
-    // The browser is the whole window with nothing playing and docked at
-    // the right beside a video, where the subtitle browser is too; the
-    // sign-in page keeps its sheet.
-    float sheetWidth = 0.0F;
-    if (sheetDocked()) sheetWidth = embyDockWidth(clientWidth);
-    else if (embyBrowserOpen_ && !embySignInPage()) sheetWidth = clientWidth;
+    const SheetFrame frame = sheetFrame(static_cast<float>(client.bottom));
     // Every frame: the rows but a browser list's, which come as runs and
     // whose rows stay while the list keeps its shape.
     std::vector<PanelListRun> runs;
-    auto rows = buildSettingsRows(sheetWidth > 0.0F ? sheetWidth : std::min(clientWidth, PanelMetrics{}.width * uiScale_),
-                                  &runs);
+    auto rows = buildSettingsRows(sheetWidth, &runs);
     // The video sets stand on cards, a set a card, as the settings window's
-    // rows do, and so does a browser's list, a section a card, and the
-    // subtitle browser's; the other faces, and a list of pictures, on none.
+    // rows do, and so does the subtitle browser's list; the other faces on
+    // none.
     PanelMetrics metrics{};
-    metrics.cards = videoSetsFaceShown() || browserListOnCards() || subtitleBrowserFace();
-    const float rowWidth = std::max(0.0F, (sheetWidth > 0.0F ? sheetWidth :
-        std::min(clientWidth, metrics.width * uiScale_)) - 2.0F * metrics.pad * uiScale_);
+    metrics.cards = videoSetsFaceShown() || subtitleBrowserFace();
+    const float rowWidth = panelRowsSpan(sheetWidth, uiScale_, frame.column).width;
     // A note on a card is narrower by the card's padding; a pinned one, or
     // one standing on none, has the content's width.
     const float cardRowWidth = std::max(0.0F, rowWidth - 2.0F * panelCardInset(uiScale_, metrics));
     for (auto& row : rows) {
-        if (row.kind == PanelRowKind::MediaDetail) overlay_.measureMediaDetail(row, rowWidth, uiScale_);
+        if (row.kind == PanelRowKind::MediaDetail) {
+            overlay_.measureMediaDetail(row, panelRowSpan(row, sheetWidth, uiScale_, frame.column).width, uiScale_);
+        }
         if (row.kind == PanelRowKind::Note && row.wrapNote) {
-            overlay_.measureWrappedNote(row, metrics.cards && panelRowStandsOnCard(row) ? cardRowWidth : rowWidth,
+            overlay_.measureWrappedNote(row, metrics.cards && panelRowStandsOnCard(row)
+                                                 ? cardRowWidth : panelRowSpan(row, sheetWidth, uiScale_, frame.column).width,
                                         uiScale_);
         }
-        // A compact row's buttons, and a toolbar's, are their captions' width.
-        if (row.kind == PanelRowKind::Buttons && (row.compact || row.toolbar)) overlay_.measureCaptions(row, uiScale_);
+        // A compact row's buttons, a toolbar's and a page's seasons are their
+        // captions' width.
+        if ((row.kind == PanelRowKind::Buttons && (row.compact || row.toolbar)) ||
+            (row.kind == PanelRowKind::Choice && row.words)) {
+            overlay_.measureCaptions(row, uiScale_);
+        }
     }
     composePanelRows(std::move(rows), std::move(runs));
     const auto layOut = [&] {
         settingsPanelLayoutInto(
             panelLayout_, clientWidth, static_cast<float>(client.bottom), uiScale_,
-            panelRows_, settingsScroll_, settingsAlpha_, metrics, sheetWidth, captionInset(), 0,
-            static_cast<int>(sheetSwitches().size()));
+            panelRows_, settingsScroll_, settingsAlpha_, metrics, sheetWidth, captionInset(), 0, &frame);
         settingsScroll_ = std::clamp(settingsScroll_, 0.0F, panelLayout_.maxScroll);
     };
     const float asked = settingsScroll_;
@@ -1005,8 +1103,17 @@ void App::refreshPanelGeometry(const RECT& client) {
 
 bool App::sheetTakesPointer() const { return settingsOpen_ && settingsAlpha_ > 0.05F; }
 
+bool App::barOverSheetAt(POINT local) const {
+    if (dockProgress_ <= 0.05F || barLayout_.capsule) return false;
+    const float x = static_cast<float>(local.x);
+    const float y = static_cast<float>(local.y);
+    if (barLayout_.volumeUpright && barLayout_[BarItem::Volume].contains(x, y)) return true;
+    return scene_.seekable && barRailHandle(barLayout_[BarItem::Seek], scene_.seek01, uiScale_).contains(x, y);
+}
+
 PanelHit App::panelHitAt(POINT local) const {
     if (!sheetTakesPointer()) return {};
+    if (barOverSheetAt(local)) return {PanelHitKind::Outside};
     return settingsPanelHitTest(static_cast<float>(local.x), static_cast<float>(local.y),
                                 panelLayout_, panelRows_, kPanelRailInset * uiScale_);
 }
@@ -1089,7 +1196,7 @@ void App::takePointerAndKeysForPanelMenu(bool keepTyping) {
     if (keepTyping) fieldCompleteComposition();
     else blurField();
     // One card over the picture at a time.
-    closeSyncPanel();
+    // A row menu is layered over Controls. Leave the table open underneath it.
 }
 
 void App::openPanelMenu(PanelMenu menu, SettingId id, int part, int param, std::function<void(unsigned)> choose) {
@@ -1114,6 +1221,7 @@ void App::openPanelMenuAt(PanelMenu menu, POINT local, std::function<void(unsign
     if (menu.items.empty() || !choose) return;
     takePointerAndKeysForPanelMenu(keepTyping);
     OpenPanelMenu open;
+    if (menu.embyCover) open.placement = PanelMenuPlacement::EmbyDestination;
     open.menu = std::move(menu);
     open.anchor = {static_cast<float>(local.x), static_cast<float>(local.y), 0.0F, 0.0F};
     open.choose = std::move(choose);
@@ -1177,7 +1285,7 @@ OverlayRect App::panelMenuBounds() const {
     const auto& sheet = panelLayout_.sheet;
     if (!sheet.visible()) return {};
     // Below the caption's strip, which stands over the sheet's column.
-    const float top = std::clamp(panelLayout_.header.y, sheet.y, sheet.bottom());
+    const float top = std::clamp(captionInset(), sheet.y, sheet.bottom());
     return {sheet.x, top, sheet.width, sheet.bottom() - top};
 }
 
@@ -1208,18 +1316,18 @@ void App::layoutPanelMenu() {
         }
         // Nor does it hang from a button moved out of the band it is shown
         // in -- the window made shorter under it, the page reflowed.
-        const OverlayRect& band = open.anchorRow < static_cast<int>(panelLayout_.pinnedRows)
-                                      ? panelLayout_.pinned : panelLayout_.content;
+        const OverlayRect& band = open.anchorRow == panelLayout_.stripRow ? panelLayout_.header
+            : open.anchorRow < static_cast<int>(panelLayout_.pinnedRows) ? panelLayout_.pinned : panelLayout_.content;
         if (open.anchor.bottom() <= band.y || open.anchor.y >= band.bottom()) {
             closePanelMenu();
             return;
         }
     }
     if (!open.inSheet && (open.barItem >= 0 || open.pillPane >= 0 || open.chipPane >= 0)) {
-        // A bar button, a pane's tag or a button on its strip, looked for
+        // A bar button, a pane's number or a key on its strip, looked for
         // again as the sheet's button is: the menu goes with it -- the bar
         // narrowed past it, the pane closed.
-        const OverlayRect button = open.barItem >= 0 ? barLayout_[static_cast<BarItem>(open.barItem)]
+        const OverlayRect button = open.barItem >= 0 ? barKeyAnchor(barLayout_, static_cast<BarItem>(open.barItem))
             : open.pillPane >= 0 ? paneChrome_[static_cast<std::size_t>(open.pillPane)].pill
             : paneChrome_[static_cast<std::size_t>(open.chipPane)].chips[static_cast<std::size_t>(open.chip)];
         if (!button.visible()) {
@@ -1548,7 +1656,11 @@ void App::panelMenuKey(WPARAM key) {
     auto& keyed = *panelMenu_;
     const std::size_t at = std::min(keyed.keyDepth, keyed.submenus.size());
     if (keyed.layoutAt(at).maxScroll > 0.0F) {
-        keyed.layoutAt(at).scroll = panelMenuScrollToShow(keyed.layoutAt(at), keyed.highlightedAt(at));
+        // Home also brings the video title above the first command back into view.
+        const bool title = key == VK_HOME && !keyed.itemsAt(at).empty() &&
+                           keyed.itemsAt(at).front().kind == PanelMenuItemKind::Heading;
+        keyed.layoutAt(at).scroll = title ? 0.0F
+            : panelMenuScrollToShow(keyed.layoutAt(at), keyed.highlightedAt(at));
         layoutPanelMenu();
     }
 }
@@ -1574,7 +1686,6 @@ void App::choosePanelMenuItem(int index, std::size_t depth) {
 void App::activatePanelHit(const PanelHit& hit) {
     switch (hit.kind) {
     case PanelHitKind::Close:
-    case PanelHitKind::Outside:
         closeSettingsPanel();
         return;
     case PanelHitKind::Switch:

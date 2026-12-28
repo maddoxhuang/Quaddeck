@@ -1257,6 +1257,7 @@ void App::updateTitle() {
     std::wstring names;
     int loaded = 0;
     for (std::size_t pane = 0; pane < sources_.size(); ++pane) {
+        panePlaces_[pane] = {};
         if (paths_[pane].empty()) continue;
         ++loaded;
         if (!names.empty()) names += L"  ·  ";
@@ -1267,7 +1268,10 @@ void App::updateTitle() {
         int position = -1;
         std::size_t count = 0;
         if (playlistPlace(pane, position, count)) {
-            if (const auto place = listPlaceText(position, count); !place.empty()) names += L"  (" + place + L")";
+            if (const auto place = listPlaceText(position, count); !place.empty()) {
+                panePlaces_[pane] = {paths_[pane], L"(" + place + L")"};
+                names += L"  " + panePlaces_[pane].text;
+            }
         }
     }
 
@@ -1327,7 +1331,8 @@ LRESULT App::frameHitTest(POINT screen) const {
     switch (windowFrameHitTest(static_cast<float>(local.x), static_cast<float>(local.y),
                                static_cast<float>(client.right), band, 16.0F * uiScale_,
                                captionLayout_, captionAlpha() > 0.05F)) {
-    case WindowFrameHit::Caption: return HTCAPTION;
+    // The sheet's tabs and the key that hides it stand in the strip.
+    case WindowFrameHit::Caption: return sheetKeyAt(local) ? HTCLIENT : HTCAPTION;
     case WindowFrameHit::Top: return HTTOP;
     case WindowFrameHit::TopLeft: return HTTOPLEFT;
     case WindowFrameHit::TopRight: return HTTOPRIGHT;

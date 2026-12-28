@@ -3,7 +3,7 @@
 // QuadDeck's menus: the sheet's drop-downs -- the Emby browser's View, the
 // browsers' Sort, an information page's Play and Add choices, an Emby
 // item's right-click -- and the menus over the picture -- its right-click
-// (also a pane's pill), the bar's Subtitles and arrangement menus. They are
+// (also a pane's number), the bar's Subtitles and arrangement menus. They are
 // drawn by the Overlay, as the rest of the window is, not shown as Windows
 // popup menus: a popup menu is a window of its own, and over it the pointer
 // had left the player, so a browser the right edge had opened closed under a
@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,6 +29,8 @@
 namespace quaddeck {
 
 enum class PanelMenuItemKind {
+    // The video a context menu acts on. Never a keyboard or pointer target.
+    Heading,
     // One choice among several: the chosen one is ticked. One no other is
     // ticked beside is a command.
     Option,
@@ -48,16 +51,23 @@ struct PanelMenuItem {
     // What choosing it hands back; 0 for a separator and a submenu.
     unsigned command{};
     std::wstring label;
-    // Its key, in a dim cap at the end of its line.
+    // Its key, or a submenu's current value before its chevron.
     std::wstring shortcut;
     bool checked{};
     bool enabled{true};
     // A submenu's own items.
     std::vector<PanelMenuItem> children;
+    int headingVideo{-1};
 };
 
 struct PanelMenu {
     std::vector<PanelMenuItem> items;
+    // Set for the full-window playback choice, empty when Emby has no artwork.
+    std::optional<std::string> embyCover;
+
+    void heading(std::wstring label, int video) {
+        items.push_back({PanelMenuItemKind::Heading, 0, std::move(label), {}, false, false, {}, video});
+    }
 
     PanelMenu& option(unsigned command, std::wstring label, bool checked = false, std::wstring shortcut = {},
                       bool enabled = true) {
@@ -73,8 +83,9 @@ struct PanelMenu {
         return *this;
     }
     // Greyed, it does not open.
-    PanelMenu& submenu(std::wstring label, PanelMenu menu, bool enabled = true) {
-        items.push_back({PanelMenuItemKind::Submenu, 0, std::move(label), {}, false, enabled, std::move(menu.items)});
+    PanelMenu& submenu(std::wstring label, PanelMenu menu, bool enabled = true, std::wstring value = {}) {
+        items.push_back({PanelMenuItemKind::Submenu, 0, std::move(label), std::move(value), false, enabled,
+                         std::move(menu.items)});
         return *this;
     }
     // Between two groups: never first, never two together. One left last
@@ -91,7 +102,7 @@ struct PanelMenu {
         for (const auto& item : list) {
             if (item.kind == PanelMenuItemKind::Submenu) {
                 if (const auto* inner = find(item.children, command)) return inner;
-            } else if (item.kind != PanelMenuItemKind::Separator && item.command == command) {
+            } else if (item.command != 0 && item.command == command) {
                 return &item;
             }
         }
@@ -109,7 +120,7 @@ struct PanelMenu {
 // What the pointer and the keys can reach: a submenu with something in it,
 // anything else with a command, and nothing greyed.
 inline bool panelMenuSelectable(const PanelMenuItem& item) {
-    if (!item.enabled || item.kind == PanelMenuItemKind::Separator) return false;
+    if (!item.enabled || item.kind == PanelMenuItemKind::Separator || item.kind == PanelMenuItemKind::Heading) return false;
     return item.kind == PanelMenuItemKind::Submenu ? !item.children.empty() : item.command != 0;
 }
 
@@ -174,6 +185,7 @@ enum class PanelMenuPlacement {
     // drop-down's list in a window of its own, the window its card
     // (panelMenuWindowFrame).
     Fill,
+    EmbyDestination,
 };
 
 struct PanelMenuLayout {
@@ -219,6 +231,27 @@ inline PanelMenuLayout panelMenuLayout(const std::vector<PanelMenuItem>& items,
                                        const PanelMenuMetrics& metrics = {}) {
     PanelMenuLayout layout;
     const float s = scale > 0.0F ? scale : 1.0F;
+    if (placement == PanelMenuPlacement::EmbyDestination && items.size() == 4) {
+        // The same four hit areas serve the keyboard, pointer and painter.
+        // Keep the close key in the heading and last in the tab order.
+        const float width = std::min(400*s, std::max(1.0F, bounds.width - 16*s));
+        const float height = std::min(244*s, std::max(1.0F, bounds.height - 16*s));
+        const float x = bounds.x + (bounds.width - width) / 2;
+        const float y = bounds.y + (bounds.height - height) / 2;
+        layout.card = {x, y, width, height};
+        layout.view = layout.card;
+        layout.maxScroll = std::max(0.0F, 244*s - height);
+        layout.scroll = std::clamp(scroll, 0.0F, layout.maxScroll);
+        const float top = y - layout.scroll;
+        const float pad = std::min(width * .06F, 18*s);
+        const float inner = width - 2*pad;
+        const float close = std::min(32*s, inner);
+        layout.items = {{x + pad, top + 49*s, inner, 45*s},
+                        {x + pad, top + 110*s, inner, 52*s},
+                        {x + pad, top + 170*s, inner, 52*s},
+                        {x + width - pad - close, top + 8*s, close, 32*s}};
+        return layout;
+    }
     const auto widthOf = [&](const std::vector<float>& widths, std::size_t index, const std::wstring& text) {
         const float measured = index < widths.size() ? widths[index] : 0.0F;
         return measured > 0.0F ? measured : static_cast<float>(text.size()) * metrics.fallbackCharacter * s;
@@ -248,6 +281,13 @@ inline PanelMenuLayout panelMenuLayout(const std::vector<PanelMenuItem>& items,
         }
         if (item.kind == PanelMenuItemKind::Separator) {
             if (separatorShown(i)) height += metrics.separatorHeight * s;
+            ++i;
+            continue;
+        }
+        // Ellipsize long file names inside the card instead of widening every command.
+        if (item.kind == PanelMenuItemKind::Heading) {
+            lineWidth = std::max(lineWidth, 268.0F * s);
+            height += metrics.itemHeight * s;
             ++i;
             continue;
         }

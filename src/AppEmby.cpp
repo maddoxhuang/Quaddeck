@@ -219,9 +219,8 @@ void App::embyClearImageCache() {
     });
 }
 
-// Who is signed in and where, as the home page's title says it beside
-// "Emby": the account's name, then the server's -- its address where it
-// gave no name.
+// Who is signed in and where: the account's name, then the server's -- its address where it gave
+// no name.
 std::wstring App::embyAccountText() const {
     const auto& session = emby_.session();
     const std::wstring user = utf8ToWideText(session.userName);
@@ -230,11 +229,10 @@ std::wstring App::embyAccountText() const {
 }
 
 std::wstring App::embyTitleNote() const {
-    // The home page lists no one thing to count, and says whose it is.
-    if (emby_.session().signedIn() && !embyPendingPlay_ && !embyDetails_ && embyPages_.size() <= 1) {
-        return embyAccountText();
-    }
-    return embyListCountText();
+    if (!emby_.session().signedIn() || embyPendingPlay_) return {};
+    // Across the window the home page's own key says it.
+    if (!sheetDocked() && !embyDetails_ && embyPages_.size() <= 1) return {};
+    return embyAccountText();
 }
 
 bool App::embySignInPage() const {
@@ -448,7 +446,6 @@ bool App::embyForgetAccount(bool logOut) {
     // The sheet showing the browser closes: there is no settings face
     // behind it to fall back on any more.
     if (settingsOpen_ && embyBrowserOpen_) closeSettingsPanel();
-    embyBrowserOpen_ = false;
     embyPages_.clear();
     embyItems_.clear();
     embyResume_.clear();

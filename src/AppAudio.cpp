@@ -617,17 +617,20 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows, int chosenVideo) 
     const auto keyed = [&](KeyAction action) { rows.back().keys = shortcutKeys({action}); };
 
     // The rail spans what the volume may reach; its value is the level.
-    volume(SettingId::MasterVolume, -1, L"Volume", audio_.volume() / maxMasterVolume(), percent(audio_.volume()),
+    add.header(L"All videos");
+    volume(SettingId::MasterVolume, -1, L"Master volume", audio_.volume() / maxMasterVolume(), percent(audio_.volume()),
            audio_.muted());
     rows.back().hint = L"The button at the end mutes every video (" + shortcut(KeyAction::Mute) + L").";
     // The limit a percent at a time, in a spin box: an arrow held steps on.
-    add.buttons(SettingId::AudioMaxVolume, -1, L"Volume can reach", {L"Up", L"Down"},
+    add.buttons(SettingId::AudioMaxVolume, -1, L"Volume limit", {L"Up", L"Down"},
                 std::to_wstring(audioSettings_.maxVolume) + L"%");
     rows.back().spinBox = true;
+    rows.back().lead = std::to_wstring(kAudioMaxVolumeLeast) + L"–" + std::to_wstring(kAudioMaxVolumeMost) + L"%";
     rows.back().slider01 = static_cast<float>(audioSettings_.maxVolume - kAudioMaxVolumeLeast) /
                            static_cast<float>(kAudioMaxVolumeMost - kAudioMaxVolumeLeast);
-    rows.back().hint = L"From 100% to 200%. Past 100% the sound is amplified, and a limiter keeps it from clipping.";
+    rows.back().hint = L"Type a percentage or use the arrows. Above 100%, master volume amplifies the audio.";
     add.toggle(SettingId::AudioSolo, -1, L"Sound follows Solo", soloAudio_);
+    rows.back().description = L"Hear only the video shown in Solo.";
     rows.back().hint = L"Among several videos, the one shown alone becomes the only one heard; back in the grid, "
                        L"what was heard before is heard again.";
 
@@ -640,9 +643,11 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows, int chosenVideo) 
     }
     const int shownVideo = panelShownVideo(videos, chosenVideo);
     if (shownVideo >= 0) {
-        panelVideosHeader(add, videos, shownVideo);
         const auto position = static_cast<std::size_t>(shownVideo);
         const auto pane = paneForPosition(position);
+        auto& header = panelVideosHeader(add, videos, shownVideo);
+        header.label = L"Selected video";
+        header.value = paneName(pane);
         const int video = shownVideo;
         add.toggle(SettingId::PaneAudio, video, L"Sound", audioPaneEnabled(pane));
         keyed(static_cast<KeyAction>(static_cast<std::size_t>(KeyAction::AudioV1) + position));
@@ -650,7 +655,7 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows, int chosenVideo) 
         rows.back().videoTag = true;
         rows.back().newCard = true;
         rows.back().hint = L"Several videos can be heard at once.";
-        volume(SettingId::PaneVolume, video, L"Volume", audio_.paneVolume(pane), percent(audio_.paneVolume(pane)),
+        volume(SettingId::PaneVolume, video, L"Video volume", audio_.paneVolume(pane), percent(audio_.paneVolume(pane)),
                audio_.paneMuted(pane));
         rows.back().video = video;
         std::vector<std::wstring> tracks;
@@ -665,10 +670,10 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows, int chosenVideo) 
         rows.back().value = L"No audio track";
         rows.back().enabled = any;
         rows.back().video = video;
-        add.buttons(SettingId::PaneAudioDelay, video, L"Sound timing", {L"Earlier", L"Later", L"In step"},
+        add.buttons(SettingId::PaneAudioDelay, video, L"Audio delay", {L"Earlier", L"Later", L"In step"},
                     audioDelayText(audioDelays_[pane]), paneLogicallyLoaded(pane));
         rows.back().video = video;
-        rows.back().hint = L"Its sound against its picture, 50 ms a press.";
+        rows.back().hint = L"Adjust sound timing for this video in 50 ms steps.";
     }
 
     add.header(L"Output");
@@ -725,7 +730,8 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows, int chosenVideo) 
         for (int strength = 0; strength < kAudioStrengthCount; ++strength) strengths.emplace_back(audioStrengthLabel(strength));
         add.choice(SettingId::AudioNightMode, -1, L"Night mode", strengths, audioSettings_.effects.compression);
         keyed(KeyAction::NightMode);
-        rows.back().hint = L"Loud scenes are brought down and quiet speech up, for listening at low volume.";
+        rows.back().description = L"Soften loud sounds and lift quiet dialogue.";
+        rows.back().hint = L"Choose how much to reduce the volume range for night listening.";
         std::vector<std::wstring> modes;
         for (int mode = 0; mode < kAudioStereoModeCount; ++mode) {
             modes.emplace_back(audioStereoModeLabel(static_cast<AudioStereoMode>(mode)));

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <locale>
 #include <set>
@@ -36,7 +37,13 @@ constexpr int kEmbySearchPerLibrary = 200;
 // Tiles at 96 DPI and the widths their pictures are asked for: twice the
 // tile, so a 200 % display still gets a sharp picture from one fetch.
 constexpr float kEmbyPosterTile = 150.0F;
-constexpr float kEmbyThumbTile = 220.0F;
+constexpr float kEmbyThumbTile = kPanelFlatTile;
+// A library on the home page: as wide as makes one line of them all, within
+// these two.
+constexpr float kEmbyLibraryTile = 160.0F;
+constexpr float kEmbyLibraryTileWidest = 260.0F;
+// From this width on there is room for the account and its server.
+constexpr float kEmbyWideHome = 900.0F;
 // A person's whole filmography is fetched, as a playlist is, so its
 // sections are whole before they are read; one longer stops here.
 constexpr int kEmbyPersonLimit = 2000;
@@ -73,29 +80,33 @@ std::wstring searchGroupTitle(emby::SearchGroup group) {
     return L"Other";
 }
 
-std::wstring itemLabel(const emby::Item& entry) {
-    // The same list can hold episodes from several shows or seasons (a
-    // search, Continue watching, a playlist). Keep their identity visible.
-    if (entry.type == "Episode") {
-        // A long series name can fill a narrow dock's single-line label.
-        // Put the episode code first so adjacent episodes stay distinct.
-        std::string label = emby::episodeCode(entry);
-        const auto append = [&label](const std::string& part) {
-            if (part.empty()) return;
-            if (!label.empty()) label += " \xC2\xB7 ";
-            label += part;
-        };
-        if (label.empty()) {
-            // Without a number, the episode's own name is its identifier.
-            append(entry.name);
-            append(entry.seriesName);
-        } else {
-            append(entry.seriesName);
-            append(entry.name);
-        }
-        return utf8ToWideText(label.empty() ? "Episode" : label);
-    }
-    return utf8ToWideText(emby::displayTitle(entry));
+// An episode's number in a list: its season with it, but on a season's own
+// page, where every one is of that season.
+std::wstring itemNumber(const emby::Item& entry, bool ownSeason) {
+    if (entry.type != "Episode") return {};
+    if (!ownSeason || entry.parentIndexNumber == 0) return utf8ToWideText(emby::episodeCode(entry));
+    emby::Item alone;
+    alone.indexNumber = entry.indexNumber;
+    alone.indexNumberEnd = entry.indexNumberEnd;
+    return utf8ToWideText(emby::episodeCode(alone));
+}
+
+// And what stands beside it. The same list can hold episodes from several
+// shows (a search, Continue watching, a playlist), so there the show leads.
+std::wstring itemTitle(const emby::Item& entry, bool ownSeason) {
+    if (entry.type != "Episode") return utf8ToWideText(emby::displayTitle(entry));
+    // Without a number, the episode's own name is its identifier.
+    const bool numbered = entry.indexNumber >= 0;
+    std::string title = numbered && !ownSeason ? entry.seriesName : entry.name;
+    const std::string& second = ownSeason ? std::string() : numbered ? entry.name : entry.seriesName;
+    if (!title.empty() && !second.empty()) title += " \xC2\xB7 ";
+    title += second;
+    return utf8ToWideText(title.empty() ? "Episode" : title);
+}
+
+PanelEntryKind entryKind(const emby::Item& entry) {
+    if (emby::isPhoto(entry)) return PanelEntryKind::Photo;
+    return emby::isPlayableVideo(entry) ? PanelEntryKind::Video : PanelEntryKind::Folder;
 }
 
 std::wstring runtimeLabel(const emby::Item& entry) {
@@ -109,13 +120,19 @@ float progressFraction(const emby::Item& entry) {
                                          static_cast<double>(entry.runTimeTicks)), 0.0F, 1.0F);
 }
 
+// What is left of one started: "20:14 left".
+std::wstring leftLabel(const emby::Item& entry) {
+    if (progressFraction(entry) <= 0.0F) return {};
+    return formatTime(emby::secondsFromTicks(std::max<std::int64_t>(0, entry.runTimeTicks - entry.positionTicks))) + L" left";
+}
+
 std::wstring entryCount(const emby::Item& entry) {
     if (entry.childCount < 0) return {};
     return std::to_wstring(entry.childCount) + (entry.childCount == 1 ? L" item" : L" items");
 }
 
-// Watched state and length side by side: "▶ 40%   23:40", never one
-// instead of the other.
+// What an entry says beside its title: its length, how much there is under
+// it, or what it is. How far it was watched is the row's own to show.
 std::wstring itemValue(const emby::Item& entry) {
     if (entry.type == "CollectionFolder" || entry.type == "UserView") return utf8ToWideText(entry.collectionType);
     if (emby::isPlaylist(entry)) {
@@ -135,35 +152,17 @@ std::wstring itemValue(const emby::Item& entry) {
         if (entry.unplayedCount > 0) {
             if (!value.empty()) value += L"   ";
             value += std::to_wstring(entry.unplayedCount) + L" new";
-        } else if (entry.played) {
-            if (!value.empty()) value += L"   ";
-            value += utf8ToWideText(emby::progressLabel(entry));
         }
         if (value.empty()) value = entry.type == "Season" ? L"Season" : L"Series";
         return value;
     }
     if (emby::isPhoto(entry)) return L"photo";
-    if (emby::isPlayableVideo(entry)) {
-        const std::wstring progress = utf8ToWideText(emby::progressLabel(entry));
-        const std::wstring length = runtimeLabel(entry);
-        if (progress.empty()) return length;
-        if (length.empty()) return progress;
-        return progress + L"   " + length;
-    }
-    if (emby::isBrowsable(entry)) return L"\x203A";
+    if (emby::isPlayableVideo(entry)) return runtimeLabel(entry);
     return {};
 }
 
-// The tile's top-left pill: the watched state alone.
-std::wstring tileMark(const emby::Item& entry) {
-    if (emby::isPlayableVideo(entry) || ((entry.type == "Series" || entry.type == "Season") && entry.played)) {
-        return utf8ToWideText(emby::progressLabel(entry));
-    }
-    return {};
-}
-
-// The tile's top-right pill: the length, a new count, or that it opens
-// as a folder; the watched state has its own pill and bar.
+// What a tile says after its title: the length, a new count, or that it opens
+// as a folder.
 std::wstring tileBadge(const emby::Item& entry) {
     if (entry.type == "CollectionFolder" || entry.type == "UserView") return {};
     if (emby::isPhoto(entry)) return L"photo";
@@ -185,16 +184,45 @@ std::wstring tileBadge(const emby::Item& entry) {
 // ---------------------------------------------------------------------------
 // The browser
 
-// What a tile shows on the picture of `entry`, asked for `imageWidth` wide:
-// the browser's grid and an information page's episodes alike.
+// A row, a thumbnail and the title's action all use the same playhead.
+// A stream still opening has no live duration. Keep its saved progress until
+// the decoder has a length, unless it was explicitly started from zero.
+App::EmbyProgress App::embyProgress(const emby::Item& item, const ListRowMarks& marks) const {
+    const auto it = marks.embyPlaying.find(item.id);
+    if (it == marks.embyPlaying.end() || !emby::isPlayableVideo(item)) {
+        return {progressFraction(item), leftLabel(item), false};
+    }
+    const auto pane = paneForPosition(static_cast<std::size_t>(it->second));
+    const auto& source = sources_[pane];
+    const double duration = source && source->ready() ? source->duration() : 0.0;
+    if (duration <= 0.0 && embyPanes_[pane] && embyPanes_[pane]->resolving && !embyPanes_[pane]->fromBeginning) {
+        return {progressFraction(item), leftLabel(item), false};
+    }
+    const float fraction = marks.playheadAt(it->second);
+    const double length = duration > 0.0 ? duration : emby::secondsFromTicks(item.runTimeTicks);
+    std::wstring left;
+    if (length > 0.0 && fraction > 0.0F) {
+        const double elapsed = std::floor(length * fraction + 0.0001);
+        left = formatTime(std::max(0.0, std::floor(length) - elapsed)) + L" left";
+    }
+    return {fraction, std::move(left), true};
+}
+
+// What a tile shows of `entry`, its picture asked for `imageWidth` wide: the
+// browser's grid and an information page's episodes alike.
 PanelTile App::embyItemTile(const emby::Item& entry, int imageWidth, const ListRowMarks& marks) const {
     PanelTile tile;
     tile.addAvailable = emby::isPlayableVideo(entry);
     tile.playing = marks.embyPlace(entry.id);
     tile.key = emby::imageKey(entry, imageWidth);
     tile.badge = tileBadge(entry);
-    tile.mark = tileMark(entry);
-    tile.progress = progressFraction(entry);
+    tile.number = itemNumber(entry, false);
+    tile.entry = entryKind(entry);
+    // Playing, its playhead; what the server last heard of it says less.
+    auto progress = embyProgress(entry, marks);
+    tile.progress = progress.fraction;
+    tile.left = std::move(progress.left);
+    tile.watched = entry.played;
     if (embyHasSubtitles(entry)) tile.tag = L"Sub";
     tile.favorite = entry.favorite && emby::listedAmongFavorites(entry);
     return tile;
@@ -211,15 +239,21 @@ void App::fillEmbyRowContent(PanelRow& row, const ListRowMarks& marks) const {
     // colour; so is every folder it is in, so a page above shows which way
     // it is.
     const auto playingPosition = [&](const emby::Item& entry) { return marks.embyPlace(entry.id); };
+    const bool ownSeason = !embyPages_.empty() && embyPages_.back().kind == EmbyPage::Kind::Season;
     if (row.kind == PanelRowKind::Item) {
         const emby::Item* entry = entryAt(row.param);
         if (!entry) return;
         row.playingPosition = playingPosition(*entry);
         row.current = row.playingPosition >= 0;
         row.addAvailable = emby::isPlayableVideo(*entry);
-        row.label = itemLabel(*entry);
+        row.number = itemNumber(*entry, ownSeason);
+        row.label = itemTitle(*entry, ownSeason);
         row.value = itemValue(*entry);
-        row.on = entry->positionTicks > 0 && !entry->played;
+        row.entry = entryKind(*entry);
+        auto progress = embyProgress(*entry, marks);
+        row.progress = progress.fraction;
+        row.left = std::move(progress.left);
+        row.watched = entry->played;
         if (embyHasSubtitles(*entry)) row.tag = L"Sub";
         row.favorite = entry->favorite && emby::listedAmongFavorites(*entry);
         row.lineAlone = row.twoLine && !emby::listedInTwoLines(*entry);
@@ -240,8 +274,12 @@ void App::fillEmbyRowContent(PanelRow& row, const ListRowMarks& marks) const {
         auto& tile = row.tiles[part];
         tile = embyItemTile(*entry, imageWidth, marks);
         if (shelf) tile.key = emby::shelfImageKey(*entry, imageWidth, upright);
+        if (ownSeason) tile.number = itemNumber(*entry, true);
+        // A library says how much it holds, where the server told: the home
+        // page's own items are its libraries.
+        if (shelf && row.tileParams[part] >= 0 && entry->childCount >= 0) tile.badge = std::to_wstring(entry->childCount);
         if (tile.playing >= 0 && row.selected < 0) row.selected = static_cast<int>(part);
-        row.options[part] = itemLabel(*entry);
+        row.options[part] = itemTitle(*entry, ownSeason);
     }
 }
 
@@ -256,7 +294,9 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
     const bool posters = embyShownView() == 1;
     const bool tiles = embyPageShowsTiles();
     const PanelMetrics metrics;
-    const float innerWidth = std::max(0.0F, clientWidth - 2.0F * metrics.pad * uiScale_);
+    const bool homeTiles = tiles && !embyPages_.empty() && embyPages_.size() <= 1;
+    const bool wideHome = homeTiles && clientWidth >= kEmbyWideHome * uiScale_;
+    const float innerWidth = panelListSpan(clientWidth, uiScale_).width;
     // A list is not made row by row: a run says where its rows go and
     // which items they name, and fillEmbyRowContent gives a row its text,
     // marks and pictures (withListRuns, or once it is near the screen).
@@ -264,7 +304,8 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
     // on the home page, where each shelf has its own.
     std::vector<PanelListRun> listRuns;
     std::size_t listedRows = 0;
-    const auto listing = [&](std::size_t entries, int firstParam, int paramStep, bool upright) {
+    const auto listing = [&](std::size_t entries, int firstParam, int paramStep, bool upright, float nominal = 0.0F,
+                             int lines = 3) {
         if (entries == 0) return;
         PanelListRun run;
         run.at = rows.size() + listedRows;
@@ -276,9 +317,13 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
         // As many tiles as fit a line, then stretched or shrunk to fill it:
         // a docked sheet shows one wide thumbnail or two posters per line
         // rather than one nominal tile and a gap.
-        run.perLine = panelTilesPerLine(innerWidth, upright ? kEmbyPosterTile : kEmbyThumbTile, uiScale_, metrics);
+        run.perLine = panelTilesPerLine(innerWidth, nominal > 0.0F ? nominal : upright ? kEmbyPosterTile : kEmbyThumbTile,
+                                        uiScale_, metrics);
+        if (homeTiles && innerWidth >= 198.0F * uiScale_) run.perLine = std::max(2, run.perLine);
+        if (homeTiles && upright && innerWidth >= 300.0F * uiScale_) run.perLine = panelShelfPerLine(run.perLine, entries);
         run.tileWidth = panelTileWidthFor(innerWidth, run.perLine, uiScale_, metrics);
         run.tileAspect = upright ? 2.0F / 3.0F : 16.0F / 9.0F;
+        run.tileLines = homeTiles ? std::min(2, lines) : lines;
         listedRows += run.rowCount();
         listRuns.push_back(run);
     };
@@ -351,23 +396,30 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
                                 : top || page.term.empty() ? std::wstring(L"Search")
                                 : L"\x201C" + utf8ToWideText(page.term) + L"\x201D");
     }
-    // The way there dim, where it is bright; how many it lists is the
-    // title's note (embyListCountText). The home page has none: its crumb
-    // would be the sheet's title, "Emby", again right under it.
+    // The page's name large under the way there, how many it lists at its
+    // right. The home page has none: its name would be the chosen tab, "Emby",
+    // again right under it.
     if (!home) {
         add.header(crumb);
         rows.back().crumb = true;
+        rows.back().value = embyListCountText();
     }
-    // The way back to the settings is the header's switch, so the home
-    // page's row starts at Search; the other pages lead with Back. A
-    // toolbar: each button as wide as its caption, Back and Refresh their
-    // arrows alone.
+    // There is nothing to go back to from the home page, whose row starts at
+    // Search; the other pages lead with Back, which stands beside the page's
+    // name. Across the window the row goes beside the sheet's tabs. The home
+    // page's has the account, whose menu signs out: its name, and the server's
+    // where there is the room.
     if (home) {
-        add.buttons(SettingId::EmbyNav, {L"Search", L"Favorites", L"Sign out", L"\x21BB"});
+        const std::wstring user = utf8ToWideText(emby_.session().userName);
+        const std::wstring account = wideHome ? embyAccountText() : user;
+        add.buttons(SettingId::EmbyNav, {L"Search", L"Favorites", (account.empty() ? L"Account" : account) + L" \x25BE",
+                                         L"\x21BB"});
     } else {
         add.buttons(SettingId::EmbyNav, {L"\x2190", L"Search", L"Favorites", L"Home", L"\x21BB"});
     }
     rows.back().toolbar = true;
+    rows.back().strip = true;
+    rows.back().leadAbove = !home;
     if (searchPage) rows.push_back(embySearchRow());
     if (searchPage && !embyPages_.back().scopeId.empty()) rows.push_back(embySearchScopeRow());
     const std::string libraryId = embyCurrentLibraryId();
@@ -418,7 +470,6 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
     }
     // Navigation and the compact arrangement stay available while the list scrolls.
     for (auto& row : rows) row.pinned = true;
-    const std::size_t pinnedRows = rows.size();
     if (personPage) rows.push_back(embyPersonRow(embyPages_.back()));
     if (searchEmpty) {
         const auto& page = embyPages_.back();
@@ -431,28 +482,32 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
     else if (!embyNote_.empty()) {
         add.note(embyNote_);
         rows.back().alert = embyNoteError_;
-        if (embyNoteError_) add.buttons(SettingId::EmbyRetry, {L"Retry"});
+        if (embyNoteError_) add.buttons(SettingId::EmbyRetry, {L"Retry"}).toolbar = true;
     }
-    // Who is signed in is beside the sheet's title (embyTitleNote).
-    // What the page says above its list is about all of it: a list on cards
-    // (browserListOnCards) has it on none.
-    for (std::size_t index = pinnedRows; index < rows.size(); ++index) rows[index].offCard = true;
+    // Who is signed in is beside the sheet's number (embyTitleNote).
+    // Shelves use the whole width, with their heading above the pictures.
+    const auto section = [&](std::wstring title) {
+        PanelRow& row = add.header(std::move(title));
+        row.section = true;
+    };
     // The home page's shelves in the shapes the server's own clients give
     // them: what is being watched, what comes next and the libraries lie
     // flat, and what a library took in stands upright where it is posters
     // (emby::latestShelfIsUpright).
     if (home) {
         if (!embyResume_.empty()) {
-            add.header(L"Continue watching");
+            section(L"Continue watching");
             listing(embyResume_.size(), -1, -1, false);
         }
         // Next up is the first of the other shelves, under what is being
         // watched; the libraries' latest follow the libraries.
         if (!embyShelves_.empty() && !embyShelves_.front().items.empty()) {
-            add.header(embyShelves_.front().title);
+            section(embyShelves_.front().title);
             listing(embyShelves_.front().items.size(), embyShelfParam(1, 0), -1, false);
         }
-        add.header(L"Libraries");
+        section(L"Libraries");
+        const float each = innerWidth / uiScale_ / static_cast<float>(std::max<std::size_t>(1, embyItems_.size()));
+        listing(embyItems_.size(), 0, 1, false, std::clamp(each, kEmbyLibraryTile, kEmbyLibraryTileWidest), 1);
     }
     if (searchPage || personPage) {
         // The results under their sections, as the server's own clients
@@ -468,12 +523,12 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
             const auto group = groupAt(start);
             std::size_t end = start + 1;
             while (end < shown && groupAt(end) == group) ++end;
-            add.header(searchGroupTitle(group) + L"  \x00B7  " + std::to_wstring(end - start));
+            section(searchGroupTitle(group) + L"  \x00B7  " + std::to_wstring(end - start));
             pageListing(start, end - start, posters);
             start = end;
         }
-    } else {
-        pageListing(0, externalOnly ? embyExternalList().shown->size() : embyItems_.size(), !home && posters);
+    } else if (!home) {
+        pageListing(0, externalOnly ? embyExternalList().shown->size() : embyItems_.size(), posters);
     }
     // Said under the list, so nothing being read moves as answers come.
     if (externalOnly && !embyItems_.empty() && !embyLoading_) {
@@ -481,7 +536,6 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
         const auto say = [&](std::wstring text, bool alert) {
             add.note(std::move(text));
             rows.back().alert = alert;
-            rows.back().offCard = true;
         };
         if (external.checking > 0) {
             say(L"Checking " + videoCountText(external.checking) + L" for external subtitles\x2026", false);
@@ -496,7 +550,7 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
         for (std::size_t shelf = 1; shelf < embyShelves_.size(); ++shelf) {
             const auto& entry = embyShelves_[shelf];
             if (entry.items.empty()) continue;
-            add.header(entry.title);
+            section(entry.title);
             listing(entry.items.size(), embyShelfParam(shelf + 1, 0), -1,
                     emby::latestShelfIsUpright(embyLibraryType(entry.libraryId), entry.items));
         }
@@ -514,12 +568,11 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
             if (failed) {
                 add.note(embyMoreError_);
                 rows.back().alert = true;
-                rows.back().offCard = true;
             }
             add.buttons(SettingId::EmbyMore,
                         {(embyLoadingMore_ ? L"Loading more\x2026" : failed ? L"Retry" : L"Show more") + count});
             rows.back().enabled = !embyLoadingMore_;
-            rows.back().offCard = true;
+            rows.back().toolbar = true;
         }
     }
     return withListRuns(std::move(rows), std::move(listRuns), runs);
@@ -545,7 +598,9 @@ std::wstring App::embyListCountText() const {
 
 void App::embyEdgeHover(POINT local, const RECT& client, bool inside) {
     constexpr ULONGLONG kCloseDelayMs = 500;
-    if (!settingsOpen_ || !embyBrowserOpen_) embyBrowserByEdge_ = false;
+    // Nor is it the edge's any more once it fills the window, its last video
+    // closed under it.
+    if (!settingsOpen_ || !embyBrowserOpen_ || !sheetDocked()) embyBrowserByEdge_ = false;
     bool embyPlaying = false;
     for (const auto& path : paths_) embyPlaying = embyPlaying || emby::isLocator(path);
     // The only video being a local file, the edge brings up its folder.
@@ -562,17 +617,34 @@ void App::embyEdgeHover(POINT local, const RECT& client, bool inside) {
                              (gui.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)) != 0;
     const bool composing = fieldTyping() != TextFieldId::None && !fieldComposition_.empty();
     const bool busy = controlDrag_ != ControlDrag::None || draggingPane_ || pressedBarItem_ >= 0 ||
+                      pressedChipPane_ >= 0 || pressedPillPane_ >= 0 ||
                       pressedPanelKind_ != PanelHitKind::None || panelMenu_.has_value() || syncPanel_.has_value() ||
                       windowsMenu || composing;
     const float edge = std::max(2.0F, 6.0F * uiScale_);
     // The caption's strip is left out: a pointer heading for Close in the
-    // top-right corner is not asking for the list.
-    const bool atEdge = inside && static_cast<float>(local.x) >= static_cast<float>(client.right) - edge &&
+    // top-right corner is not asking for the list. So is the bar's place,
+    // which reaches the same edge with Fullscreen and the rail's end -- the
+    // bar up or not, for a pointer flung into the corner is there before it --
+    // and a video's strip, with Close and its own rail's end.
+    const bool atSide = inside && static_cast<float>(local.x) >= static_cast<float>(client.right) - edge &&
                         static_cast<float>(local.y) >= captionInset();
+    // A Linked strip's keys share the pane in whole pixels and end up to a
+    // few short of its edge, which a pointer flung at Close goes on to.
+    const bool onEndOfStrip = atSide &&
+        (paneStripAt(local, false) >= 0 ||
+         paneStripAt({local.x - static_cast<LONG>(std::lround(edge)), local.y}, false) >= 0);
+    const bool atEdge = atSide && !onEndOfStrip &&
+                        !barLayout_.row.contains(static_cast<float>(local.x), static_cast<float>(local.y));
     if (!settingsOpen_) {
         // Re-armed once the pointer has been away from the edge, so a
         // browser closed at the edge does not come straight back.
-        if (!atEdge) embyEdgeArmed_ = true;
+        // Nor does one a drag brought there, the rail's to the video's end
+        // say, which disarms it as it ends (endControlDrag): not on its way
+        // up from the bar either.
+        // Nor on a strip, which can go from under a pointer at rest there:
+        // a Linked one comes down with the bar.
+        if (!atSide) embyEdgeArmed_ = true;
+        else if (onEndOfStrip) embyEdgeArmed_ = false;
         if (atEdge && embyEdgeArmed_ && !busy &&
             (localPlaying || (embyPlaying && emby_.session().signedIn()))) {
             embyEdgeArmed_ = false;
@@ -585,15 +657,31 @@ void App::embyEdgeHover(POINT local, const RECT& client, bool inside) {
     }
     if (!embyBrowserByEdge_) return;
     const bool nearSheet = inside && static_cast<float>(local.x) >= panelLayout_.sheet.x - 8.0F * uiScale_;
-    // The transport bar is laid out beside the docked browser. Closing the
-    // browser under a pointer that went from it to the bar would stretch
-    // the bar to the full width, and the rail with it, under the pointer.
-    // While the bar is up its band holds the browser as the sheet does.
-    const int bandHeight = static_cast<int>(std::lround(BarMetrics{}.bandHeight * uiScale_));
+    // The browser stands on the bar along the bottom, and the floating bar
+    // is laid out beside it: closed under a pointer that went from it to
+    // those keys, it would move them. While the bar is up its band holds the
+    // browser as the sheet does.
+    const int bandHeight = static_cast<int>(std::lround(
+        barKeepHeight(barLayout_, static_cast<float>(client.bottom), uiScale_)));
     const bool onBar = inside && dockProgress_ > 0.05F &&
         (hotBarItem_ >= 0 || pointerInDockInteractiveBand(
             local.y, client.bottom, dockProgress_, bandHeight, dp(kControlRevealZone)));
-    if (nearSheet || onBar || busy) {
+    // So does the strip of a video the browser lies over in part, which ends
+    // where the browser begins: its keys and its rail would move as well.
+    // Folded under a pointer at rest it comes back at the next move and
+    // holds it still. Not in the hidden bar's place, though, which the
+    // lowest Linked strips take then: a pointer left where the bar was holds
+    // nothing. Nor does one on the screen's last row, put out of the way.
+    POINT onScreen = local;
+    ClientToScreen(videoWindow_, &onScreen);
+    const bool onlyShown = pointerAtScreenBottom(onScreen) ||
+        (dockProgress_ <= 0.05F && !barLayout_.capsule &&
+         barLayout_.row.contains(static_cast<float>(local.x), static_cast<float>(local.y)));
+    const int strip = inside ? paneStripAt(local, onlyShown) : -1;
+    const bool onStrip = strip >= 0 &&
+        chromeCells_[static_cast<std::size_t>(strip)].x + chromeCells_[static_cast<std::size_t>(strip)].width >
+            videoAreaWidth(static_cast<float>(client.right)) + 0.5F;
+    if (nearSheet || onBar || onStrip || busy) {
         embyEdgeLeftSince_ = 0;
         return;
     }
@@ -604,7 +692,6 @@ void App::embyEdgeHover(POINT local, const RECT& client, bool inside) {
     }
     if (now - embyEdgeLeftSince_ >= kCloseDelayMs) {
         closeSettingsPanel();
-        embyBrowserOpen_ = false;
         embyBrowserByEdge_ = false;
         embyEdgeLeftSince_ = 0;
         embyEdgeArmed_ = !atEdge;
@@ -618,6 +705,15 @@ void App::embyAccountAction(int part) {
     }
     if (part == 0) embyOpenBrowser();
     else embySignOut();
+}
+
+void App::embyShowAccountMenu() {
+    const auto account = embyAccountSerial_;
+    PanelMenu menu;
+    menu.option(1, L"Sign out");
+    openPanelMenu(std::move(menu), SettingId::EmbyNav, 2, -1, [this, account](unsigned command) {
+        if (command == 1 && account == embyAccountSerial_) embySignOut();
+    });
 }
 
 void App::embyNavigate(int part) {
@@ -664,8 +760,9 @@ void App::embyNavigate(int part) {
         embyOpenFavorites();
         break;
     case 3:
-        // The home page's third button signs out; every other page's goes home.
-        if (embyPages_.size() <= 1) embySignOut();
+        // The home page's third button is the account; every other page's
+        // goes home.
+        if (embyPages_.size() <= 1) embyShowAccountMenu();
         else embyGoHome();
         break;
     case 4:
@@ -1356,7 +1453,8 @@ void App::sortListBy(int sort) {
     // what it covers, as if it were not there.
     const bool covered = localPendingPlay_ && localPendingPlay_->external;
     const auto source = covered ? localPendingPlay_->browserSource : browserSource_;
-    const bool browserOpen = covered ? localPendingPlay_->browserOpen : embyBrowserOpen_;
+    const bool browserOpen = covered ? localPendingPlay_->sheetOpen && localPendingPlay_->browserOpen
+                                     : settingsOpen_ && embyBrowserOpen_;
     const auto target = embyPlaybackTarget();
     const auto& targetPath = paths_[target];
     const bool targetLocal = !embyPanes_[target] && !targetPath.empty() && !emby::isLocator(targetPath) &&
@@ -1512,18 +1610,7 @@ void App::embyRequestVisibleImages() {
     // asked only for one not there.
     const bool onDisk = signedIn && embyImageCache_.isOpen();
     // False once every queue is full.
-    const auto requestRow = [&](std::size_t i) {
-        const auto& row = panelRows_[i];
-        if (row.kind != PanelRowKind::Tiles && row.kind != PanelRowKind::CompactItem &&
-            row.kind != PanelRowKind::MediaDetail) return true;
-        const auto& box = panelLayout_.rows[i].row;
-        if (box.bottom() < top || box.y > bottom) return true;
-        std::vector<std::string> keys;
-        if (row.kind == PanelRowKind::MediaDetail) {
-            keys = {row.mediaDetail.posterKey, row.mediaDetail.backdropKey, row.mediaDetail.logoKey};
-        } else {
-            for (const auto& tile : row.tiles) keys.push_back(tile.key);
-        }
+    const auto requestImages = [&](const std::vector<std::string>& keys) {
         for (const auto& key : keys) {
             // A full server queue does not stop the rows after it being
             // looked for on disk: those kept show while the others load.
@@ -1579,6 +1666,23 @@ void App::embyRequestVisibleImages() {
             });
         }
         return true;
+    };
+    if (signedIn && fullEmby_ && panelMenu_ && panelMenu_->menu.embyCover) {
+        requestImages({*panelMenu_->menu.embyCover});
+    }
+    const auto requestRow = [&](std::size_t i) {
+        const auto& row = panelRows_[i];
+        if (row.kind != PanelRowKind::Tiles && row.kind != PanelRowKind::CompactItem &&
+            row.kind != PanelRowKind::MediaDetail) return true;
+        const auto& box = panelLayout_.rows[i].row;
+        if (box.bottom() < top || box.y > bottom) return true;
+        std::vector<std::string> keys;
+        if (row.kind == PanelRowKind::MediaDetail) {
+            keys = {row.mediaDetail.backdropKey, row.mediaDetail.posterKey};
+        } else {
+            for (const auto& tile : row.tiles) keys.push_back(tile.key);
+        }
+        return requestImages(keys);
     };
     // The pinned rows, then the content's from the first reaching the band:
     // they follow each other down, so the rest of a long list is not looked at.
@@ -1696,6 +1800,131 @@ void App::embyShapesArrived(std::uint64_t account, const std::vector<std::string
 void App::embyNoteVideoShape(const std::string& itemId, VideoShape shape) {
     thumbnails_.setVideoShape(itemId, shape);
     embyImageCache_.noteShape(itemId, shape);
+}
+
+void App::openFullEmby(bool expand) {
+    if (fullEmby_) return;
+    if (!anyPaneLoaded()) {
+        embyOpenBrowser();
+        return;
+    }
+    closePanelMenu();
+    localCancelReplacement();
+    embyCancelReplacement();
+    auto& saved = fullEmbyReturn_;
+    saved.sheet = settingsOpen_;
+    saved.face = shownSheetFace();
+    saved.expanded = expand && saved.sheet && saved.face == SheetFace::Emby;
+    saved.controls = syncPanel_.has_value();
+    saved.edge = embyBrowserByEdge_;
+    saved.account = embyAccountSerial_;
+    closeSyncPanel();
+    if (!saved.expanded) blurField();
+    if (saved.sheet) rememberSheetScroll();
+    saved.scroll = settingsScroll_;
+    if (saved.sheet && saved.face == SheetFace::Emby && !embyPages_.empty() && emby_.session().signedIn()) {
+        // Expansion keeps the live page, including an in-flight search, and
+        // lets the list's usual held-entry logic handle the change of width.
+        // A fresh Home instead parks the list just as opening a child does.
+        saved.pages = embyPages_;
+        auto& page = saved.pages.back();
+        page.scroll = embyListPlace();
+        page.held = static_cast<int>(embyItems_.size());
+        page.entry = embyHeldEntry_;
+        if (!saved.expanded) page.kept = embyKeepList();
+        if (embyDetails_) saved.details = std::make_shared<EmbyDetails>(*embyDetails_);
+    }
+    fullEmby_ = true;
+    embyBrowserByEdge_ = false;
+    listFollow_.reset();
+    if (!saved.expanded) {
+        if (emby_.session().signedIn()) {
+            openSheet();
+            embyBrowserOpen_ = true;
+            browserSource_ = BrowserSource::Emby;
+            embyGoHome();
+        } else {
+            embyOpenSignIn();
+        }
+    }
+    settingsAlpha_ = 1.0F;
+    controlsLastInteraction_ = GetTickCount64();
+}
+
+void App::returnFromFullEmby() {
+    if (!fullEmby_) return;
+    fullEmby_ = false;
+    auto saved = std::exchange(fullEmbyReturn_, FullEmbyReturn{});
+    closePanelMenu();
+    blurField();
+    embyCancelReplacement();
+    if (localPendingPlay_ && localPendingPlay_->external) localWithdrawExternalChooser();
+    if (controlDrag_ == ControlDrag::PanelScroll || controlDrag_ == ControlDrag::PanelScrollbar) endControlDrag(false);
+    panelPressArmed_ = false;
+    pressedPanelKind_ = PanelHitKind::None;
+    listFollow_.reset();
+    if (!saved.sheet) {
+        closeSettingsPanel();
+        settingsAlpha_ = 0.0F;
+    } else if (saved.face != SheetFace::Emby) {
+        // The other faces stayed alive behind the browser. In particular,
+        // reopening the folder by command would follow the new video.
+        rememberSheetScroll();
+        embyBrowserOpen_ = saved.face == SheetFace::Folder;
+        if (embyBrowserOpen_) browserSource_ = BrowserSource::Local;
+        settingsScroll_ = saved.scroll;
+    } else if (saved.account == embyAccountSerial_) {
+        if (!saved.pages.empty() && emby_.session().signedIn()) {
+            auto& page = saved.pages.back();
+            const bool same = saved.expanded && !embyPages_.empty() &&
+                embyPageKey(embyPages_.back()) == embyPageKey(page);
+            if (!same || !saved.details) embyCloseDetails();
+            if (!same) {
+                // A child of the expanded page may still have that exact
+                // ordered list. Prefer it to re-running a search or shuffle.
+                if (saved.expanded && embyPages_.size() > saved.pages.size()) {
+                    auto& ancestor = embyPages_[saved.pages.size() - 1];
+                    if (embyPageKey(ancestor) == embyPageKey(page)) page.kept = std::move(ancestor.kept);
+                }
+                const EmbyReturnTo landing{page.scroll, page.held, page.entry};
+                // Back inside the expanded page may have consumed one of
+                // these shared lists already. A later Back must reload it.
+                for (auto& savedPage : saved.pages) {
+                    if (savedPage.kept && savedPage.kept->items.empty()) savedPage.kept.reset();
+                }
+                embyPages_ = std::move(saved.pages);
+                if (!embyRestoreKeptList()) {
+                    if (saved.details) {
+                        ++embyRequestSerial_;
+                        embyLoading_ = embyLoadingMore_ = embyRefreshing_ = embyRefreshQuiet_ = false;
+                        embyItems_.clear();
+                        embyListDropped_ = {EmbyListOut::First, landing, embyPageArrangement(embyPages_.back())};
+                    } else {
+                        embyRequestPage(0, false, landing);
+                    }
+                }
+            } else {
+                embyHeldEntry_ = page.entry;
+            }
+            if (saved.details) {
+                if (!embyDetails_ || embyDetails_->serial != saved.details->serial ||
+                    embyDetails_->seasonId != saved.details->seasonId) embyRestoreDetails(*saved.details);
+            } else {
+                embyResumeList();
+            }
+        }
+        settingsScroll_ = saved.scroll;
+    }
+    embyBrowserByEdge_ = saved.sheet && saved.edge;
+    embyEdgeLeftSince_ = 0;
+    embyEdgeArmed_ = false;
+    controlsLastInteraction_ = GetTickCount64();
+    setControlsVisible(true);
+    if (saved.controls && severalPanesLoaded() && !syncPanel_) {
+        RECT client{};
+        if (GetClientRect(videoWindow_, &client)) refreshChromeGeometry(client);
+        toggleSyncPanel();
+    }
 }
 
 void App::embyOpenBrowser() {
@@ -1968,12 +2197,16 @@ void App::embyHeldTitlesArrived(std::uint64_t serial, const EmbyClient::Response
 }
 
 void App::embyDropNarrowedKeptLists(const std::string& itemId, bool EmbyKeptList::* narrows) {
-    for (auto& page : embyPages_) {
-        if (!page.kept || !((*page.kept).*narrows)) continue;
+    const auto drop = [&](EmbyPage& page) {
+        if (!page.kept || !((*page.kept).*narrows)) return;
         const auto& items = page.kept->items;
         if (std::any_of(items.begin(), items.end(), [&](const emby::Item& item) { return item.id == itemId; })) {
             page.kept.reset();
         }
+    };
+    for (auto& page : embyPages_) drop(page);
+    if (fullEmby_ && fullEmbyReturn_.account == embyAccountSerial_) {
+        for (auto& page : fullEmbyReturn_.pages) drop(page);
     }
 }
 

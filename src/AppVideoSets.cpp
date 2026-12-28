@@ -260,8 +260,7 @@ std::wstring App::videoSetCountText() const {
     return std::to_wstring(count) + (count == 1 ? L" set" : L" sets");
 }
 
-// Under the sheet's title, which names the face and counts its sets: the
-// toolbar and what follows a set's end, pinned. Then each set on a card of
+// Under the sheet's tabs: the toolbar and what follows a set's end, pinned. Then each set on a card of
 // its own (PanelMetrics::cards): its name with Play and its menu, small at
 // the right; a dim line with its place in the list, how many videos and its
 // arrangement; and a line a video, its tag in its colour before its title,
@@ -274,7 +273,8 @@ std::vector<PanelRow> App::buildVideoSetRows() const {
     // Each acts at once; the first is the face's own action.
     PanelRow& toolbar = add.buttons(SettingId::VideoSetsToolbar,
                                     {L"Add what plays", L"Import\x2026", L"Export\x2026"});
-    toolbar.buttonMinWidth = 80.0F;
+    // The first one's words whole.
+    toolbar.buttonMinWidth = 98.0F;
     toolbar.accentPart = 0;
     toolbar.pinned = true;
     PanelRow& order = add.buttons(SettingId::VideoSetsOrder, -1, L"When a set ends",

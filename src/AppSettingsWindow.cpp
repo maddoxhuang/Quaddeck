@@ -9,8 +9,9 @@
 // renderer it is state alone: open or not, its rows, its layout and its
 // hits, but no window. It is drawn as the player is: a
 // caption strip of its own with its title and a square close, the sheet's
-// colours and controls under it. Its header has no switches: the sheet's
-// faces are reached from the sheet. A drop-down's list hangs from
+// controls under it on the shared ground, one about a video in that video's
+// colour. The sheet's faces are reached from the sheet. A drop-down's list
+// hangs from
 // its box in a popup of its own, owned by it and painted by the same
 // Overlay, free to reach past the window as a Windows combo box's is. Its
 // keys are the player's but where a list, a number, the search box or a
@@ -492,10 +493,7 @@ void App::refreshSettingsWindowGeometry(const RECT& client) {
     // across it: each is its caption's width, beside the label where it fits.
     // A caption strip of its own across its top, as the player has; the rows
     // on cards, as Windows' own settings.
-    PanelMetrics metrics{};
-    metrics.compactControls = true;
-    metrics.windowCaption = true;
-    metrics.cards = true;
+    PanelMetrics metrics = settingsWindowMetrics();
     // The search box over the tabs; while it looks for anything, what it
     // finds in place of the tab's rows.
     metrics.tabSearch = true;
@@ -632,7 +630,6 @@ void App::buildSettingsWindowScene(const RECT& client) {
         }
     }
     panel.ring = settingsRingMark();
-    panel.switchCaptions.clear();
     panel.hotKind = settings.hotKind;
     panel.hotRow = settings.hotRow;
     panel.hotPart = settings.hotPart;
@@ -1518,7 +1515,7 @@ bool App::createSettingsListWindow() {
     // Windows 11's rounded corners, its frame in the card's hairline colour.
     const DWORD round = 2;
     const DWORD cornerAttribute = 33;
-    const COLORREF frame = RGB(60, 64, 71);
+    const COLORREF frame = RGB(74, 63, 67);
     const DWORD frameAttribute = 34;
     settings.listFramed = SUCCEEDED(DwmSetWindowAttribute(list, cornerAttribute, &round, sizeof(round))) &&
                           SUCCEEDED(DwmSetWindowAttribute(list, frameAttribute, &frame, sizeof(frame)));

@@ -86,8 +86,46 @@ int App::embyPlayingPane(const std::string& itemId) const {
     return -1;
 }
 
+void App::embyChooseDestination(const emby::Item& item, const emby::PlaybackQueue& queue, bool fromBeginning) {
+    const auto target = embyPlaybackTarget();
+    const auto freeSlot = [this] {
+        for (std::size_t pane = 0; pane < kMaxPanes; ++pane) {
+            if (!paneLogicallyLoaded(pane) && paths_[pane].empty() && !embyPanes_[pane]) return pane;
+        }
+        return static_cast<std::size_t>(kMaxPanes);
+    };
+    const auto extra = freeSlot();
+    const auto code = item.type == "Episode" ? utf8ToWideText(emby::episodeCode(item)) : std::wstring{};
+    const auto duration = item.runTimeTicks > 0 ? formatTime(emby::secondsFromTicks(item.runTimeTicks)) : std::wstring{};
+    PanelMenu menu;
+    const auto position = positionForPane(target);
+    menu.embyCover = emby::imageKey(item, 320);
+    menu.heading(utf8ToWideText(item.name.empty() ? emby::displayTitle(item) : item.name), static_cast<int>(position));
+    menu.items.front().shortcut = code + (!code.empty() && !duration.empty() ? L"  " : L"") + duration +
+        (fromBeginning ? L"  From beginning" : L"");
+    menu.option(1, L"Replace V" + std::to_wstring(position + 1), false, paneName(target))
+        .option(2, extra == kMaxPanes ? L"Choose a pane to replace" :
+                   L"Add as V" + std::to_wstring(positionForPane(extra) + 1), false,
+                   extra == kMaxPanes ? L"All panes in use" : L"Keep current playback, add muted")
+        .option(3, L"Cancel");
+    // The deck keeps playing under the choice. Do not replace a video that
+    // advanced, or add to a different slot from the one the menu named.
+    openPanelMenuAt(std::move(menu), {}, [this, item, queue, fromBeginning, freeSlot, extra, target,
+        account = embyAccountSerial_, path = paths_[target], serial = subtitleSerial_[target],
+        targetPlace = positionForPane(target)](unsigned command) {
+        if ((command != 1 && command != 2) || !fullEmby_ || account != embyAccountSerial_) return;
+        const bool add = command == 2;
+        if (add ? freeSlot() != extra : embyPlaybackTarget() != target || paths_[target] != path ||
+            subtitleSerial_[target] != serial || positionForPane(target) != targetPlace) {
+            showNotice(L"The videos changed. Choose again.");
+            return;
+        }
+        embyRequestPlay(item, queue, add, fromBeginning, std::nullopt, true);
+    });
+}
+
 void App::embyRequestPlay(const emby::Item& item, const emby::PlaybackQueue& queue, bool add, bool fromBeginning,
-                          std::optional<int> listed) {
+                          std::optional<int> listed, bool destinationChosen) {
     if (!emby_.session().signedIn() || (!emby::isPlayableVideo(item) && !emby::isPhoto(item))) return;
     if (const int existing = embyPlayingPane(item.id); existing >= 0) {
         const auto pane = static_cast<std::size_t>(existing);
@@ -102,6 +140,11 @@ void App::embyRequestPlay(const emby::Item& item, const emby::PlaybackQueue& que
         } else {
             showNotice(L"Already open in " + embyTargetLabel());
         }
+        if (fullEmby_) returnFromFullEmby();
+        return;
+    }
+    if (fullEmby_ && !destinationChosen && !add && anyPaneLoaded() && emby::isPlayableVideo(item)) {
+        embyChooseDestination(item, queue, fromBeginning);
         return;
     }
     std::size_t pane = embyPlaybackTarget();
@@ -127,6 +170,7 @@ void App::embyRequestPlay(const emby::Item& item, const emby::PlaybackQueue& que
     embyPlayItem(item, pane, fromBeginning, add);
     if (embyPanes_[pane] && embyPanes_[pane]->itemId == item.id) embyPanes_[pane]->queue = queue;
     if (!key.empty()) centreFirstVideo(pane, *listed, std::move(key));
+    if (fullEmby_) returnFromFullEmby();
 }
 
 void App::embyAddItem(int param) {
@@ -158,6 +202,7 @@ void App::embyConfirmReplacement(std::size_t pane) {
     if (const int existing = embyPlayingPane(pending.item.id); existing >= 0) {
         embySelectTarget(static_cast<std::size_t>(existing));
         showNotice(L"Already open in " + embyTargetLabel());
+        if (fullEmby_) returnFromFullEmby();
         return;
     }
     if (paths_[pane] != pending.paths[pane] || subtitleSerial_[pane] != pending.mediaSerials[pane]) {
@@ -166,6 +211,7 @@ void App::embyConfirmReplacement(std::size_t pane) {
     }
     embyPlayItem(pending.item, pane, pending.fromBeginning, true);
     if (embyPanes_[pane] && embyPanes_[pane]->itemId == pending.item.id) embyPanes_[pane]->queue = std::move(pending.queue);
+    if (fullEmby_) returnFromFullEmby();
 }
 
 std::vector<PanelRow> App::buildEmbyReplacementRows(float clientWidth) const {

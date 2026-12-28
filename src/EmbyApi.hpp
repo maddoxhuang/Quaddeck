@@ -144,7 +144,7 @@ struct Item {
     // Backdrop slots retain their server index, including an invalid/empty
     // slot. A parent supplies artwork only when there is no own artwork.
     std::vector<std::string> backdropImageTags, parentBackdropImageTags;
-    std::string parentBackdropItemId, logoImageTag, parentLogoItemId, parentLogoImageTag;
+    std::string parentBackdropItemId;
     // A video's chapters and markers in the order they come in it, from a
     // single item's reply (a list's names none unless asked).
     std::vector<Chapter> chapters;
@@ -1361,12 +1361,11 @@ inline std::string imagePath(const std::string& itemId, int maxWidth, const std:
     return path;
 }
 
-enum class ImageType { Primary, Backdrop, Logo };
+enum class ImageType { Primary, Backdrop };
 
 inline const char* imageTypeName(ImageType type) {
     switch (type) {
     case ImageType::Backdrop: return "Backdrop";
-    case ImageType::Logo: return "Logo";
     default: return "Primary";
     }
 }
@@ -1421,12 +1420,6 @@ inline std::string backdropImageKey(const Item& item, int width, int index = 0) 
     const auto& source = hasOwn ? item.id : item.parentBackdropItemId;
     if (static_cast<std::size_t>(index) >= tags.size()) return {};
     return typedImageKey(source, tags[static_cast<std::size_t>(index)], width, ImageType::Backdrop, index);
-}
-
-inline std::string logoImageKey(const Item& item, int width) {
-    const bool own = !item.logoImageTag.empty();
-    return typedImageKey(own ? item.id : item.parentLogoItemId,
-                         own ? item.logoImageTag : item.parentLogoImageTag, width, ImageType::Logo);
 }
 
 // --- the home page's shelves ---------------------------------------------------
@@ -1523,7 +1516,6 @@ inline std::optional<ImageKey> parseImageKey(const std::string& key) {
         if (!number(parts[2], parsed.width)) return std::nullopt;
     } else if (parts.size() == 6 && parts[0] == "emby-image") {
         if (parts[1] == "Backdrop") parsed.type = ImageType::Backdrop;
-        else if (parts[1] == "Logo") parsed.type = ImageType::Logo;
         else if (parts[1] != "Primary") return std::nullopt;
         if (!number(parts[2], parsed.index) || !number(parts[5], parsed.width)) return std::nullopt;
         if ((parsed.type != ImageType::Backdrop && parsed.index != 0) ||
@@ -1783,11 +1775,6 @@ inline void itemDetailsFromJson(Item& item, const json& j) {
     item.backdropImageTags = metadataStrings(j, "BackdropImageTags", kMaximumBackdropImages, true);
     item.parentBackdropImageTags = metadataStrings(j, "ParentBackdropImageTags", kMaximumBackdropImages, true);
     item.parentBackdropItemId = metadataId(j, "ParentBackdropItemId");
-    item.parentLogoItemId = metadataId(j, "ParentLogoItemId");
-    item.parentLogoImageTag = metadataString(j, "ParentLogoImageTag");
-    if (const auto images = j.find("ImageTags"); images != j.end() && images->is_object()) {
-        item.logoImageTag = metadataString(*images, "Logo");
-    }
     if (const auto studios = j.find("Studios"); studios != j.end() && studios->is_array()) {
         const auto count = std::min(kMaximumMetadataEntries, studios->size());
         for (std::size_t i = 0; i < count; ++i) {
@@ -2267,18 +2254,6 @@ inline std::string displayTitle(const Item& item) {
     add(episodeCode(item));
     add(item.name);
     return title.empty() ? "Episode" : title;
-}
-
-// "✓" when played, "▶ 40%" when partly watched, otherwise empty.
-inline std::string progressLabel(const Item& item) {
-    if (item.played) return "\xE2\x9C\x93";
-    if (item.positionTicks > 0 && item.runTimeTicks > 0) {
-        const int percent = static_cast<int>(std::clamp(
-            std::llround(100.0 * static_cast<double>(item.positionTicks) /
-                         static_cast<double>(item.runTimeTicks)), 0LL, 100LL));
-        return "\xE2\x96\xB6 " + std::to_string(percent) + "%";
-    }
-    return {};
 }
 
 // A label for an audio or subtitle stream in a menu.

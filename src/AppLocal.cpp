@@ -33,7 +33,7 @@ using namespace app_internal;
 namespace {
 
 // Tiles at 96 DPI, as the Emby browser's thumbnails.
-constexpr float kThumbTile = 220.0F;
+constexpr float kThumbTile = kPanelFlatTile;
 // Lengths are delivered as they are read, a few at a time.
 constexpr std::size_t kDurationBatch = 8;
 constexpr auto kDurationBatchInterval = std::chrono::milliseconds(300);
@@ -484,6 +484,9 @@ void App::openLocalList() {
     embyCancelReplacement();
     if (settingsOpen_) rememberSheetScroll();
     localFollowVideo(paths_[embyPlaybackTarget()]);
+    // The sheet's Folder tab comes here for a video of a server's too: with no
+    // folder listed yet, that of another video beside it.
+    for (std::size_t pane = 0; pane < kMaxPanes && localDirectory_.empty(); ++pane) localFollowVideo(paths_[pane]);
     openSheet();
     embyBrowserOpen_ = true;
     browserSource_ = BrowserSource::Local;
@@ -1163,15 +1166,20 @@ void App::processExternalFiles() {
     }
 }
 
+void App::leaveExternalChooser(const LocalPendingPlay& pending) {
+    settingsOpen_ = pending.sheetOpen;
+    embyBrowserOpen_ = pending.browserOpen;
+    embyBrowserByEdge_ = pending.browserByEdge;
+    browserSource_ = pending.browserSource;
+    // What these name was not on the screen: a shut sheet fades out with the
+    // chooser's own rows on it, not with another face's.
+    chooserFading_ = !settingsOpen_;
+}
+
 void App::localCancelReplacement() {
     if (!localPendingPlay_) return;
     const bool external = localPendingPlay_->external;
-    if (external) {
-        settingsOpen_ = localPendingPlay_->sheetOpen;
-        embyBrowserOpen_ = localPendingPlay_->browserOpen;
-        embyBrowserByEdge_ = localPendingPlay_->browserByEdge;
-        browserSource_ = localPendingPlay_->browserSource;
-    }
+    if (external) leaveExternalChooser(*localPendingPlay_);
     settingsScroll_ = localPendingPlay_->scroll;
     localPendingPlay_.reset();
     panelPressArmed_ = false;
@@ -1180,6 +1188,8 @@ void App::localCancelReplacement() {
     // stands there next -- the list it covered, or no sheet at all -- is not
     // what was grabbed, and is not scrolled by it.
     if (controlDrag_ == ControlDrag::PanelScroll || controlDrag_ == ControlDrag::PanelScrollbar) endControlDrag(false);
+    // So does one of the sheet's edge, where the sheet goes too.
+    if (controlDrag_ == ControlDrag::SheetEdge && !settingsOpen_) endControlDrag(true);
     if (external) embyAskRetiredList();
     // Dropping only this batch leaves later independently accepted launches
     // intact. Their next chooser is created by a later frame, never here.
@@ -1188,10 +1198,7 @@ void App::localCancelReplacement() {
 
 void App::localWithdrawExternalChooser() {
     if (!localPendingPlay_ || !localPendingPlay_->external) return;
-    settingsOpen_ = localPendingPlay_->sheetOpen;
-    embyBrowserOpen_ = localPendingPlay_->browserOpen;
-    embyBrowserByEdge_ = localPendingPlay_->browserByEdge;
-    browserSource_ = localPendingPlay_->browserSource;
+    leaveExternalChooser(*localPendingPlay_);
     settingsScroll_ = localPendingPlay_->scroll;
     localPendingPlay_.reset();
     panelPressArmed_ = false;
@@ -1199,6 +1206,7 @@ void App::localWithdrawExternalChooser() {
     // A drag of its content or of its thumb goes with it, as when it is
     // cancelled: the sheet put back is not what was grabbed.
     if (controlDrag_ == ControlDrag::PanelScroll || controlDrag_ == ControlDrag::PanelScrollbar) endControlDrag(false);
+    if (controlDrag_ == ControlDrag::SheetEdge && !settingsOpen_) endControlDrag(true);
     // The batch stays at the file the chooser was for: the next pass of
     // processExternalFiles opens it in a pane freed meanwhile, or asks
     // again.
@@ -1208,12 +1216,7 @@ void App::localConfirmReplacement(std::size_t pane) {
     if (!localPendingPlay_ || pane >= kMaxPanes) return;
     auto pending = std::move(*localPendingPlay_);
     // Restore the browser's position before discarding the moved snapshot.
-    if (pending.external) {
-        settingsOpen_ = pending.sheetOpen;
-        embyBrowserOpen_ = pending.browserOpen;
-        embyBrowserByEdge_ = pending.browserByEdge;
-        browserSource_ = pending.browserSource;
-    }
+    if (pending.external) leaveExternalChooser(pending);
     settingsScroll_ = pending.scroll;
     localPendingPlay_.reset();
     panelPressArmed_ = false;
@@ -1334,7 +1337,7 @@ void App::fillLocalRowContent(PanelRow& row, const ListRowMarks& marks) const {
             row.playingPosition = holdingPosition(row.param);
             row.current = row.playingPosition >= 0;
             row.label = localFileName(*folder);
-            row.value = L"\x203A";
+            row.entry = PanelEntryKind::Folder;
             return;
         }
         const LocalEntry* entry = entryAt(row.param);
@@ -1342,7 +1345,9 @@ void App::fillLocalRowContent(PanelRow& row, const ListRowMarks& marks) const {
         row.playingPosition = playingPosition(row.param);
         row.current = row.playingPosition >= 0;
         row.addAvailable = true;
+        if (row.current) row.progress = marks.playheadAt(row.playingPosition);
         row.label = title(*entry);
+        row.hint = row.label;
         // A narrow sheet cuts the folder off the label: the pointer resting
         // on the row shows where the file is.
         if (localListFlat_) {
@@ -1362,26 +1367,17 @@ void App::fillLocalRowContent(PanelRow& row, const ListRowMarks& marks) const {
     row.tiles.assign(count, PanelTile{});
     for (std::size_t part = 0; part < count; ++part) {
         auto& tile = row.tiles[part];
-        // A folder's tile has no picture: the shell's would be its icon, or
-        // a slow look inside a share's folder. The tile shows its initial.
-        if (const std::wstring* folder = folderAt(row.tileParams[part])) {
-            row.options[part] = localFileName(*folder);
-            tile.badge = L"Folder";
-            tile.playing = holdingPosition(row.tileParams[part]);
-            if (tile.playing >= 0 && row.selected < 0) row.selected = static_cast<int>(part);
-            continue;
-        }
         const LocalEntry* entry = entryAt(row.tileParams[part]);
         if (!entry) continue;
         tile.addAvailable = true;
         tile.playing = playingPosition(row.tileParams[part]);
+        if (tile.playing >= 0) tile.progress = marks.playheadAt(tile.playing);
         if (tile.playing >= 0 && row.selected < 0) row.selected = static_cast<int>(part);
         row.options[part] = title(*entry);
         tile.key = localThumbnailKey(entry->path, imageWidth);
-        // The length where the Emby tiles have theirs, the size at the left.
+        // Its length and size, as a row has them.
         const std::wstring time = length(*entry);
-        tile.badge = time.empty() ? formatFileSize(entry->size) : time;
-        if (!time.empty()) tile.mark = formatFileSize(entry->size);
+        tile.badge = time.empty() ? formatFileSize(entry->size) : time + L"   " + formatFileSize(entry->size);
         tile.tag = subtitleTag(*entry);
     }
 }
@@ -1392,16 +1388,25 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
     std::vector<PanelRow> rows;
     PanelRowAppender add(rows);
     const PanelMetrics metrics;
-    const float innerWidth = std::max(0.0F, sheetWidth - 2.0F * metrics.pad * uiScale_);
+    const float innerWidth = panelListSpan(sheetWidth, uiScale_).width;
 
-    // The way there dim, the folder bright, as the Emby browser's crumb.
+    // The folder's name large under the way there, as the Emby browser's.
     add.header(localDirectory_.empty() ? std::wstring(L"Folder") : localFolderCrumb(localDirectory_));
     rows.back().crumb = true;
+    if (localDirectory_.empty() && !localListLoading_) {
+        rows.back().pinned = true;
+        add.note(L"Open a video file, and the folder it is in is listed here.");
+        return rows;
+    }
     // Up stays away at the top of a drive or a share, the others in their
-    // places; toolbars as the Emby browser's, Up and Refresh their arrows.
-    add.buttons(SettingId::LocalNav,
-                {localParentFolder(localDirectory_).empty() ? L"" : L"\x2191", L"Emby\x2026", L"\x21BB"})
-        .toolbar = true;
+    // places; toolbars as the Emby browser's, Up beside the folder's name.
+    {
+        PanelRow& way = add.buttons(SettingId::LocalNav,
+                                    {localParentFolder(localDirectory_).empty() ? L"" : L"\x2191", L"Emby\x2026", L"\x21BB"});
+        way.toolbar = true;
+        way.strip = true;
+        way.leadAbove = true;
+    }
     {
         const auto folderSort = localFolderSort(localDirectory_);
         const auto key = emby::sortKeyFromIndex(folderSort.sort);
@@ -1420,7 +1425,6 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
     // The folder, the way around and the view stay under the header while
     // the list scrolls, as in the Emby browser.
     for (auto& row : rows) row.pinned = true;
-    const std::size_t pinnedRows = rows.size();
     // The folders of a folder listed with them; every video under it lists
     // none.
     const std::size_t folders = localListFlat_ ? 0 : localFolders_.size();
@@ -1433,6 +1437,7 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
         retry.kind = PanelRowKind::Buttons;
         retry.id = SettingId::LocalRetry;
         retry.options = {L"Retry"};
+        retry.toolbar = true;
         rows.push_back(std::move(retry));
     } else if (localList_.empty() && localFolderHasVideos()) {
         add.note(localListFlat_ ? L"No video in this folder or its subfolders has external subtitles."
@@ -1449,7 +1454,8 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
             count += std::to_wstring(videos) + (videos == 1 ? L" video" : L" videos");
             if (localListFlat_) count += L", subfolders included";
         }
-        add.note(std::move(count));
+        // Beside the folder's name.
+        rows.front().value = std::move(count);
     }
     // Narrowed, also of a list that shows none: the rest were not looked at.
     if (localListCapped_ && (!nothing || localFolderHasVideos())) {
@@ -1457,9 +1463,6 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
                  (externalSubtitlesOnly() ? L" were checked." : L" are listed.") +
                  L" Open a folder further in for the rest.");
     }
-    // What the folder says above its list is about all of it: a list on
-    // cards (browserListOnCards) has it on none.
-    for (std::size_t index = pinnedRows; index < rows.size(); ++index) rows[index].offCard = true;
 
     // The folder is not made row by row: a run says where its rows go and
     // which files they name, and fillLocalRowContent gives a row its text,
@@ -1467,19 +1470,23 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
     // Its folders lead, as an Emby folder's do.
     std::vector<PanelListRun> listRuns;
     std::size_t listedRows = 0;
-    const int perLine = panelTilesPerLine(innerWidth, kThumbTile, uiScale_, metrics);
+    const int perLine = std::max(sheetWidth >= kBrowserCompactBelow * uiScale_ ? 2 : 1,
+                                 panelTilesPerLine(innerWidth, kThumbTile, uiScale_, metrics));
     const auto listing = [&](std::size_t entries, int firstParam, int paramStep, bool twoLine) {
         if (entries == 0) return;
         PanelListRun run;
         run.at = rows.size() + listedRows;
         run.entries = entries;
-        run.kind = embyBrowser_.view == 0 ? PanelRowKind::Item : PanelRowKind::Tiles;
+        // A folder has no picture to show: it is a line of the list in either
+        // view, over the videos' tiles.
+        run.kind = embyBrowser_.view == 0 || paramStep < 0 ? PanelRowKind::Item : PanelRowKind::Tiles;
         run.id = SettingId::LocalItem;
         run.firstParam = firstParam;
         run.paramStep = paramStep;
         run.perLine = perLine;
         run.tileWidth = panelTileWidthFor(innerWidth, perLine, uiScale_, metrics);
         run.tileAspect = 16.0F / 9.0F;
+        run.tileLines = 3;
         run.twoLine = twoLine && run.kind == PanelRowKind::Item;
         listedRows += run.rowCount();
         listRuns.push_back(run);

@@ -81,8 +81,10 @@ inline std::optional<std::wstring> saveFileDialog(HWND owner, const FileDialogRe
     return fileDialog(owner, request, true);
 }
 // A moving pointer this close to the bottom edge reveals the transport bar,
-// and this close to the top edge the window caption.
+// but on a video's own rail there (App::paneRailAt), and this close to the top edge the window caption.
 inline constexpr int kControlRevealZone = 22;
+// The same over a sheet's rows, which the bar would cover.
+inline constexpr int kSheetRevealZone = 6;
 inline constexpr float kDockAnimationMs = 180.0F;
 inline constexpr ULONGLONG kControlHideDelayMs = 1100;
 inline constexpr ULONGLONG kPointerHideDelayMs = 1400;
@@ -243,6 +245,14 @@ inline void validatePaint(HWND window) {
 inline OverlayRect overlayRect(const RECT& rect) {
     return {static_cast<float>(rect.left), static_cast<float>(rect.top), static_cast<float>(rect.right - rect.left),
             static_cast<float>(rect.bottom - rect.top)};
+}
+
+// The pointer is on the bottom row of its monitor, as far down as a pointer
+// pushed out of the way goes.
+inline bool pointerAtScreenBottom(POINT cursor) {
+    MONITORINFO monitor{sizeof(monitor)};
+    return GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &monitor) &&
+           cursor.y >= monitor.rcMonitor.bottom - 1;
 }
 
 // The resize border Windows gives a window at this DPI, the band at the top

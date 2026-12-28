@@ -64,11 +64,6 @@ void App::toggleSubtitleBrowser() {
     else showSubtitleBrowser();
 }
 
-std::wstring App::subtitleBrowserTitleNote() const {
-    const int pane = subtitleBrowserPane();
-    return pane >= 0 && severalPanesLoaded() ? paneLabel(static_cast<std::size_t>(pane)) : std::wstring();
-}
-
 // --- the list ------------------------------------------------------------------
 
 bool App::subtitleLinesInTwo(float sheetWidth) const {
@@ -192,7 +187,7 @@ bool App::returnToSubtitlePlace() {
     return moved;
 }
 
-// Under the title, the subtitle's name, pinned; then its lines on a card, a
+// Under the tabs, the subtitle's name, pinned; then its lines on a card, a
 // list as F6's: only those near the screen are ever filled. Where there is
 // nothing to list, a note says why.
 std::vector<PanelRow> App::buildSubtitleBrowserRows(float sheetWidth, std::vector<PanelListRun>* runs) const {
@@ -285,9 +280,9 @@ void App::fillSubtitleLineRow(PanelRow& row) const {
     // Until the video can be sought there is nowhere to go.
     row.enabled = sources_[index] && sources_[index]->ready() && sources_[index]->duration() > 0.0;
     // A line the sheet cuts short is whole under the pointer resting on it.
-    const PanelMetrics metrics;
     const float room = panelLayout_.content.width / std::max(0.1F, uiScale_) -
-                       2.0F * (metrics.pad + metrics.cardPad + 8.0F) - row.leadWidth - kPanelTimedLineGap;
+                       2.0F * (SheetFrameMetrics{}.pad + PanelMetrics{}.cardPad + 8.0F) - row.leadWidth -
+                       kPanelTimedLineGap;
     const bool cut = row.value.empty()
         ? panelTextWidthEstimate(row.label) > (row.twoLine ? 1.9F : 1.0F) * room
         : std::max(panelTextWidthEstimate(row.label), panelTextWidthEstimate(row.value)) > room;

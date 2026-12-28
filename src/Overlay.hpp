@@ -14,6 +14,7 @@
 #include "AssSubtitles.hpp"
 #include "Core.hpp"
 #include "DeleteDialog.hpp"
+#include "OverlayIcons.hpp"
 #include "OverlayLayout.hpp"
 #include "PanelMenu.hpp"
 #include "SeekThumbnails.hpp"
@@ -64,27 +65,31 @@ struct OverlayPaneScene {
     bool active{};
     RectF cell{};
     PaneChromeLayout chrome{};
-    // The tag shows on every pane while the pointer moves (chromeAlpha);
-    // the rest of the strip -- rail, buttons, time -- on the pane under it
-    // (timelineAlpha).
+    // Its label shows on every pane while the pointer moves (chromeAlpha);
+    // its strip on the pane under it (timelineAlpha).
     float chromeAlpha{};
     float timelineAlpha{};
     bool hovered{};
     // Explicit playback destination, independent of pointer and audio.
     bool targeted{};
-    // Its place on the screen, 0 for V1: its pill, rails, lit chips, the
-    // edge saying it is heard, its outline as the destination or a drop's
-    // are in that place's colour, as the browser's marks of what it plays
-    // are.
+    // Its place on the screen, 0 for V1: its number, and the colour of its
+    // block, its pole, its rail and a drop's outline, as of the browser's
+    // marks of what it plays.
     int position{};
-    std::wstring label;
+    // What it plays, cut to the room its label and its strip have for it
+    // (paneNameCut), and its place in the list it plays from, in brackets.
+    std::wstring name;
+    std::wstring stripName;
+    std::wstring place;
     bool audioOn{};
     bool paused{};
     bool waiting{};
     bool solo{};
     bool repeat{};
-    // Repeat is saved for this video but does not apply where it is: the
-    // chip is drawn dimmed.
+    // Repeat applies to this video alone, where it is: Independent.
+    bool repeatInForce{};
+    // Repeat is saved for this video but does not apply where it is: its key
+    // is dimmer.
     bool repeatIdle{};
     bool seekable{};
     float position01{};
@@ -100,18 +105,20 @@ struct OverlayPaneScene {
     bool railDragging{};
     // An Independent video's line along its own bottom edge.
     OverlayProgressLine progressLine;
-    // Over its rail, above the time there.
+    // Over the time there.
     OverlaySeekPreview railPreview;
-    // The row's time.
+    // The time, and after it "/ " and the length, or what is left; and what
+    // stands where there is room for one: the time or, once the viewer has
+    // chosen it, the time left.
     std::wstring timeText;
+    std::wstring lengthText;
+    std::wstring shortTimeText;
+    bool timeHot{};
     // Over the rail while it is pointed at or dragged: the time there and
-    // what a seek reaches, centred on `railX` in `railBubble`
-    // (railBlockLayout), whose ground is `railGround` of the way to nearly
-    // opaque.
+    // what a seek reaches, at `railX` on it.
     std::wstring railText;
     float railX{};
-    OverlayRect railBubble{};
-    float railGround{};
+    RailBlockLayout railBlock{};
     // Its subtitle switch: lines shown and one chosen.
     bool subtitlesOn{};
     int hotChip{-1};
@@ -134,8 +141,9 @@ struct OverlayPaneScene {
     // at the bottom of the picture, and those their file puts at its top.
     std::wstring subtitle;
     std::wstring subtitleTop;
-    // How much of the pane's bottom the transport bar covers right now; the
-    // bottom lines stand clear of it.
+    // How far above the pane's bottom the bottom lines stand at least: clear
+    // of what the bar and the pane's block cover right now, and a little over
+    // it (App::paneSubtitleClearance).
     float subtitleLift{};
     // The subtitles as libass drew them, its frame's top left corner at
     // (subtitleImageX, subtitleImageY) of the window. When this is set the
@@ -143,14 +151,30 @@ struct OverlayPaneScene {
     std::shared_ptr<const SubtitleBitmap> subtitleImage;
     int subtitleImageX{};
     int subtitleImageY{};
+    // How much higher the pieces low in the pane stand (subtitlePieceIsLow):
+    // a stream's own pictures, clear of the bar and of the pane's label or
+    // strip.
+    int subtitleImageLift{};
 };
+
+// Whether a piece of a subtitle picture is about the bottom of its pane, a
+// line of what is said, not a sign near the top: by its middle.
+inline bool subtitlePieceIsLow(const SubtitlePiece& piece, const OverlayRect& cell) {
+    return static_cast<float>(piece.y) + static_cast<float>(piece.height) * 0.5F > cell.y + cell.height * 0.5F;
+}
 
 struct OverlayPanelScene {
     float alpha{};
     std::wstring title{L"Settings"};
-    // Small and dim after the title, on its line: how many the face holds
-    // ("4 sets"); empty for none. A sheet with tabs shows none.
+    // Small and dim beside the sheet's number: how many the face holds
+    // ("4 sets"), whose server it is; empty for none.
     std::wstring titleNote;
+    // The place of the video the sheet is for, whose colours it wears and
+    // whose number stands on it (PanelLayout::tile); -1 for a sheet of no
+    // video's, the settings window's.
+    int position{-1};
+    // The face shown, whose tab is lit (kSheetFaces); -1 without tabs.
+    int face{-1};
     PanelLayout layout{};
     std::vector<PanelRow> rows;
     // App's own layout and rows, which the scene points at rather than
@@ -161,9 +185,8 @@ struct OverlayPanelScene {
     const std::vector<PanelRow>* sharedRows{};
     const PanelLayout& shownLayout() const { return sharedLayout ? *sharedLayout : layout; }
     const std::vector<PanelRow>& shownRows() const { return sharedRows ? *sharedRows : rows; }
-    // The tabs' captions and the chosen tab; empty for a sheet without tabs.
-    // With tabs, `title` stands over them and the chosen tab's caption
-    // heads the rows.
+    // The settings window's tabs' captions and the chosen one, which heads
+    // the rows; empty for the sheet, whose tabs are its faces (`face`).
     std::vector<std::wstring> tabs;
     int tab{-1};
     // Heads the rows in place of a tab's caption while no tab is chosen:
@@ -182,9 +205,6 @@ struct OverlayPanelScene {
     // One icon a tab, beside its caption (settingsTabGlyph), drawn where the
     // icon face is installed; empty for none.
     std::wstring tabGlyphs;
-    // The header switches' captions, one per layout.sheetSwitches: the
-    // sheet's other faces.
-    std::vector<std::wstring> switchCaptions;
     // The pictures the Tiles rows name, owned by App and filled on the
     // window thread, which is also the thread that draws.
     const ThumbnailCache* thumbnails{};
@@ -199,8 +219,8 @@ struct OverlayPanelScene {
     int dragPart{-1};
     bool scrollbarHot{};
     bool scrollbarDragging{};
-    // The docked browser's edge under the pointer or being dragged: drawn
-    // in the accent, wider, as a grip (App::sheetEdgeAt).
+    // The docked sheet's pole under the pointer or being dragged: drawn
+    // lighter, as a grip (App::sheetEdgeAt).
     bool edgeHot{};
     // The videos being played, where the list shows them, marked across the
     // scrollbar: sorted by `y`, those of one row side by side.
@@ -220,6 +240,7 @@ struct OverlayPanelSubmenuScene {
 // The menu that is open (PanelMenu.hpp), the sheet's or one over the
 // picture; no items when none is.
 struct OverlayPanelMenuScene {
+    std::string embyCover;
     std::vector<PanelMenuItem> items;
     PanelMenuLayout layout{};
     // What it hangs from and is kept inside, and how, for a fixture that
@@ -240,6 +261,9 @@ struct OverlayPanelMenuScene {
     // The place of the video it is about (0 for V1), whose colour its
     // ticks, switches and chosen segments are lit in; -1 for none.
     int position{-1};
+    // The video whose sheet it hangs in, whose colours its card wears
+    // (OverlayPanelScene::position); -1 over the picture.
+    int surface{-1};
 };
 
 // One video's row of the sync panel.
@@ -249,6 +273,9 @@ struct OverlaySyncPanelRowScene {
     int position{};
     std::wstring label;
     // Its offset as read, and whether it has one: then it is lit.
+    std::wstring name, time, track, subtitles, rate, view;
+    bool selected{}, paused{}, heard{}, solo{};
+    float volume{};
     std::wstring offset;
     bool offsetSet{};
     // Its repeat flag, and whether the flag acts where it is: dimmed if not.
@@ -274,6 +301,15 @@ struct OverlaySyncPanelScene {
     SyncPanelHit pressed{};
 };
 
+// What the bar shows of the video at a place on the screen: a lane of its own
+// on the rail, and on its key whether it is heard and whether it is the one
+// Emby, the list and the keys act on.
+struct OverlayBarVideo {
+    bool lane{};
+    bool heard{};
+    bool targeted{};
+};
+
 struct OverlayScene {
     float width{};
     float height{};
@@ -282,7 +318,16 @@ struct OverlayScene {
 
     TransportBarLayout bar{};
     float barAlpha{};
-    std::wstring scopeText;
+    PaneArray<OverlayBarVideo> barVideos{};
+    // The place of the video the library and the sets are opened for, in
+    // whose colour their keys are; -1 with nothing loaded.
+    int targetPosition{-1};
+    // Whether the sheet shows the video sets now, or any other of its faces:
+    // the sets' key is lit, or the library's.
+    bool libraryOpen{};
+    std::wstring track, subtitleName, speed, view;
+    bool multiple{}, controlsOpen{};
+    bool setsOpen{};
     bool playing{};
     bool muted{};
     bool fullscreen{};
@@ -305,7 +350,8 @@ struct OverlayScene {
     // or dragged: 0 for A, 1 for B, -1 for neither.
     RailLoop seekLoop{};
     int seekLoopHot{-1};
-    // The Sync key: lit while the videos share one timeline.
+    // The mode chosen for several videos' seek bars, which the mode's key
+    // names: Linked, or Independent.
     bool syncLinked{};
     // The video sets' key: lit while a set plays, and Previous and Next go
     // from set to set.
@@ -315,14 +361,16 @@ struct OverlayScene {
     int soloPosition{-1};
     bool seekHot{};
     bool seekDragging{};
-    // Pointer x over the rail for the time bubble; negative when absent.
+    // Pointer x over the rail for the block saying the time; negative when absent.
     float seekHoverX{-1.0F};
     std::wstring seekHoverText;
     std::wstring timeText;
     // The bar's rail along the window's bottom edge while the bar is hidden.
     OverlayProgressLine progressLine;
-    // Over its rail, above the time there: a picture for each video a seek
-    // there shows; those with no rectangle are not shown.
+    // On the bar over the rail: the block the time there is written in, and
+    // in it a picture for each video a seek there shows; those with no
+    // rectangle are not shown.
+    BarRailBlock seekBlock{};
     PaneArray<OverlaySeekPreview> seekPreviews{};
     int hotBarItem{-1};
     int pressedBarItem{-1};
@@ -393,7 +441,17 @@ struct OverlayDeleteDialogScene {
     bool thumbDragging{};
 };
 
-enum class OverlayTextStyle { Body, BodyBold, Small, Title, Icon, MediaTitle, MediaTitleCompact, CaptionIcon };
+// Those from DeckTime on are the bar's and the videos' blocks', in their own
+// face (Overlay.cpp: kDeckFaces).
+enum class OverlayTextStyle {
+    Body, BodyBold, Small, Title, Icon, MediaTitle, MediaTitleCompact, CaptionIcon,
+    DeckTime, DeckLength, DeckNumber, DeckNumberHeard, DeckAll, DeckWord, DeckNote, DeckTab,
+    DeckPaneTime, DeckPaneLength, DeckPaneNumber, DeckPaneNumberHeard,
+    DeckEntry, DeckEntrySeen, DeckEntryNumber, DeckTile, DeckTileSeen, DeckKey, DeckShelf, DeckSection,
+    DeckSectionOther, DeckHeading, DeckRating, DeckOriginal,
+    DeckTitle32, DeckTitle40, DeckTitle56, DeckTitle72, DeckTitle96, DeckTitle120,
+};
+inline constexpr std::size_t kDeckStyleCount = 30;
 
 class Overlay {
 public:
@@ -416,6 +474,10 @@ public:
 
     // Width in pixels of `text` at this scale, for laying out pills.
     float measureText(const std::wstring& text, OverlayTextStyle style, float scale);
+
+    // The same of the words over the bar's rail (OverlayScene::seekHoverText):
+    // the time, and smaller what is said after it.
+    float measureRailWords(const std::wstring& words, float scale);
 
     // Measure wrapped detail text before settingsPanelLayout. rowWidth is
     // the sheet's inner width in pixels (after its two padding margins).
@@ -453,7 +515,7 @@ public:
     // it is cleared first and drawn with premultiplied alpha.
     void draw(IDXGISurface* surface, const OverlayScene& scene, bool transparentLayer = false);
     // Paints the settings window: the scene's sheet over the whole of a
-    // surface of its own, cleared to the sheet's colour first, and the
+    // surface of its own, cleared to the shared ground first, and the
     // tooltip over it; nothing else of the scene. Called with the device
     // lock held, as draw is.
     void drawSheetWindow(IDXGISurface* surface, const OverlayScene& scene);
@@ -463,8 +525,8 @@ public:
     // (`border`). Called with the device lock held, as draw is.
     void drawMenuWindow(IDXGISurface* surface, const OverlayScene& scene, bool border);
     // Paints the window confirming a deletion over the whole of a surface
-    // of its own, on the sheet's ground. Called with the device lock held,
-    // as draw is.
+    // of its own, on the shared ground, as the settings window. Called with
+    // the device lock held, as draw is.
     void drawDeleteDialog(IDXGISurface* surface, const OverlayDeleteDialogScene& scene);
 
 private:
@@ -483,6 +545,8 @@ private:
         Microsoft::WRL::ComPtr<IDWriteTextFormat> captionIcon;
         Microsoft::WRL::ComPtr<IDWriteTextFormat> mediaTitle;
         Microsoft::WRL::ComPtr<IDWriteTextFormat> mediaTitleCompact;
+        // The bar's, from OverlayTextStyle::DeckTime on.
+        std::array<Microsoft::WRL::ComPtr<IDWriteTextFormat>, kDeckStyleCount> deck;
     };
     bool ensureFormats(float scale);
     IDWriteTextFormat* format(OverlayTextStyle style) const;
@@ -497,32 +561,32 @@ private:
                                   DWRITE_TEXT_ALIGNMENT align, bool wrap, bool media, float lineHeight);
     IDWriteTextLayout* mediaTextLayout(const std::wstring& value, OverlayTextStyle style, float width,
                                        float height, float lineHeight);
+    void deckRuns(IDWriteTextLayout* layout, OverlayTextStyle style, const std::wstring& value) const;
     void trimTextCaches();
     void clearTextCaches();
     void mediaText(const std::wstring& value, OverlayTextStyle style, const OverlayRect& box,
                    float lineHeight, D2D1_COLOR_F color);
     // On, it is lit in the accent, or in the colour of the video at place
     // `video` (0 for V1) when it is about one.
-    void toggleSwitch(const OverlayRect& box, bool on, bool hot, float alpha, float scale, int video = -1);
+    // Greyed, it is drawn at `strength` of its colours.
+    void toggleSwitch(const OverlayRect& box, bool on, bool hot, float alpha, float scale, int video = -1,
+                      float strength = 1.0F);
     // A one-line box: its label, the search's magnifier, the text (dots for
     // a password) or its grey placeholder, an input method's composition,
     // the selection, the caret and the clear button, all placed by
-    // panelTextFieldTextBox.
+    // panelTextFieldTextBox. `onCard`: it stands on a card.
     void drawTextField(const PanelRow& row, const PanelRowGeometry& geometry, bool hot, bool clearHot,
-                       bool clearPressed, float alpha, float scale);
+                       bool clearPressed, float alpha, float scale, bool onCard = false);
     void glyph(wchar_t code, const wchar_t* fallback, const OverlayRect& box, D2D1_COLOR_F color);
     void fillRound(const OverlayRect& box, float radius, D2D1_COLOR_F color);
     void strokeRound(const OverlayRect& box, float radius, D2D1_COLOR_F color, float width);
     // `toggled` lights a switch that is on in the accent, or in the colour
     // of the video at place `video` when it is one of its; `dimmed` greys
-    // the glyph of one that is off.
+    // the glyph of one that is off; one that does nothing now is drawn at
+    // `strength` of its colours.
     void button(const OverlayRect& box, wchar_t code, const wchar_t* fallback,
                 bool hot, bool pressed, bool toggled, float alpha, float scale, bool dimmed = false,
-                int video = -1);
-    // A button of words: the bar's button for the video at place `video`,
-    // its name in a pale shade of its colour, lit in it while `toggled`.
-    void labelButton(const OverlayRect& box, const wchar_t* label, bool hot, bool pressed, bool toggled,
-                     float alpha, float scale, int video);
+                int video = -1, float strength = 1.0F);
     // What is behind a button's glyph or words: lit, pressed, under the pointer.
     void buttonGround(const OverlayRect& box, bool hot, bool pressed, bool toggled, float alpha, float scale,
                       int video);
@@ -539,7 +603,7 @@ private:
     void dangerButton(const OverlayRect& box, bool hot, bool pressed, float alpha, float scale);
     // What is chosen -- a segment, a filter that is on, a key being set --
     // in the video's colour (the accent for none); its words in its ink.
-    void chosenFace(const OverlayRect& box, bool hot, float alpha, float scale, int video = -1);
+    void chosenFace(const OverlayRect& box, bool hot, float alpha, float scale, int video = -1, bool pressed = false);
     // A line or a segment not chosen: bare at rest, lit under the pointer
     // and while pressed. A list's lines, a menu's, the tabs.
     void litFace(const OverlayRect& box, bool hot, bool pressed, float alpha, float scale);
@@ -549,22 +613,25 @@ private:
     // a text box -- ringed in the video's colour while it is `active`: open,
     // or being typed into.
     void fieldBox(const OverlayRect& box, bool hot, bool active, float alpha, float scale, int video = -1);
-    // A key in a dim cap, as a menu shows a line's key.
-    void keyCap(const OverlayRect& box, const std::wstring& key, float alpha, float scale);
+    // A key in a dim cap, as a menu shows a line's key; brighter where the line or
+    // the button it is on is `lit` under the pointer.
+    void keyCap(const OverlayRect& box, const std::wstring& key, float alpha, float scale, bool lit = false);
     // A card in the page, as the settings window's rows stand on: a raised
     // card's ground and edge, `radius` round, with no shadow.
     void flatCard(const OverlayRect& box, float radius, float alpha, float scale);
-    // What the keyboard is on in the settings window: a ring in the text's
-    // white, which no other mark has -- the accent says what is chosen, open
-    // or being typed into, and one of those may have the ring round it.
+    // What the keyboard is on in the settings window: a ring in the words'
+    // colour with a dark line inside it, which no other mark has. What is
+    // chosen, open or being typed into is in the accent, nearly that colour,
+    // and may have the ring round it: the line keeps the two apart.
     void focusRing(const PanelRing& ring, float alpha, float scale);
     // What is being played, or the tab being shown: tinted in the video's
-    // colour with a bar at its left.
-    void currentMark(const OverlayRect& box, int video, float alpha, float scale);
-    // A video's tag, "V1": a pill in its colour, its place in white. A note
+    // colour, or on a lighter ground (`solid`), with a bar at its left.
+    void currentMark(const OverlayRect& box, int video, float alpha, float scale, bool solid = false);
+    // A video's tag, "V1": a pill in its colour, its place in its ink. A note
     // about one video starts with it, as does a row's label (PanelRow::
     // videoTag) and the list's item being played.
-    void videoTag(const OverlayRect& box, int video, float alpha);
+    // On a greyed row at its `strength`.
+    void videoTag(const OverlayRect& box, int video, float alpha, float strength = 1.0F);
     // A row's label in its box: the video's tag first, if it has one; then
     // its words in `color`, and what it says in brackets after two spaces --
     // a key, "(Alt+H)", or a word on it -- dim after them.
@@ -576,20 +643,8 @@ private:
     // is under the pointer or dragged.
     void scrollThumb(float right, float y, float height, bool active, float alpha, float scale);
     // Filled to the playhead in the accent, or in the video's colour.
-    // Chapter marks across a rail drawn with the same band and inset.
-    void railMarks(const OverlayRect& band, float inset, float thickness, const std::vector<float>& marks,
-                   float position01, float alpha);
-    // An A-B loop on a rail drawn with the same band and inset: the stretch
-    // between its points lighter, A a bracket open to the right and B one
-    // open to the left, the `hot` one (0 or 1) larger.
-    void railLoopMarks(const OverlayRect& band, float inset, float thickness, const RailLoop& loop, int hot,
-                       float alpha, float scale);
     void rail(const OverlayRect& band, float inset, float thickness, float position01,
               float buffered01, bool showThumb, float thumbRadius, float alpha, int video = -1);
-    // A rail standing up: 0 at the bottom, 1 at the top. The volume popup,
-    // filled in the accent or in the video's colour.
-    void verticalRail(const OverlayRect& band, float inset, float thickness, float position01,
-                      float thumbRadius, float alpha, int video = -1);
     // Subtitle text at the bottom of a pane or at its top, sized to the
     // pane, outlined in black so it reads over any picture, on a dark box
     // where `background` asks for one. `margin` is the distance from that
@@ -604,25 +659,80 @@ private:
     // size in their header), or this frame's decode budget is spent.
     ID2D1Bitmap* bitmapFor(const std::string& key, const ThumbnailCache& cache);
     void trimBitmaps();
-    void drawTile(const PanelRow& row, std::size_t part, const OverlayRect& box, bool hot, bool pressed,
-                  float alpha, float scale, const ThumbnailCache* cache);
+    // A browser's: its page's heading, a toolbar's tile, an entry of its list
+    // and a tile of its pictures, the ground of either's words, and their Add.
+    void pageHeading(const PanelRow& row, const OverlayRect& box, const PanelRow* keys, const OverlayRect& back, bool hot,
+                     bool pressed, float alpha, float scale);
+    void toolbarTile(const OverlayRect& box, const std::wstring& caption, const std::wstring& lead, bool on, bool hot,
+                     bool pressed, float alpha, float strength, float scale);
+    void drawEntry(const PanelRow& row, const OverlayRect& box, bool hot, bool pressed, bool addHot, bool addPressed,
+                   float fade, float strength, float scale);
+    void drawTile(const PanelRow& row, std::size_t part, const OverlayRect& box, const OverlayRect& add, bool hot,
+                  bool pressed, bool addHot, bool addPressed, float fade, float strength, float scale,
+                  const ThumbnailCache* cache);
+    void entryGround(const OverlayRect& box, int playing, float progress, bool hot, bool pressed, float alpha, float scale);
+    void addKey(const OverlayRect& box, int playing, bool hot, bool pressed, float alpha, float scale);
     void drawEqualizer(const PanelRow& row, const PanelRowGeometry& geometry, int hotPart, int dragPart,
                        float alpha, float scale);
-    void drawMediaBackdrop(const PanelMediaDetail& detail, const OverlayRect& box,
-                           float alpha, const ThumbnailCache* cache);
+    // The picture `key` over all of `box`, what does not go in it cut: of its
+    // height, `top` of the cut from the top, 0 to 1.
+    void coverPicture(const std::string& key, const OverlayRect& box, float top, float alpha, const ThumbnailCache* cache);
     void drawMediaDetail(const PanelRow& row, const PanelRowGeometry& geometry,
                          int hotPart, int pressedPart, float alpha, float scale,
                          const ThumbnailCache* cache);
+    void drawTitlePage(const PanelRow& row, const PanelMediaDetailGeometry& geometry, int hotPart, int pressedPart,
+                       float alpha, float scale, const ThumbnailCache* cache);
+    void playBlock(const PanelMediaDetail& detail, const std::wstring& caption, const OverlayRect& box, bool hot,
+                   bool pressed, float alpha, float scale);
 
-    // The dark gradient the bottom bar and the caption stand on, from
+    // The dark gradient the caption stands on, from
     // `clear` (transparent) to `dark`.
     void fillScrim(const OverlayRect& band, float clear, float dark, float alpha);
     void drawPanes(const OverlayScene& scene);
+    void drawPaneBlock(const OverlayScene& scene, const OverlayPaneScene& pane);
+    // `open` as the block it is under: 0 a label's, 1 a strip's.
+    void drawPaneRail(const OverlayPaneScene& pane, const OverlayRect& rail, float open, float scale);
     void drawPanesInFront(const OverlayScene& scene);
     void drawProgressLines(const OverlayScene& scene);
     void progressLine(const OverlayProgressLine& line, float scale);
-    void seekPreview(const OverlaySeekPreview& preview, float alpha, float scale);
+    // Its picture as a bitmap; null while it is still being decoded.
+    ID2D1Bitmap* seekPreviewBitmap(const OverlaySeekPreview& preview);
     void drawBar(const OverlayScene& scene);
+    // The bar's keys, its rail with a lane for each video, and over the rail
+    // the block with the time and the pictures there: drawn solid, the bar
+    // fading as one.
+    void drawBarKeys(const OverlayScene& scene);
+    void drawBarRail(const OverlayScene& scene);
+    void drawBarRailBlock(const OverlayScene& scene);
+    // The volume standing on its speaker, where the bar has no room for it
+    // among the keys.
+    void drawBarVolume(const OverlayScene& scene, float alpha);
+    // Words in the bar's face: their capitals' middle on the box's, or
+    // standing on `baseline` where it is not negative.
+    void deckText(const std::wstring& value, OverlayTextStyle style, const OverlayRect& box, D2D1_COLOR_F color,
+                  float scale, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_CENTER, float baseline = -1.0F);
+    float deckBaseline(OverlayTextStyle style, const OverlayRect& box, float scale) const;
+    // A sign `size` pixels across in the middle of `box`.
+    void deckIcon(DeckIcon icon, const OverlayRect& box, float size, D2D1_COLOR_F color);
+    ID2D1PathGeometry1* deckIconGeometry(DeckIcon icon, std::size_t part);
+    enum class BlockCorners { All, Upper };
+    // From here to PopLayer only what is in `bounds` shows, faded to `alpha`
+    // as one, its upper corners -- or all four -- `radius` round.
+    void pushBlock(const OverlayRect& bounds, float radius, BlockCorners corners, float alpha);
+    // A block round at its upper right corner alone.
+    void fillCorner(const OverlayRect& box, float radius, D2D1_COLOR_F color);
+    // On a rail that is a block: the letters of a loop's two points, the
+    // `hot` one (0 or 1) lit, and a line where the pointer would seek to.
+    void railTabs(const OverlayRect& rail, const RailLoop& loop, int hot, float scale);
+    void railPointer(const OverlayRect& rail, float x, float scale);
+    // The block over a rail: `words` along its bottom and over them the
+    // pictures there. `free`: it stands on nothing.
+    void railBlock(const OverlayRect& block, const OverlayRect& words, const OverlaySeekPreview* previews,
+                   std::size_t count, const std::wstring& says, int video, bool free, float alpha, float scale);
+    // A volume standing on its speaker, filled from the bottom; the number
+    // on it for the video at place `video`, none for all of them.
+    void standingVolume(const OverlayRect& box, float level01, D2D1_COLOR_F around, D2D1_COLOR_F track,
+                        D2D1_COLOR_F fill, D2D1_COLOR_F edge, int video, float alpha, float scale);
     // The caption's scrim lies under the sheet; its title and buttons over it.
     void drawCaptionBand(const OverlayScene& scene);
     void drawCaption(const OverlayScene& scene);
@@ -630,7 +740,9 @@ private:
     void drawTooltip(const OverlayScene& scene);
     void drawEmptyHint(const OverlayScene& scene);
     void drawPanel(const OverlayScene& scene);
+    void drawSheetFrame(const OverlayPanelScene& panel, float alpha, float scale);
     void drawPanelMenu(const OverlayScene& scene);
+    void drawEmbyDestination(const OverlayScene& scene);
     // One card of it: `opened` is the line whose submenu is open. Not
     // `raised`, the card is a window's whole surface, already its colour.
     void drawPanelMenuCard(const std::vector<PanelMenuItem>& items, const PanelMenuLayout& layout, int highlighted,
@@ -638,6 +750,7 @@ private:
                            bool raised = true);
     // A menu's raised card, softly shadowed: the sync panel's too.
     void raisedCard(const OverlayRect& card, float alpha, float scale);
+    void embyLogo(const OverlayRect& box, float alpha);
     void drawSyncPanel(const OverlayScene& scene);
 
     Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;
@@ -645,9 +758,14 @@ private:
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> context_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
     Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> scrim_;
-    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> mediaScrim_;
     Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_;
     std::wstring iconFamily_;
+    // The bar's face, and how tall its capitals are, as a share of its size.
+    std::wstring deckFamily_;
+    float deckCapitals_{0.7F};
+    // Its digits all of one width.
+    Microsoft::WRL::ComPtr<IDWriteTypography> deckDigits_;
+    std::array<std::array<Microsoft::WRL::ComPtr<ID2D1PathGeometry1>, 2>, kDeckIconCount> deckIcons_{};
     Formats formats_;
     // Subtitle formats by pixel size; a pane's size changes rarely. All are
     // of one locale and go when it changes.

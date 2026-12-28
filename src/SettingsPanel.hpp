@@ -8,9 +8,10 @@
 // settings are split over tabs (SettingsTab): a column down the window's
 // left, one tab a line under its title, beside the chosen tab's rows. A
 // page's leading rows can stay put while the rest scroll (PanelRow::pinned):
-// the browsers' title, way around and view. The sheet's header carries a
-// switch (SheetFace) between its faces: the Emby browser and the video sets.
+// the browsers' title, way around and view. The sheet has a frame of its own
+// (SheetFrame) with a tab for each of its faces (SheetFace).
 
+#include "OverlayIcons.hpp"
 #include "OverlayLayout.hpp"
 #include "TextField.hpp"
 
@@ -18,6 +19,7 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -38,8 +40,8 @@ enum class PanelRowKind { Header, Note, Toggle, Choice, Slider, Buttons, Item, T
                           Shortcut, Equalizer };
 
 // The pages of the settings window, in the order of its tabs. Emby
-// is not one: the browser is a face of the sheet, reached by the header's
-// switch, and its account lives there.
+// is not one: the browser is a face of the sheet, with a tab there, and its
+// account lives on it.
 enum class SettingsTab { Playback, Audio, Subtitles, Picture, Video, General, Keys };
 inline constexpr int kSettingsTabCount = 7;
 
@@ -71,18 +73,21 @@ inline wchar_t settingsTabGlyph(SettingsTab tab) {
     return L'\0';
 }
 
-// The sheet's faces: the Emby browser (or the F6 folder list in its place)
-// and the video sets, which the bar's Sets button and Ctrl+O bring up. The
-// settings are not one: they were the sheet's other face before 1.4.0, and
-// now they are a window of their own, which F5 and the menu bring up. A
-// switch is captioned with what it leads to and stands beside the close
-// glyph.
-enum class SheetFace { Emby, VideoSets };
+// The sheet's faces, a tab of its header each, in the tabs' order: the Emby
+// browser, the folder of the video that is playing, the video sets, the lines
+// of a video's subtitle. The settings are not
+// one: they are a window of their own, which F5 and the menu bring up. Until
+// 2026-12-26 a switch beside the close glyph led to one other face at a time.
+enum class SheetFace { Emby, Folder, VideoSets, Subtitles };
+inline constexpr std::array<SheetFace, 4> kSheetFaces{SheetFace::Emby, SheetFace::Folder, SheetFace::VideoSets,
+                                                      SheetFace::Subtitles};
 
-inline const wchar_t* sheetFaceCaption(SheetFace face) {
+inline const wchar_t* sheetFaceName(SheetFace face) {
     switch (face) {
-    case SheetFace::Emby: return L"Emby \x203A";
-    case SheetFace::VideoSets: return L"Video sets \x203A";
+    case SheetFace::Emby: return L"Emby";
+    case SheetFace::Folder: return L"Folder";
+    case SheetFace::VideoSets: return L"Video sets";
+    case SheetFace::Subtitles: return L"Subtitles";
     }
     return L"";
 }
@@ -232,27 +237,52 @@ enum class SettingId {
     SettingsSearchResult,
 };
 
+// The sizes a film's or a series' title comes in on its page, in 96-DPI
+// units, and a line's height as a share of them: set close, as a title is.
+inline constexpr std::array<float, 6> kPanelTitleSizes{120.0F, 96.0F, 72.0F, 56.0F, 40.0F, 32.0F};
+inline constexpr float kPanelTitleLine = 104.0F / 120.0F;
+
 // One movie/series information surface. Text stays separate from cached
 // image identities; missing artwork never prevents navigation or playback.
 struct PanelMediaDetail {
     std::wstring title, metadata, mediaInfo, overview, progressText;
-    std::string posterKey, backdropKey, logoKey;
+    // A film's or a series' (`compactActions`): its rating, large, before the
+    // facts of `metadata`, and its genres after them; the few characters of
+    // its original title, where that is Chinese or Japanese, for the
+    // picture's right; and the episode a series goes on with, over how much
+    // of it is left (`progressText`), on the block that plays it.
+    std::wstring rating, genres, original, episode;
+    std::string posterKey, backdropKey;
     bool expanded{};
+    // A film's or a series' page, across the sheet: its title over the
+    // picture and its actions in blocks. A person's has neither.
     bool compactActions{};
+    // A series': its episodes are what the page is for, so beside a video it
+    // shows less of the synopsis until asked for all of it.
+    bool series{};
     float progress{};
-    // Places on the screen (0 for V1), -1 for none: the video playing this
-    // item, whose colour its progress is in, and the one its Play button
-    // names, whose colour the button is.
-    int playingPosition{-1};
+    // The place on the screen (0 for V1, -1 for none) its Play button names,
+    // whose colour the button is.
     int targetPosition{-1};
     // Whether the account has watched it: its played button is lit.
     bool watched{};
     // DirectWrite measurements at the current text-column width/scale.
     // The pure layout also works without a renderer, using conservative
     // text heights. App measures after building rows, before hit geometry.
-    std::array<float, 4> measuredTextHeights{}; // title, metadata, mediaInfo, overview
+    std::array<float, 3> measuredTextHeights{}; // metadata, mediaInfo, overview
     float measuredTextWidth{};
     float measuredScale{};
+    // And of a film's or a series' title, the largest of its sizes
+    // (kPanelTitleSizes) it takes in two lines, 0 for the largest: where it
+    // breaks, and in pixels how wide each line is; and its rating, its facts
+    // and its genres, and all of them on one line.
+    std::size_t titleSize{std::size(kPanelTitleSizes) - 1};
+    std::wstring titleShown;
+    std::array<float, 2> titleWidths{};
+    float ratingWidth{};
+    float metadataWidth{};
+    float genresWidth{};
+    float factsWidth{};
 };
 
 // A TextField row: what has been typed with its caret and selection, the
@@ -275,17 +305,26 @@ struct PanelTextField {
     bool masked{};
 };
 
-// What one tile of a Tiles row shows on its picture, besides its title.
+// What an entry of a browser's list is: one that plays, one that only opens
+// -- a folder, a series, a playlist -- or a photo. It says which sign stands
+// where an episode has its number, and what the pointer turns that into.
+enum class PanelEntryKind { Video, Folder, Photo };
+
+// What one tile of a Tiles row shows under its picture, besides its title.
 struct PanelTile {
     std::string key;         // picture cache key, empty for none
-    std::wstring badge;      // top-right: "23:40", "3 new", "Folder"
-    std::wstring mark;       // top-left: "▶ 40%", "✓"
-    float progress{};        // 0..1 along the picture's bottom, 0 for none
-    std::wstring tag;        // bottom-left, in the accent: "Sub"; empty for none
-    bool favorite{};         // the account's Emby favorite: a heart under the badge
+    std::wstring number;     // an episode's: "E3", "S2E3" among several seasons'
+    std::wstring badge;      // "23:40", "3 new", "Folder"
+    std::wstring left;       // of one started: "20:14 left"
+    float progress{};        // 0..1 of it watched, 0 for none; its playhead while it plays
+    bool watched{};          // a check
+    std::wstring tag;        // "Sub": the subtitles' sign; empty for none
+    bool favorite{};         // the account's Emby favorite: a heart
     bool addAvailable{};     // an Add of its own; the tile itself still opens or plays
+    PanelEntryKind entry{PanelEntryKind::Video};
     // The video playing it, by its place on the screen (0 for V1), whose
-    // colour its frame and its progress are in: -1 for none.
+    // colour it is then in and whose number stands on its picture: -1 for
+    // none.
     int playing{-1};
     bool operator==(const PanelTile&) const = default;
 };
@@ -302,13 +341,26 @@ struct PanelRow {
     // the layout reads both for every row.
     bool contentPending{};
     // Item, of a browser's list in a narrow sheet: two lines high, the
-    // title alone and under it what else the row says (panelTwoLineItem).
+    // title alone and under it what else the row says (panelEntryLayout).
     // The whole list's, from its run (PanelListRun::twoLine), never decided
     // by what a row says: bare rows are laid out by it.
     bool twoLine{};
     // On such a row an entry that only opens, a folder among videos: its
     // one line in the middle.
     bool lineAlone{};
+    // Item, of a browser's list (panelBrowserEntry), as a tile's: an
+    // episode's number, in a column of its own at the row's left; how much of
+    // it was watched, or where its video is while it plays; that it was
+    // watched to the end; how much of one started is left; and what it is.
+    std::wstring number;
+    float progress{};
+    bool watched{};
+    std::wstring left;
+    PanelEntryKind entry{PanelEntryKind::Video};
+    // How far right of the sheet's pole the row starts, in 96-DPI units: a
+    // shelf's pictures beside its title, an information page's rows under its
+    // words. Negative for where rows of its kind start (panelRowSpan).
+    float indent{-1.0F};
     std::wstring label;
     std::wstring hint;
     // Right-aligned text on a slider or buttons row: "65%", "+0.50 s".
@@ -319,6 +371,7 @@ struct PanelRow {
     // two lines `value` under it as the line's second, or the label over
     // both where it is too long for one. `current` while it is on screen, in
     // the colour of `video` where there are several.
+    // A spin box uses this for the range printed before its editable value.
     std::wstring lead;
     float leadWidth{};
     bool on{};
@@ -338,6 +391,13 @@ struct PanelRow {
     std::vector<PanelTile> tiles;
     float tileWidth{220.0F};                // 96-DPI width of one tile
     float tileAspect{16.0F / 9.0F};         // picture width over height
+    int tileLines{2};                       // of words under the picture (panelTileWords)
+    // A card instead: the picture this wide at the tile's left, the words
+    // beside it -- one of the cast. 0 for a picture over its words.
+    float tileSide{};
+    // Choice: the options as words, the chosen one in the sheet's colour,
+    // `value` at the row's right -- a series' seasons.
+    bool words{};
     // Choice: segments on one line, 0 for the sheet's default of three.
     int segmentsPerLine{};
     // Choice: a drop-down rather than segments, for a long list or long
@@ -396,11 +456,11 @@ struct PanelRow {
     // Note: room at its left before its text, in 96-DPI units: for a
     // video's tag, or under one for what is said of that video.
     float noteIndent{};
-    // Item: an accent pill before the value ("Sub"); a tile's is its own.
+    // Item: "Sub", the subtitles' sign beside the length; a tile's is its own.
     std::wstring tag;
-    // Item and Buttons: the account's Emby favorite, a heart before the tag
-    // or at the end of the label line; a tile's is its own. Painted only;
-    // it takes no click of its own.
+    // Item and Buttons: the account's Emby favorite, a heart beside the
+    // subtitles' sign or at the end of the label line; a tile's is its own.
+    // Painted only; it takes no click of its own.
     bool favorite{};
     // MediaDetail: 0 primary, 1 from beginning, 2 more/less, 3 add,
     // 4 add from beginning, 5 favorite (`on` while it is one). Empty
@@ -430,15 +490,28 @@ struct PanelRow {
     // the card open over it -- a note about all of a page's cards, a
     // browser's "Loading..." or its Show more.
     bool offCard{};
-    // Buttons: a toolbar -- each button its caption's width, edged, from the
-    // row's left, as many a line as fit and the rest on lines under them
+    // Buttons: a toolbar -- tiles joined across the sheet, each its caption's
+    // sign and word (panelToolbarFace), on as few lines as they fit
     // (panelToolbarRow). A browser's way around and its arrangement.
     bool toolbar{};
-    // Header: a path, "Emby > Films", dim but for its last step, which is
-    // the page shown, in the text's colour. Item: a settings search's result,
-    // "Audio > Sound > Night mode", its last step the setting found.
+    // A toolbar under the page's heading: its first tile, Back or Up, stands
+    // in that heading, at the left of its words.
+    bool leadAbove{};
+    // A toolbar that stands on the sheet's upper line, right of the tabs,
+    // where the sheet fills the window and has the room; its Back then left of
+    // them, with the word of `lead` (panelStripRow).
+    bool strip{};
+    // Header: a path, "Emby > Films": the last step, the page shown, large,
+    // and the way there small over it, `value` at the right. Item: a settings
+    // search's result, "Audio > Sound > Night mode", its last step the
+    // setting found.
     bool crumb{};
-    // Buttons, the sheet's: one per caption, a button that switches
+    // Header: a browser's, over a shelf or a section of a page: large, with no
+    // rule over it. With `beside` it stands at the left of the rows it is
+    // over instead, and is only the gap above them, that high in 96-DPI units.
+    bool section{};
+    float beside{};
+    // Buttons, a toolbar's: one per caption, a tile that switches
     // something on and off -- a browser toolbar's filter -- lit as a chosen
     // segment while it is on. The settings window's compact buttons do not
     // light.
@@ -562,6 +635,9 @@ struct PanelListRun {
     int perLine{1};
     float tileWidth{220.0F};
     float tileAspect{16.0F / 9.0F};
+    // As the rows' own (PanelRow).
+    int tileLines{2};
+    float indent{-1.0F};
     // Item rows of two lines each (PanelRow::twoLine).
     bool twoLine{};
     // A list narrowed to some of its entries names them here instead, in
@@ -582,9 +658,10 @@ struct PanelListRun {
     // Everything but where it starts.
     bool sameShape(const PanelListRun& other) const {
         return entries == other.entries && kind == other.kind && id == other.id && firstParam == other.firstParam &&
-               paramStep == other.paramStep && twoLine == other.twoLine && sameParams(other) &&
+               paramStep == other.paramStep && twoLine == other.twoLine && indent == other.indent && sameParams(other) &&
                (kind != PanelRowKind::Tiles ||
-               (perLine == other.perLine && tileWidth == other.tileWidth && tileAspect == other.tileAspect));
+               (perLine == other.perLine && tileWidth == other.tileWidth && tileAspect == other.tileAspect &&
+                tileLines == other.tileLines));
     }
     // Asked with `entries` known to be equal.
     bool sameParams(const PanelListRun& other) const {
@@ -601,6 +678,7 @@ struct PanelListRun {
         row.kind = kind;
         row.id = id;
         row.contentPending = true;
+        row.indent = indent;
         if (kind != PanelRowKind::Tiles) {
             row.param = paramOf(index);
             row.twoLine = twoLine;
@@ -611,6 +689,7 @@ struct PanelListRun {
         const std::size_t end = std::min(entries, start + line);
         row.tileWidth = tileWidth;
         row.tileAspect = tileAspect;
+        row.tileLines = tileLines;
         row.options.resize(end > start ? end - start : 0);
         row.tileParams.reserve(row.options.size());
         for (std::size_t entry = start; entry < end; ++entry) {
@@ -715,6 +794,8 @@ inline OverlayRect panelLabelTagBox(const OverlayRect& label, float scale) {
 // two lines a video: on one, a length, a mark or two and + Add leave a title
 // next to nothing.
 inline constexpr float kBrowserTwoLineBelow = 480.0F;
+inline constexpr float kBrowserCompactBelow = 300.0F;
+inline constexpr int kSheetExpand = static_cast<int>(kSheetFaces.size());
 
 // Asked in whole units, as the width is saved: an edge let go half a unit
 // short of 480 must not have two lines until the next start and one after.
@@ -722,57 +803,127 @@ inline bool browserListInTwoLines(float sheetWidth, float scale) {
     return scale > 0.0F && std::round(sheetWidth / scale) < kBrowserTwoLineBelow;
 }
 
-// Where a two-line Item row has what it says: the title's line and the
-// line under it, from the row's top, in 96-DPI units.
-inline constexpr float kPanelTwoLineTitleTop = 5.0F;
-inline constexpr float kPanelTwoLineTitleHeight = 22.0F;
-inline constexpr float kPanelTwoLineSecondTop = kPanelTwoLineTitleTop + kPanelTwoLineTitleHeight;
-inline constexpr float kPanelTwoLineSecondHeight = 28.0F;
+// Subtitles still need two lines at narrow widths. Only video lists use
+// the third, compact layout. Include the pole and scrollbar in the test.
+inline bool compactVideoRow(float rowWidth, float scale) {
+    return scale > 0.0F && rowWidth > 0.0F && std::round(rowWidth / scale + 26.0F) < kBrowserCompactBelow;
+}
 
-struct PanelTwoLineItem {
-    OverlayRect videoTag;
+// Whether a row is an entry of a browser's list: it reaches from the sheet's
+// pole to its scrollbar, on no card, with a column for its number.
+inline bool panelBrowserEntry(const PanelRow& row) {
+    return row.kind == PanelRowKind::Item && (row.id == SettingId::EmbyItem || row.id == SettingId::LocalItem);
+}
+
+// An entry's parts, in 96-DPI units: the number's column; its Add, over the
+// row's right end while the pointer is on it; a sign after its title; and the
+// tile with the number of the video playing it, on a row of one line or two.
+inline constexpr float kPanelEntryNumber = 52.0F;
+inline constexpr float kPanelEntryAdd = 60.0F;
+inline float panelEntryAddWidth(float rowWidth, float s) {
+    return std::min(rowWidth, (compactVideoRow(rowWidth, s) ? 28.0F : kPanelEntryAdd) * s);
+}
+inline constexpr float kPanelEntrySign = 15.0F;
+inline constexpr float kPanelEntryVideo = 22.0F;
+inline constexpr float kPanelEntryVideoTall = 26.0F;
+// Between two entries, or two tiles.
+inline constexpr float kPanelEntrySeam = 1.0F;
+
+struct PanelEntryLayout {
+    OverlayRect face;    // the row but the seam under it
+    OverlayRect number;
     OverlayRect title;
-    OverlayRect value;
-    OverlayRect tag;
+    OverlayRect value;   // at the right end, or on the second line
     OverlayRect heart;
-    bool operator==(const PanelTwoLineItem&) const = default;
+    OverlayRect subtitles;
+    OverlayRect check;
+    OverlayRect video;
+    OverlayRect progress;
+    OverlayRect add;
+    OverlayRect watched;
 };
 
-// The boxes of the two-line Item row `row`, a box left out empty. The title
-// has the whole first line, after the tag of the video playing it
-// (`videoTagged`). Under it, from the left, the value, the "Sub" pill and the
-// heart, `add` (+ Add's box, empty without one) at the right end.
-// `valueWidth` and `tagWidth` are as measured, 0 for none. The value goes
-// first and gives way last: cut, a length reads as another, so a mark there
-// is no whole room for is left out instead.
-inline PanelTwoLineItem panelTwoLineItem(const OverlayRect& row, const OverlayRect& add, bool videoTagged,
-                                         float valueWidth, float tagWidth, bool favorite, float scale) {
-    const float s = std::max(0.0F, scale);
-    PanelTwoLineItem boxes;
-    const float left = row.x + 8.0F * s;
-    const OverlayRect titleLine{left, row.y + kPanelTwoLineTitleTop * s,
-                                std::max(0.0F, row.width - 16.0F * s), kPanelTwoLineTitleHeight * s};
-    const float in = videoTagged ? std::min(kPanelLabelTagSpace * s, titleLine.width) : 0.0F;
-    if (videoTagged) boxes.videoTag = panelLabelTagBox(titleLine, s);
-    boxes.title = {titleLine.x + in, titleLine.y, titleLine.width - in, titleLine.height};
+// What an entry of two lines says on its second: its length, and what is left
+// of one started, or which video plays it.
+inline std::wstring panelEntrySecond(const PanelRow& row) {
+    std::wstring said = row.value;
+    const std::wstring more = row.playingPosition >= 0 && row.entry == PanelEntryKind::Video
+        ? L"plays in " + std::to_wstring(row.playingPosition + 1) : row.left;
+    if (!said.empty() && !more.empty()) said += L"  \x00B7  ";
+    return said + more;
+}
 
-    const float top = row.y + kPanelTwoLineSecondTop * s;
-    const float height = kPanelTwoLineSecondHeight * s;
-    const float right = (add.visible() ? add.x : row.right()) - 8.0F * s;
-    float next = left;
-    if (valueWidth > 0.0F && right > left) {
-        boxes.value = {left, top, std::min(valueWidth, right - left), height};
-        next = boxes.value.right() + 8.0F * s;
+// An episode's number as its column takes it: on one line, or the season over
+// the episode where the two are too long for it -- "S12" and "E103".
+inline std::array<std::wstring, 2> panelEntryNumberLines(const std::wstring& number, bool fits) {
+    const auto episode = number.find(L'E');
+    if (fits || episode == std::wstring::npos || episode == 0) return {number, std::wstring()};
+    return {number.substr(0, episode), number.substr(episode)};
+}
+
+// The boxes of the browser's entry `row` in `box`, a box left out empty.
+// `valueWidth` is what it says beside its title -- its value, on two lines
+// panelEntrySecond -- as measured, 0 for nothing; `add` while its Add shows.
+// On one line the title gives way to what stands at its right. On two it has
+// the first to itself, and of the second a sign there is no whole room for is
+// left out: cut, a length reads as another.
+inline PanelEntryLayout panelEntryLayout(const PanelRow& row, const OverlayRect& box, float valueWidth, bool add,
+                                         float scale) {
+    const float s = std::max(0.0F, scale);
+    PanelEntryLayout out;
+    out.face = {box.x, box.y, box.width, std::max(0.0F, box.height - kPanelEntrySeam * s)};
+    const bool compact = compactVideoRow(box.width, s);
+    const bool two = !compact && row.twoLine && !row.lineAlone;
+    const float middle = box.y + out.face.height * 0.5F;
+    const float numberWidth = std::min((compact ? 27.0F : kPanelEntryNumber) * s, box.width);
+    out.number = {box.x, box.y, numberWidth, out.face.height};
+    if (row.playingPosition >= 0 && numberWidth >= 24.0F * s) {
+        const float width = std::min(numberWidth, 26.0F * s);
+        out.video = {box.x + (numberWidth - width) * 0.5F, middle - 9.0F * s, width, 18.0F * s};
     }
-    const auto mark = [&](float width, float markHeight, float gap) {
-        if (!(width > 0.0F) || next + width > right) return OverlayRect{};
-        const OverlayRect box{next, top + (height - markHeight) * 0.5F, width, markHeight};
-        next = box.right() + gap;
-        return box;
-    };
-    boxes.tag = mark(tagWidth, 20.0F * s, 4.0F * s);
-    if (favorite) boxes.heart = mark(20.0F * s, 20.0F * s, 0.0F);
-    return boxes;
+    const float left = out.number.right() + (compact ? 4.0F : 6.0F) * s;
+    const float addWidth = add ? panelEntryAddWidth(box.width, s) : 0.0F;
+    out.add = {box.right() - addWidth, box.y, addWidth, out.face.height};
+    float right = out.add.x - (compact ? 3.0F : 8.0F) * s;
+    const float sign = kPanelEntrySign * s;
+    const std::array<std::pair<bool, OverlayRect*>, 3> signs{{
+        {row.favorite, &out.heart}, {!row.tag.empty(), &out.subtitles}, {row.watched, &out.check}}};
+    if (two) {
+        const float top = middle - 20.5F * s;
+        out.title = {left, top, std::max(0.0F, right - left), 22.0F * s};
+        const float line = top + 22.0F * s, height = 19.0F * s;
+        float next = left;
+        if (valueWidth > 0.0F && right > left) {
+            out.value = {left, line, std::min(valueWidth, right - left), height};
+            next = out.value.right() + 8.0F * s;
+        }
+        for (const auto& [shown, place] : signs) {
+            if (!shown || next + sign > right) continue;
+            *place = {next, line + (height - sign) * 0.5F, sign, sign};
+            next += sign + 8.0F * s;
+        }
+    } else {
+        if (valueWidth > 0.0F && right > left) {
+            const float width = std::min(valueWidth, (right - left) * (compact ? 0.37F : 0.5F));
+            out.value = {right - width, box.y, width, out.face.height};
+            right = out.value.x - 8.0F * s;
+        }
+        if (!compact && !row.watched && row.progress > 0.0F && right - left >= 160.0F * s) {
+            out.watched = {right - 48.0F * s, box.y, 48.0F * s, out.face.height};
+            right -= 58.0F * s;
+        }
+        for (auto it = signs.rbegin(); !compact && it != signs.rend(); ++it) {
+            if (!it->first || right - left < sign + 36.0F * s) continue;
+            *it->second = {right - sign, middle - sign * 0.5F, sign, sign};
+            right -= sign + 9.0F * s;
+        }
+        out.title = {left, box.y, std::max(0.0F, right - left), out.face.height};
+    }
+    if (row.progress > 0.0F && out.title.visible()) {
+        const auto& span = out.watched.visible() ? out.watched : out.title;
+        out.progress = {span.x, out.face.bottom() - 2.0F * s, span.width, 2.0F * s};
+    }
+    return out;
 }
 
 // Where a row of the subtitle browser has what it says, in 96-DPI units:
@@ -922,10 +1073,20 @@ inline int panelRowParam(const PanelRow& row, int part) {
 }
 
 struct PanelMediaDetailGeometry {
-    OverlayRect poster, title, metadata, mediaInfo, progress, progressText, overview;
+    OverlayRect poster, title, metadata, mediaInfo, overview;
+    // A film's or a series' page: its picture; the ground let into that one's
+    // lower left corner, under the title's last line and the facts, which
+    // stand in `metadata`; and the column at its right for the original title.
+    OverlayRect picture, cut, original;
     std::array<OverlayRect, 7> actions{};
     float height{};
     bool stacked{};
+    // How wide the synopsis' column is, whether or not there is one.
+    float words{};
+    // Under each other, the lines the facts and the genres take beside the
+    // rating: two where one is too short for them.
+    int metadataLines{};
+    int genresLines{};
 };
 
 // Font-free fallback for the time before DWrite is ready.
@@ -943,6 +1104,245 @@ inline float panelMediaTextHeight(const std::wstring& value, float width, float 
     return lines * lineHeight;
 }
 
+// The strip at the sheet's right edge that its scrollbar has to be held by,
+// in 96-DPI units: a browser's entries and pictures end at it.
+inline constexpr float kPanelScrollStrip = 14.0F;
+
+// A film's or a series' page from this width on, in 96-DPI units, has its
+// title large at the picture's left and its actions beside the synopsis; a
+// narrower one has them all under each other.
+inline constexpr float kPanelTitlePageWide = 940.0F;
+// Under this one its blocks are narrower, and stand closer to the synopsis.
+inline constexpr float kPanelTitlePageRoomy = 1100.0F;
+// Where its words start then, from the sheet's pole, and its rows of
+// pictures; and how high the lines of its synopsis are.
+inline constexpr float kPanelTitlePageInset = 42.0F;
+inline constexpr float kPanelOverviewLine = 25.0F;
+// How many of them are shown until asked for the rest: of a film's or a
+// person's, across the window, and of a series' in a sheet beside a video,
+// whose episodes come first.
+inline constexpr float kPanelOverviewLines = 4.0F;
+inline constexpr float kPanelOverviewLinesWide = 5.0F;
+inline constexpr float kPanelOverviewLinesSeries = 2.0F;
+// Between a page's rating, its facts and its genres; and a line of them.
+inline constexpr float kPanelFactsGap = 18.0F;
+inline constexpr float kPanelFactsLine = 24.0F;
+// A column of an original title down the picture's right: so many characters,
+// each so high.
+inline constexpr std::size_t kPanelOriginalColumn = 4;
+inline constexpr float kPanelOriginalLine = 72.0F;
+
+inline bool panelTitlePageIsWide(float width, float scale) {
+    return scale > 0.0F && width >= kPanelTitlePageWide * scale;
+}
+
+// The widest its title may get.
+inline float panelTitleRoom(float width, float scale) {
+    return panelTitlePageIsWide(width, scale) ? width * 0.58F : std::max(0.0F, width - 32.0F * scale);
+}
+
+// The first of its sizes to try: the larger only on a wide page.
+inline std::size_t panelTitleFirstSize(float width, float scale) {
+    return panelTitlePageIsWide(width, scale) ? 0 : width >= 640.0F * scale ? 2 : 3;
+}
+
+struct PanelTitleFit {
+    std::size_t size{};
+    std::wstring shown;
+    std::array<float, 2> widths{};
+};
+
+// A title in the largest of its sizes from `first` on that takes it in two
+// lines `room` wide, broken where the longer of them is shortest: after a
+// space, or before or after a CJK character. In the smallest, one too long
+// even so has its second line cut by the painter. `measure` gives the width
+// of some words in a size.
+template <typename Measure>
+PanelTitleFit panelTitleFit(const std::wstring& title, float room, std::size_t first, Measure measure) {
+    PanelTitleFit fit;
+    const auto wide = [](wchar_t c) { return c >= 0x2E80; };
+    for (std::size_t size = std::min(first, kPanelTitleSizes.size() - 1); size < kPanelTitleSizes.size(); ++size) {
+        fit = {size, title, {measure(title, size), 0.0F}};
+        if (fit.widths[0] <= room) return fit;
+        const bool last = size + 1 == kPanelTitleSizes.size();
+        float least = -1.0F;
+        for (std::size_t at = 1; at < title.size(); ++at) {
+            const bool space = title[at] == L' ';
+            if (!space && !wide(title[at]) && !wide(title[at - 1])) continue;
+            // Not between the halves of a character of two units.
+            if (title[at] >= 0xDC00 && title[at] <= 0xDFFF) continue;
+            const std::wstring upper = title.substr(0, at), under = title.substr(at + (space ? 1 : 0));
+            if (under.empty()) continue;
+            const float a = measure(upper, size), b = measure(under, size);
+            // Too long for two lines at all, the first takes what it can.
+            if (last && a > room) break;
+            const float longer = std::max(a, b);
+            if (least >= 0.0F && longer >= least) continue;
+            least = longer;
+            fit.shown = upper + L'\n' + under;
+            fit.widths = {a, b};
+        }
+        if (least >= 0.0F && least <= room) return fit;
+    }
+    for (float& width : fit.widths) width = std::min(width, room);
+    return fit;
+}
+
+// The secondary actions of such a page in the order they stand after the one
+// that plays: Play's own list, Add and its list, the favorite, the played
+// mark, More details.
+inline constexpr std::array<std::size_t, 6> kPanelTitleActions{1, 3, 4, 5, 6, 2};
+
+inline PanelMediaDetailGeometry panelTitlePageLayout(const PanelRow& row, const OverlayRect& rowBox, float s) {
+    PanelMediaDetailGeometry result;
+    const auto& detail = row.mediaDetail;
+    const float width = rowBox.width, x = rowBox.x, seam = 2.0F * s;
+    // Its blocks end where a list's tiles do, clear of the scrollbar; the
+    // picture alone passes under it.
+    const float blocks = std::max(0.0F, width - kPanelScrollStrip * s);
+    const bool wide = panelTitlePageIsWide(width, s);
+    result.stacked = !wide;
+    const auto hasAction = [&](std::size_t index) { return index < row.options.size() && !row.options[index].empty(); };
+    const auto lists = [](std::size_t index) { return index == 1 || index == 4; };
+    const bool pictured = !detail.backdropKey.empty() || !detail.posterKey.empty();
+    const float size = kPanelTitleSizes[std::min(detail.titleSize, kPanelTitleSizes.size() - 1)];
+    const float line = size * kPanelTitleLine * s;
+    const bool twoLines = detail.titleShown.find(L'\n') != std::wstring::npos;
+    const float titleHeight = detail.title.empty() ? 0.0F : line * (twoLines ? 2.0F : 1.0F);
+    const auto text = [&](std::size_t index, const std::wstring& value, float room, float em, float each) {
+        if (value.empty()) return 0.0F;
+        const float known = detail.measuredTextHeights[index];
+        if (std::abs(detail.measuredTextWidth - room) < 0.5F && std::abs(detail.measuredScale - s) < 0.001F &&
+            std::isfinite(known) && known > 0.0F) {
+            return known;
+        }
+        return panelMediaTextHeight(value, room, em * s, each * s);
+    };
+    const float collapsed = wide ? kPanelOverviewLinesWide : detail.series ? kPanelOverviewLinesSeries : kPanelOverviewLines;
+    // The synopsis, and under it what is known of the file, once asked for.
+    const auto words = [&](float left, float top, float room) {
+        result.words = room;
+        const float whole = text(2, detail.overview, room, 16.0F, kPanelOverviewLine);
+        float next = top;
+        if (whole > 0.0F) {
+            result.overview = {left, top, room, detail.expanded ? whole
+                                                                : std::min(collapsed * kPanelOverviewLine * s, whole)};
+            next = result.overview.bottom();
+        }
+        if (const float info = text(1, detail.mediaInfo, room, 13.0F, 20.0F); info > 0.0F) {
+            result.mediaInfo = {left, next + (whole > 0.0F ? 12.0F * s : 0.0F), room, info};
+            next = result.mediaInfo.bottom();
+        }
+        return next;
+    };
+    if (wide) {
+        const float left = x + kPanelTitlePageInset * s;
+        const float pictureHeight = 310.0F * s;
+        const float factsTop = rowBox.y + 262.0F * s;
+        // A letter this large stands in from its own edge.
+        const float inset = size >= 72.0F ? 6.0F * s : 2.0F * s;
+        const float titleRoom = panelTitleRoom(width, s);
+        // Clear of the facts by what a letter hangs under so close a line.
+        const float over = 12.0F * s;
+        result.title = {left - inset, factsTop - over - titleHeight, titleRoom, titleHeight};
+        result.metadata = {left, factsTop, width * 0.7F, 48.0F * s};
+        if (pictured) {
+            const std::size_t columns = (detail.original.size() + kPanelOriginalColumn - 1) / kPanelOriginalColumn;
+            const float side = columns > 0 ? (static_cast<float>(columns) * kPanelOriginalLine + 40.0F) * s : 0.0F;
+            const float first = twoLines ? result.title.x + detail.titleWidths[0] + 36.0F * s : 0.0F;
+            const float from = std::round(std::max(x + width * 0.38F, first));
+            result.picture = {from, rowBox.y, std::max(0.0F, rowBox.right() - side - from), pictureHeight};
+            if (columns > 0) {
+                result.original = {result.picture.right(), rowBox.y + 16.0F * s, side,
+                                   static_cast<float>(kPanelOriginalColumn) * kPanelOriginalLine * s};
+            }
+            const float last = result.title.x + detail.titleWidths[twoLines ? 1 : 0];
+            const float to = std::round(std::min(std::max(last, left + std::min(detail.factsWidth, result.metadata.width)) + 28.0F * s,
+                                                 result.picture.right()));
+            const float top = std::round(factsTop - over - (titleHeight > 0.0F ? line : 0.0F) - seam);
+            if (to > from) result.cut = {from, top, to - from, result.picture.bottom() - top};
+        }
+        // The actions reach the blocks' right edge, the one that plays no
+        // wider than its words need; the synopsis has the rest.
+        const bool roomy = width >= kPanelTitlePageRoomy * s;
+        const float key = (roomy ? 102.0F : 88.0F) * s;
+        float others = 0.0F;
+        for (const std::size_t index : kPanelTitleActions) {
+            if (hasAction(index)) others += (lists(index) ? 36.0F * s : key) + seam;
+        }
+        const float between = (roomy ? 52.0F : 28.0F) * s, least = (roomy ? 270.0F : 230.0F) * s;
+        const float room = std::max(0.0F, blocks - kPanelTitlePageInset * s - between - others);
+        const float overview = std::min(900.0F * s, std::max({least, std::min(width * 0.36F, room - 250.0F * s),
+                                                              room - 360.0F * s}));
+        const float play = std::clamp(room - overview, 0.0F, 360.0F * s);
+        const float top = rowBox.y + 328.0F * s, height = 88.0F * s;
+        float at = x + blocks - others - play;
+        const auto place = [&](std::size_t index, float wanted) {
+            result.actions[index] = {std::round(at), top, std::round(at + wanted) - std::round(at), height};
+            at += wanted + seam;
+        };
+        if (hasAction(0)) place(0, play);
+        for (const std::size_t index : kPanelTitleActions) {
+            if (hasAction(index)) place(index, lists(index) ? 36.0F * s : key);
+        }
+        const float bottom = words(left, rowBox.y + 325.0F * s, overview);
+        result.height = std::max(bottom, top + height) - rowBox.y + 10.0F * s;
+        return result;
+    }
+
+    const float left = x + 16.0F * s, room = std::max(0.0F, width - 32.0F * s);
+    float y = rowBox.y;
+    if (pictured) {
+        // A strip of it, for what the page is opened for to stand high.
+        const float strip = std::clamp(width * 0.2F, 150.0F * s, 260.0F * s);
+        result.picture = {x, y, width, std::round(std::min(strip, width * 9.0F / 16.0F))};
+        y = result.picture.bottom();
+    }
+    y += 14.0F * s;
+    if (titleHeight > 0.0F) {
+        result.title = {left - (size >= 56.0F ? 3.0F * s : 0.0F), y, room, titleHeight};
+        y = result.title.bottom() + (8.0F + size * 0.1F) * s;
+    }
+    if (!detail.rating.empty() || !detail.metadata.empty() || !detail.genres.empty()) {
+        // The rating, and beside it the facts over the genres, either on a
+        // second line where one is too short for all of it.
+        const float beside = room - (detail.rating.empty() ? 0.0F : detail.ratingWidth + kPanelFactsGap * s);
+        const auto lines = [&](const std::wstring& value, float wanted) { return value.empty() ? 0 : wanted > beside ? 2 : 1; };
+        result.metadataLines = lines(detail.metadata, detail.metadataWidth);
+        result.genresLines = lines(detail.genres, detail.genresWidth);
+        const int all = std::max(detail.rating.empty() ? 1 : 2, result.metadataLines + result.genresLines);
+        result.metadata = {left, y, room, static_cast<float>(all) * kPanelFactsLine * s};
+        y = result.metadata.bottom();
+    }
+    y += 14.0F * s;
+    // What plays it across the page, and the others in a line under it.
+    const auto lineOf = [&](std::initializer_list<std::size_t> indices, float height) {
+        float fixed = 0.0F;
+        int shares = 0;
+        for (const std::size_t index : indices) {
+            if (!hasAction(index)) continue;
+            fixed += seam;
+            if (lists(index)) fixed += 40.0F * s;
+            else ++shares;
+        }
+        if (fixed <= 0.0F) return;
+        const float share = shares > 0 ? std::max(0.0F, blocks + seam - fixed) / static_cast<float>(shares) : 0.0F;
+        float at = x;
+        for (const std::size_t index : indices) {
+            if (!hasAction(index)) continue;
+            const float wanted = lists(index) ? 40.0F * s : share;
+            result.actions[index] = {std::round(at), y, std::round(at + wanted) - std::round(at), height};
+            at += wanted + seam;
+        }
+        y += height + seam;
+    };
+    lineOf({0, 1}, 64.0F * s);
+    lineOf({3, 4, 5, 6, 2}, 56.0F * s);
+    y = words(left, y + 12.0F * s, std::min(room, 760.0F * s));
+    result.height = y - rowBox.y + 12.0F * s;
+    return result;
+}
+
 // All rectangles are in pixels and share the same source for paint and hit
 // testing. rowBox.height is ignored; the content determines the row's height.
 inline PanelMediaDetailGeometry panelMediaDetailLayout(const PanelRow& row, const OverlayRect& rowBox,
@@ -950,16 +1350,18 @@ inline PanelMediaDetailGeometry panelMediaDetailLayout(const PanelRow& row, cons
     PanelMediaDetailGeometry result;
     if (!std::isfinite(scale) || !std::isfinite(rowBox.width) || scale <= 0.0F || rowBox.width <= 0.0F) return result;
     const auto& detail = row.mediaDetail;
+    if (detail.compactActions) return panelTitlePageLayout(row, rowBox, scale);
+    // A person's: the picture beside the words, a small one in a sheet beside
+    // a video. The name is the page's own, in its heading.
     const float s = scale, width = rowBox.width;
-    result.stacked = width < 680.0F * s;
-    const float top = rowBox.y + 20.0F * s;
-    const float posterWidth = result.stacked ? std::min(160.0F * s, width * 0.56F)
-                                             : std::clamp(width * 0.24F, 160.0F * s, 420.0F * s);
-    result.poster = {rowBox.x + (result.stacked ? (width - posterWidth) * 0.5F : 0.0F),
-                     top, posterWidth, posterWidth * 1.5F};
-    const float textX = result.stacked ? rowBox.x : result.poster.right() + 32.0F * s;
-    const float textWidth = std::max(0.0F, rowBox.right() - textX);
-    float y = result.stacked ? result.poster.bottom() + 24.0F * s : top;
+    const bool narrow = width < 680.0F * s;
+    const float top = rowBox.y + 12.0F * s;
+    const float posterWidth = narrow ? std::min(96.0F * s, width * 0.4F) : 160.0F * s;
+    result.poster = {rowBox.x, top, posterWidth, posterWidth * 1.5F};
+    const float textX = result.poster.right() + (narrow ? 16.0F : 32.0F) * s;
+    const float textWidth = std::max(0.0F, std::min(rowBox.right() - textX, 760.0F * s));
+    result.words = textWidth;
+    float y = top;
     const bool measured = std::abs(detail.measuredTextWidth - textWidth) < 0.5F &&
                           std::abs(detail.measuredScale - s) < 0.001F;
     const auto textHeight = [&](std::size_t index, const std::wstring& value, float size, float line) {
@@ -968,68 +1370,20 @@ inline PanelMediaDetailGeometry panelMediaDetailLayout(const PanelRow& row, cons
         if (measured && std::isfinite(known) && known > 0.0F) return known;
         return panelMediaTextHeight(value, textWidth, size * s, line * s);
     };
-    const float titleHeight = textHeight(0, detail.title, result.stacked ? 26.0F : 32.0F,
-                                         result.stacked ? 34.0F : 42.0F);
-    result.title = {textX, y, textWidth, detail.logoKey.empty() ? titleHeight : std::max(84.0F * s, titleHeight)};
-    if (result.title.visible()) y = result.title.bottom() + 16.0F * s;
     const auto block = [&](OverlayRect& box, float height, float gap) {
         if (height <= 0.0F) return;
         box = {textX, y, textWidth, height};
         y += height + gap * s;
     };
-    if (!detail.compactActions) {
-        block(result.metadata, textHeight(1, detail.metadata, 14.0F, 22.0F), 10.0F);
-        block(result.mediaInfo, textHeight(2, detail.mediaInfo, 12.0F, 20.0F), 18.0F);
+    block(result.metadata, textHeight(0, detail.metadata, 16.0F, kPanelOverviewLine), 10.0F);
+    const float overviewHeight = textHeight(2, detail.overview, 16.0F, kPanelOverviewLine);
+    block(result.overview, detail.expanded ? overviewHeight
+                                           : std::min(kPanelOverviewLines * kPanelOverviewLine * s, overviewHeight), 10.0F);
+    if (row.options.size() > 2 && !row.options[2].empty()) {
+        result.actions[2] = {textX, y, std::min(112.0F * s, textWidth), 32.0F * s};
+        y += 40.0F * s;
     }
-    const auto hasAction = [&](std::size_t index) {
-        return index < row.options.size() && !row.options[index].empty();
-    };
-    // The favorite and the played mark go last among the buttons, after
-    // what plays.
-    constexpr std::array<std::size_t, 6> buttonActions{0, 1, 3, 4, 5, 6};
-    int buttons = 0;
-    for (const auto index : buttonActions) if (hasAction(index)) ++buttons;
-    if (buttons > 0 && detail.compactActions) {
-        const float gap = 8.0F * s, height = 40.0F * s;
-        float x = textX;
-        for (const std::size_t index : {0U, 3U, 5U, 6U}) {
-            if (!hasAction(index)) continue;
-            const bool dropdown = index < 5 && hasAction(index + 1);
-            const float groupWidth = std::min(textWidth, (index == 0 ? 180.0F : index == 3 ? 140.0F : 40.0F) * s);
-            if (x > textX && x + groupWidth > textX + textWidth + 0.1F) { x = textX; y += height + gap; }
-            const float arrow = dropdown ? std::min(32.0F * s, groupWidth * 0.3F) : 0.0F;
-            result.actions[index] = {x, y, std::max(0.0F, groupWidth - arrow), height};
-            if (dropdown) result.actions[index + 1] = {x + groupWidth - arrow, y, arrow, height};
-            x += groupWidth + gap;
-        }
-        y += height + 16.0F * s;
-        block(result.metadata, textHeight(1, detail.metadata, 14.0F, 22.0F), 10.0F);
-        block(result.mediaInfo, textHeight(2, detail.mediaInfo, 12.0F, 20.0F), 18.0F);
-    } else if (buttons > 0) {
-        const float gap = 12.0F * s;
-        const int perLine = std::clamp(static_cast<int>((textWidth + gap) / (184.0F * s + gap)), 1, buttons);
-        const float buttonWidth = perLine == 1 ? std::min(textWidth, 280.0F * s)
-            : std::min(232.0F * s, (textWidth - (perLine - 1) * gap) / perLine);
-        int placed = 0;
-        for (const auto index : buttonActions) {
-            if (!hasAction(index)) continue;
-            result.actions[index] = {textX + (placed % perLine) * (buttonWidth + gap),
-                y + (placed / perLine) * 56.0F * s, std::max(0.0F, buttonWidth), 44.0F * s};
-            ++placed;
-        }
-        y += ((buttons + perLine - 1) / perLine) * 56.0F * s + 6.0F * s;
-    }
-    if (!detail.progressText.empty() || (std::isfinite(detail.progress) && detail.progress > 0.0F)) {
-        block(result.progress, 10.0F * s, 8.0F);
-        block(result.progressText, panelMediaTextHeight(detail.progressText, textWidth, 12.0F * s, 20.0F * s), 18.0F);
-    }
-    const float overviewHeight = textHeight(3, detail.overview, 14.0F, 22.0F);
-    block(result.overview, detail.expanded ? overviewHeight : std::min(66.0F * s, overviewHeight), 8.0F);
-    if (hasAction(2)) {
-        result.actions[2] = {textX, y, std::min(112.0F * s, textWidth), 34.0F * s};
-        y += 42.0F * s;
-    }
-    result.height = std::max(y, result.poster.bottom()) - rowBox.y + 24.0F * s;
+    result.height = std::max(y, result.poster.bottom()) - rowBox.y + 12.0F * s;
     return result;
 }
 
@@ -1108,32 +1462,47 @@ struct PanelLayout {
     OverlayRect sheet;
     OverlayRect header;
     OverlayRect close;
-    // The header's switches to the sheet's other faces, left of the close
-    // button in their order, the last beside it; empty when the sheet was
-    // laid out without any.
-    std::vector<OverlayRect> sheetSwitches;
-    // The column of tabs down the sheet's left, top to bottom, when it has
-    // tabs: the column, the sheet's title at its top (beside the header,
-    // which with the content and rows takes the rest of the width) and one
-    // rectangle per tab below. All empty for a sheet without tabs.
+    OverlayRect expand;
+    bool fullEmby{};
+    bool docked{};
+    bool framed{};
+    // Only the docked sheet has a resize grip. Empty players have no pane to label.
+    OverlayRect pole;
+    std::vector<OverlayRect> faceTabs;
+    bool faceSigns{};
+    bool faceWord{};
+    OverlayRect note;
+    OverlayRect windowButtons;
+    // Of a page that fills the window: the pinned toolbar that stands on the
+    // upper line (PanelRow::strip), its Back left of the tabs and its other
+    // keys right of them, and which row it is. -1 where it has no room there
+    // and lies with the pinned rows.
+    OverlayRect stripBack;
+    OverlayRect stripKeys;
+    int stripRow{-1};
+    // The column of tabs down the settings window's left, top to bottom, and
+    // one rectangle per tab in it; the header, the content and the rows take
+    // the rest of the width. Empty for a sheet without tabs.
     OverlayRect tabColumn;
-    OverlayRect tabTitle;
     std::vector<OverlayRect> tabs;
     // The search box over the tabs (PanelMetrics::tabSearch) and its clear
     // button inside its right end; empty without them.
     OverlayRect search;
     OverlayRect searchClear;
-    // A window's own caption strip across its top (PanelMetrics::
-    // windowCaption), as the player's: the title in `tabTitle` at its left
-    // and `close` square at its right end. Empty for a sheet over the
-    // picture, whose close is in its header.
+    // The settings window's own caption strip across its top, as the
+    // player's: the title at its left and `close` square at its right end.
+    // Empty for the sheet over the videos.
     OverlayRect caption;
+    OverlayRect captionTitle;
     // The band of pinned rows under the header, and how
     // many of the leading rows lie in it; empty and zero when none do, or
     // when they would take more than half of the room below the header.
     OverlayRect pinned;
     std::size_t pinnedRows{};
     OverlayRect content;
+    // What of it is painted: down to the window's foot while the bar over it
+    // is only part there (SheetFrame::paintFoot), else the same.
+    OverlayRect shown;
     // The strip at the content's right edge that takes the scrollbar; empty
     // when everything fits.
     OverlayRect scrollbar;
@@ -1142,21 +1511,25 @@ struct PanelLayout {
     // sheet laid out without them.
     std::vector<PanelCard> cards;
     float contentHeight{};
+    // The content's height with the bar over its foot, whether or not the bar
+    // is up: how far the rows scroll and where their middle is go by it, so
+    // that they stay where they are as the bar comes and goes. The content's
+    // own height where no bar comes over it.
+    float steadyHeight{};
     float maxScroll{};
     // The scroll the rows were laid out with, clamped.
     float scroll{};
-    // The first MediaDetail row, whose backdrop lies behind the whole
-    // sheet, or -1: the painter need not look for it down a long list.
-    int mediaDetailRow{-1};
 };
 
-// The scrollbar's thumb: as tall as the visible share of the content, at
-// least 24 px, placed by the scroll. The whole strip's width, for hitting.
+// The scrollbar's thumb: as tall as the share of the content seen with the
+// bar up, at least 24 px, placed by the scroll. By that share even while the
+// bar is away and the track is longer: what scrolls goes by it too, and the
+// thumb always has the way to go. The whole strip's width, for hitting.
 inline OverlayRect panelScrollThumb(const PanelLayout& layout, float scale) {
     if (!layout.scrollbar.visible() || layout.maxScroll <= 0.0F || layout.contentHeight <= 0.0F) return {};
     const float track = layout.scrollbar.height;
     const float height = std::min(track, std::max(24.0F * std::max(0.0F, scale),
-                                                  track * layout.content.height / layout.contentHeight));
+                                                  track * layout.steadyHeight / layout.contentHeight));
     const float y = layout.scrollbar.y + (track - height) * std::clamp(layout.scroll / layout.maxScroll, 0.0F, 1.0F);
     return {layout.scrollbar.x, y, layout.scrollbar.width, height};
 }
@@ -1185,7 +1558,7 @@ struct PanelScrollMark {
 inline float panelScrollCentring(const PanelLayout& layout, std::size_t row) {
     const OverlayRect& box = layout.rows[row].row;
     const float middle = box.y - layout.content.y + layout.scroll + box.height * 0.5F;
-    return std::clamp(middle - layout.content.height * 0.5F, 0.0F, layout.maxScroll);
+    return std::clamp(middle - layout.steadyHeight * 0.5F, 0.0F, layout.maxScroll);
 }
 
 // Whether the row `row` is in view: its middle within the content, where the
@@ -1245,17 +1618,18 @@ inline float panelThumbGrab(const PanelLayout& layout, float scale, float y,
 
 // 96-DPI metrics.
 struct PanelMetrics {
-    float width{420.0F};
-    float sideGutter{16.0F};
     float pad{20.0F};
-    float headerHeight{56.0F};
-    float closeSize{32.0F};
     float headerRow{44.0F};
     float noteRow{30.0F};
     float toggleRow{44.0F};
     float itemRow{40.0F};
-    // Its two lines (PanelRow::twoLine) and 5 under them.
+    // Its two lines (PanelRow::twoLine) and 5 under them; a browser's entry's.
     float itemTwoLineRow{60.0F};
+    float entryTwoLineRow{54.0F};
+    // A browser's page's name over its list, with the way there and Back
+    // (PanelRow::crumb), and its header over a section (PanelRow::section).
+    float headingRow{64.0F};
+    float sectionRow{44.0F};
     float sliderRow{62.0F};
     float sliderBand{24.0F};
     float buttonsRow{46.0F};
@@ -1268,21 +1642,22 @@ struct PanelMetrics {
     float trailingSize{32.0F};
     float bottomPad{24.0F};
     int segmentsPerLine{3};
-    float tileGap{12.0F};
-    float tileLabel{40.0F};   // two lines of small text under a picture
+    float tileGap{2.0F};
+    // Under a picture: a name alone; a line of it over a line of what else
+    // there is to say; and a name of up to two lines over that.
+    float tileLine{38.0F};
+    float tileTwoLines{52.0F};
+    float tileThreeLines{62.0F};
     float tabColumnWidth{200.0F};
     float tabInset{10.0F};    // between the tabs and the column's sides
     float tabHeight{40.0F};
     float tabGap{4.0F};
-    // The settings window: a caption strip of its own across its top, as
-    // tall as the player's with the same square close at its right end
-    // (CaptionMetrics), its title small at its left; under it the header,
-    // shorter, its first tab level with it.
-    bool windowCaption{};
+    // The settings window's header, under a caption strip of its own, its
+    // first tab level with it (settingsPanelLayoutInto).
     float windowHeaderHeight{48.0F};
-    // Under a window's caption, a search box at the top of the tabs'
-    // column, level with the header, the tabs under it (PanelLayout::
-    // search); its clear button at its right end while it holds anything.
+    // A search box at the top of the tabs' column, level with the header, the
+    // tabs under it (PanelLayout::search); its clear button at its right end
+    // while it holds anything.
     bool tabSearch{};
     bool tabSearchClear{};
     float tabSearchHeight{36.0F};
@@ -1295,7 +1670,6 @@ struct PanelMetrics {
     float cardGap{12.0F};        // under a card, and above one the content starts with
     float cardHeaderRow{36.0F};  // a header over a card
     float cardRadius{8.0F};
-    float sheetSwitchWidth{88.0F};
     float textFieldRow{60.0F};
     float textFieldHeight{40.0F};
     float shortcutRow{40.0F};
@@ -1319,12 +1693,20 @@ struct PanelMetrics {
     float compactLabelGap{24.0F};
     float compactValueGap{12.0F};
     float compactLineGap{6.0F};
-    // Above and under a toolbar's lines (panelToolbarRow).
+    // Above and under a toolbar that scrolls with the rows, and under the
+    // last of those pinned over them (panelToolbarRow).
     float toolbarPad{6.0F};
-    // Either side of a toolbar button's caption: tighter than a compact
-    // row's, so a browser's arrangement fits a line on a narrow sheet and
-    // its navigation one on the narrowest docked (kDockedSheetLeast).
-    float toolbarCaptionPad{9.0F};
+    // Between two of its tiles, and two lines of them; the least either side
+    // of what one says, and how wide one with a sign alone is.
+    float toolbarSeam{2.0F};
+    float toolbarCaptionPad{6.0F};
+    float toolbarSign{40.0F};
+    // From this width on its tiles do not share all of the line, but grow by
+    // no more than this each.
+    float toolbarWide{900.0F};
+    float toolbarGrowth{40.0F};
+    // Either side of what one says on the sheet's upper line (PanelRow::strip).
+    float stripCaptionPad{10.0F};
     // A drop-down's box at the row's right: as wide as its widest option
     // with the padding and the chevron, but no narrower than the minimum
     // and no wider than its share of the row. The two pads and the chevron
@@ -1347,10 +1729,117 @@ struct PanelMetrics {
     float equalizerApartGap{24.0F};
 };
 
+// The separate F5 window uses a narrower tab column and compact cards.
+// Keep these out of the metrics used for the overlaid browsers.
+inline PanelMetrics settingsWindowMetrics() {
+    PanelMetrics metrics{};
+    metrics.compactControls = true;
+    metrics.cards = true;
+    metrics.tabColumnWidth = 184.0F;
+    metrics.tabHeight = 32.0F;
+    metrics.tabGap = 3.0F;
+    metrics.tabSearchHeight = 30.0F;
+    metrics.cardPad = 14.0F;
+    metrics.cardGap = 8.0F;
+    metrics.cardEdge = 2.0F;
+    metrics.compactRow = 40.0F;
+    metrics.toggleRow = 40.0F;
+    metrics.compactButton = 28.0F;
+    metrics.dropDownHeight = 30.0F;
+    return metrics;
+}
+
 // The width of the column of tabs down a sheet `sheetWidth` wide: what the
 // metrics ask, but never more than half of the sheet.
 inline float panelTabColumnWidth(float sheetWidth, float scale, const PanelMetrics& m = {}) {
     return std::clamp(m.tabColumnWidth * std::max(0.0F, scale), 0.0F, std::max(0.0F, sheetWidth) * 0.5F);
+}
+
+// The sheet header shares its top line with the window caption.
+struct SheetFrame {
+    // How wide each tab's word is, in pixels, and which face is shown.
+    std::vector<float> tabWords;
+    int face{};
+    // Filling the window, with nothing playing: the tabs stand on the upper
+    // line where they have room there.
+    bool wholePage{};
+    bool fullEmby{};
+    // Where the sheet ends now, and where it ends with the bar up, from the
+    // window's top.
+    float foot{};
+    float steadyFoot{};
+    // How far down its rows are painted while the bar fades over them, where
+    // that is further than it ends: they are seen through it.
+    float paintFoot{};
+    // The widest its rows get, in 96-DPI units, under the tabs: a form reads
+    // badly across a whole window. 0 for the sheet's own width.
+    float column{};
+};
+
+// 96-DPI metrics of the frame.
+struct SheetFrameMetrics {
+    float pole{12.0F};
+    float tabsRow{40.0F};
+    float hideKey{46.0F};
+    // From the content edge to the first tab, and from the last to the sheet's edge.
+    float tabsInset{14.0F};
+    float tabsEnd{16.0F};
+    // Between two words; more of it is left at the end.
+    float wordGapLeast{10.0F};
+    float wordGapMost{26.0F};
+    // The widest a tab's sign gets, and the narrowest beside the chosen one's
+    // word: with less than that for them, it is a sign like them.
+    float sign{48.0F};
+    float signLeast{24.0F};
+    // Either side of the chosen tab's word among signs.
+    float signWordPad{8.0F};
+    // The rows' own inset, in place of PanelMetrics::pad.
+    float pad{16.0F};
+};
+
+// Where a sheet's rows stand across it: from its left edge, and how wide. A
+// column (SheetFrame::column) shares the same inset as the tabs.
+struct PanelRowsSpan {
+    float left{};
+    float width{};
+};
+inline PanelRowsSpan panelRowsSpan(float sheetWidth, float scale, float column = 0.0F, const SheetFrameMetrics& f = {}) {
+    const float s = std::max(0.0F, scale);
+    const float least = (f.pole + f.pad) * s;
+    const float room = sheetWidth - f.pad * s;
+    const float width = std::max(0.0F, room - least);
+    return {least, column > 0.0F ? std::min(width, column * s) : width};
+}
+
+
+// Where a browser's entries and tiles stand: from the pole, or `indent`
+// 96-DPI units right of it, to the scrollbar.
+inline PanelRowsSpan panelListSpan(float sheetWidth, float scale, float indent = 0.0F, const SheetFrameMetrics& f = {}) {
+    const float s = std::max(0.0F, scale);
+    const float left = (f.pole + std::max(0.0F, indent)) * s;
+    return {left, std::max(0.0F, sheetWidth - kPanelScrollStrip * s - left)};
+}
+
+// Where a row of the sheet in its frame stands: a browser's entries, its
+// tiles and a toolbar among them so; the toolbars over them, the heading and
+// an information page from the pole to the sheet's edge; and any other among the sheet's rows (panelRowsSpan).
+inline PanelRowsSpan panelRowSpan(const PanelRow& row, float sheetWidth, float scale, float column = 0.0F,
+                                  const SheetFrameMetrics& f = {}) {
+    const float s = std::max(0.0F, scale);
+    const bool toolbar = row.kind == PanelRowKind::Buttons && row.toolbar;
+    if (row.kind == PanelRowKind::Tiles || panelBrowserEntry(row) || (toolbar && !row.pinned)) {
+        return panelListSpan(sheetWidth, scale, row.indent, f);
+    }
+    const bool heading = row.kind == PanelRowKind::Header && row.crumb;
+    const bool page = row.kind == PanelRowKind::MediaDetail && row.mediaDetail.compactActions;
+    if (heading || page || toolbar) return {f.pole * s, std::max(0.0F, sheetWidth - f.pole * s)};
+    PanelRowsSpan span = panelRowsSpan(sheetWidth, scale, column, f);
+    if (row.indent >= 0.0F && column <= 0.0F) {
+        const float right = span.left + span.width;
+        span.left = std::min(right, (f.pole + row.indent) * s);
+        span.width = right - span.left;
+    }
+    return span;
 }
 
 // How far a row on a card stands in from either side of the content: the
@@ -1359,22 +1848,24 @@ inline float panelCardInset(float scale, const PanelMetrics& m = {}) {
     return m.cards ? m.cardPad * std::max(0.0F, scale) : 0.0F;
 }
 
-// The browser docked at the right beside a video (App::embyDockWidth): a
+// The sheet docked at the right beside a video (App::embyDockWidth): a
 // quarter of the window by itself, or as wide as the viewer dragged its edge
-// to -- `chosen`, in 96-DPI units, 0 for none. Never narrower than a tile
-// needs, and never so wide that less than a third of the window is left to
-// the picture, unless the window itself is narrower than that.
-inline constexpr float kDockedSheetLeast = 320.0F;
+// to -- `chosen`, in 96-DPI units, 0 for none. Never narrower than its tabs
+// and a tile need, and never so wide that less than a third of the window is
+// left to the picture, unless the window itself is narrower than that.
+inline constexpr float kDockedSheetLeast = 356.0F; // initial width, before resizing
+inline constexpr float kDockedSheetMinimum = 240.0F;
 inline constexpr float kDockedSheetMostShare = 2.0F / 3.0F;
-// Either side of the docked sheet's edge, where a press drags it.
+// How much of the picture beside the docked sheet's pole drags its edge too.
 inline constexpr float kDockedSheetGrip = 4.0F;
 
 inline float dockedSheetWidth(float clientWidth, float scale, float chosen) {
     const float client = std::isfinite(clientWidth) ? std::max(0.0F, clientWidth) : 0.0F;
     const float s = std::isfinite(scale) ? std::max(0.0F, scale) : 0.0F;
-    const float least = std::min(client, kDockedSheetLeast * s);
+    const bool custom = std::isfinite(chosen) && chosen > 0.0F;
+    const float least = std::min(client, (custom ? kDockedSheetMinimum : kDockedSheetLeast) * s);
     const float most = std::max(least, client * kDockedSheetMostShare);
-    const float wanted = std::isfinite(chosen) && chosen > 0.0F ? chosen * s : client * 0.25F;
+    const float wanted = custom ? chosen * s : client * 0.25F;
     return std::clamp(wanted, least, most);
 }
 
@@ -1388,6 +1879,18 @@ inline int panelTilesPerLine(float innerWidth, float tileWidth, float scale, con
     const float ratio = (innerWidth + m.tileGap * scale) / tile;
     const int whole = static_cast<int>(ratio);
     return std::max(1, ratio - static_cast<float>(whole) >= 0.5F ? whole + 1 : whole);
+}
+
+// About how wide a flat picture is: the most that still puts two of them on a
+// line of the narrowest docked sheet (kDockedSheetLeast).
+inline constexpr float kPanelFlatTile = 218.0F;
+
+// As many posters to a line of a home page's shelf as leave no line of it
+// half empty: a library's latest are six, so three or all of them where two,
+// four or five would fit.
+inline int panelShelfPerLine(int perLine, std::size_t entries) {
+    if (entries <= static_cast<std::size_t>(std::max(0, perLine))) return perLine;
+    return perLine == 2 ? 3 : perLine == 4 || perLine == 5 ? 6 : perLine;
 }
 
 // The 96-DPI width that makes `perLine` tiles fill `innerWidth` exactly.
@@ -1422,9 +1925,8 @@ inline int panelButtonCount(const PanelRow& row) {
 inline int panelButtonsPerLine(const PanelRow& row, float rowWidth, float scale, const PanelMetrics& m = {}) {
     const int count = panelButtonCount(row);
     if (!std::isfinite(row.buttonMinWidth) || row.buttonMinWidth <= 0.0F || scale <= 0.0F) return std::max(1, count);
-    const float width = rowWidth >= 0.0F ? rowWidth : (m.width - 2.0F * m.pad) * scale;
     const float unit = (row.buttonMinWidth + m.segmentGap) * scale;
-    return std::clamp(static_cast<int>((std::max(0.0F, width) + m.segmentGap * scale) / unit), 1, std::max(1, count));
+    return std::clamp(static_cast<int>((std::max(0.0F, rowWidth) + m.segmentGap * scale) / unit), 1, std::max(1, count));
 }
 
 // A line of text's width before DirectWrite has measured it, in 96-DPI
@@ -1584,47 +2086,274 @@ inline float panelCompactRow(const PanelRow& row, float x, float y, float innerW
     return height;
 }
 
+// What a toolbar's tile shows for its caption: a sign, a word, or both, and
+// the mark of one that opens a list. The captions stay words and arrows, as
+// the pages name them.
+struct PanelToolbarFace {
+    std::optional<DeckIcon> sign;
+    std::wstring_view word;
+    bool drop{};
+};
+
+inline PanelToolbarFace panelToolbarFace(std::wstring_view caption) {
+    PanelToolbarFace face;
+    constexpr std::wstring_view kDrop = L" \x25BE";
+    if (caption.size() > kDrop.size() && caption.ends_with(kDrop)) {
+        face.drop = true;
+        caption.remove_suffix(kDrop.size());
+    }
+    if (caption == L"\x2190") face.sign = DeckIcon::Back;
+    else if (caption == L"\x2191") face.sign = DeckIcon::Up;
+    else if (caption == L"\x21BB") face.sign = DeckIcon::Refresh;
+    else if (caption == L"\x2665") face.sign = DeckIcon::Heart;
+    if (face.sign) return face;
+    face.word = caption;
+    if (caption == L"Search") face.sign = DeckIcon::Search;
+    else if (caption == L"Favorites") face.sign = DeckIcon::Heart;
+    else if (caption == L"Home") face.sign = DeckIcon::Home;
+    else if (caption == L"List") face.sign = DeckIcon::Rows;
+    else if (caption == L"Posters") face.sign = DeckIcon::Grid;
+    else if (caption == L"Thumbs" || caption == L"Thumbnails") face.sign = DeckIcon::Thumbs;
+    return face;
+}
+
+// Its parts, in 96-DPI units: the sign, the gap to the word, the gap before a
+// list's mark and that mark.
+inline constexpr float kPanelToolSign = 15.0F;
+inline constexpr float kPanelToolSignGap = 7.0F;
+inline constexpr float kPanelToolDropGap = 6.0F;
+inline constexpr float kPanelToolDrop = 10.0F;
+
+// How wide what a tile shows is, its word `word` wide.
+inline float panelToolbarFaceWidth(const PanelToolbarFace& face, float word) {
+    return (face.sign ? kPanelToolSign : 0.0F) + (face.sign && !face.word.empty() ? kPanelToolSignGap : 0.0F) +
+           (face.word.empty() ? 0.0F : word) + (face.drop ? kPanelToolDropGap + kPanelToolDrop : 0.0F);
+}
+
+// A tile's least width in 96-DPI units, `pad` either side of what it says;
+// a sign alone has one of its own. `captionWidths` holds what each shows as
+// measured (Overlay::measureCaptions).
+inline std::optional<DeckIcon> compactEmbyTool(const PanelRow& row, std::size_t part, float width, float scale) {
+    if (width >= kBrowserCompactBelow * scale || part >= row.options.size() ||
+        (row.id != SettingId::EmbyNav && row.id != SettingId::EmbyToolbar)) return std::nullopt;
+    const auto& label = row.options[part];
+    if (label == L"Unplayed") return DeckIcon::Play;
+    if (label == L"All videos") return DeckIcon::Library;
+    return panelToolbarFace(label).sign;
+}
+
+inline float panelToolbarTile(const PanelRow& row, std::size_t part, float pad, const PanelMetrics& m) {
+    const PanelToolbarFace face = panelToolbarFace(row.options[part]);
+    if (face.word.empty() && !face.drop) return m.toolbarSign;
+    const float shown = part < row.captionWidths.size() && row.captionWidths[part] >= 0.0F
+        ? row.captionWidths[part] : panelToolbarFaceWidth(face, panelTextWidthEstimate(std::wstring(face.word)));
+    return shown + 2.0F * pad;
+}
+
 // A toolbar (PanelRow::toolbar) in a row `innerWidth` wide at `x`, `y`: its
-// height and, given a geometry, its parts. Each button is its caption's
-// width and the toolbar's padding either side, but no narrower than it is
-// tall, so an arrow or a heart alone is square; from the row's left with
-// the sheet's gap between them, as many to a line as fit and the rest on
-// lines under them, as words wrap. An empty caption hides its slot, so a
-// part always names the same button.
+// height and, given a geometry, its parts. Its tiles stand joined on as few
+// lines as they go on at their least width, broken so that the fullest line
+// is as short as it can be, and then share out what is left of each line,
+// one with a sign alone keeping its width beside others. An empty caption
+// hides its slot, so a part always names the same button; Back in the
+// heading over the row (PanelRow::leadAbove) takes no place among them.
 inline float panelToolbarRow(const PanelRow& row, float x, float y, float innerWidth, float s,
                              const PanelMetrics& m, PanelRowGeometry* geometry = nullptr) {
-    const float gap = m.segmentGap * s;
-    const float lineGap = m.compactLineGap * s;
+    const float seam = m.toolbarSeam * s;
     const float partHeight = m.compactButton * s;
-    const float pad = m.toolbarPad * s;
+    const float pad = row.pinned ? 0.0F : m.toolbarPad * s;
     if (geometry) {
         geometry->compact = true;
         geometry->parts.assign(row.options.size(), OverlayRect{});
     }
-    float cursor = 0.0F;
-    int line = 0;
-    bool any = false;
+    std::vector<std::size_t> shown;
+    std::vector<float> widths;
     for (std::size_t i = 0; i < row.options.size(); ++i) {
         if (row.options[i].empty()) continue;
-        const float caption = i < row.captionWidths.size() && row.captionWidths[i] >= 0.0F
-            ? row.captionWidths[i] : panelTextWidthEstimate(row.options[i]);
-        const float width = std::min(std::max(0.0F, innerWidth),
-                                     std::max(partHeight, (caption + 2.0F * m.toolbarCaptionPad) * s));
-        if (any && cursor + gap + width > innerWidth) {
+        if (i == 0 && row.leadAbove) {
+            if (geometry) geometry->parts[0] = {x, y - m.headingRow * s, 52.0F * s, 60.0F * s};
+            continue;
+        }
+        shown.push_back(i);
+        const float tile = compactEmbyTool(row, i, innerWidth, s) ? 31.0F
+            : panelToolbarTile(row, i, m.toolbarCaptionPad, m);
+        widths.push_back(std::min(std::max(0.0F, innerWidth), tile * s));
+    }
+    if (shown.empty()) return 0.0F;
+    // How many lines they take with none longer than `most`.
+    const auto linesFor = [&](float most) {
+        int lines = 1;
+        float used = 0.0F;
+        for (const float width : widths) {
+            if (used > 0.0F && used + seam + width > most + 0.01F) {
+                ++lines;
+                used = 0.0F;
+            }
+            used += (used > 0.0F ? seam : 0.0F) + width;
+        }
+        return lines;
+    };
+    const int lines = linesFor(innerWidth);
+    const float height = 2.0F * pad + static_cast<float>(lines) * (partHeight + seam);
+    if (!geometry) return height;
+    float most = innerWidth;
+    for (std::size_t from = 0; lines > 1 && from < widths.size(); ++from) {
+        float sum = 0.0F;
+        for (std::size_t to = from; to < widths.size(); ++to) {
+            sum += (to > from ? seam : 0.0F) + widths[to];
+            if (sum < most && linesFor(sum) == lines && *std::max_element(widths.begin(), widths.end()) <= sum + 0.01F) most = sum;
+        }
+    }
+    const bool wide = innerWidth >= m.toolbarWide * s;
+    std::size_t from = 0;
+    for (int line = 0; line < lines; ++line) {
+        std::size_t to = from;
+        float used = 0.0F;
+        while (to < widths.size() && (to == from || used + seam + widths[to] <= most + 0.01F)) {
+            used += (to > from ? seam : 0.0F) + widths[to];
+            ++to;
+        }
+        const auto grows = [&](std::size_t at) { return !panelToolbarFace(row.options[shown[at]]).word.empty(); };
+        std::size_t growing = 0;
+        for (std::size_t at = from; at < to; ++at) growing += grows(at) ? 1 : 0;
+        const bool all = growing == 0;
+        float extra = std::max(0.0F, innerWidth - used) / static_cast<float>(all ? to - from : growing);
+        if (wide) extra = all ? 0.0F : std::min(extra, m.toolbarGrowth * s);
+        float at = x;
+        const float top = y + pad + static_cast<float>(line) * (partHeight + seam);
+        for (std::size_t each = from; each < to; ++each) {
+            const float width = widths[each] + (all || grows(each) ? extra : 0.0F);
+            const float left = std::round(at), right = std::round(at + width);
+            geometry->parts[shown[each]] = {left, top, right - left, partHeight};
+            at += width + seam;
+        }
+        from = to;
+    }
+    return height;
+}
+
+// How much of the sheet's upper line a toolbar standing there takes
+// (PanelRow::strip), in pixels: its Back, with the word of `lead`, unless the
+// heading has it, and its other keys.
+struct PanelStrip {
+    float back{};
+    float keys{};
+};
+inline float panelStripKey(const PanelRow& row, std::size_t part, const PanelMetrics& m) {
+    if (part == 0 && !row.lead.empty()) {
+        return kPanelToolSign + kPanelToolSignGap + 2.0F * m.stripCaptionPad +
+               (row.leadWidth > 0.0F ? row.leadWidth : panelTextWidthEstimate(row.lead));
+    }
+    return panelToolbarTile(row, part, m.stripCaptionPad, m);
+}
+inline bool panelStripBack(const PanelRow& row) {
+    return !row.options.empty() && panelToolbarFace(row.options[0]).sign == DeckIcon::Back;
+}
+inline PanelStrip panelStripWidths(const PanelRow& row, float s, const PanelMetrics& m) {
+    PanelStrip strip;
+    for (std::size_t i = 0; i < row.options.size(); ++i) {
+        if (row.options[i].empty() || (i == 0 && row.leadAbove)) continue;
+        if (i == 0 && panelStripBack(row)) strip.back = panelStripKey(row, 0, m) * s;
+        else strip.keys += (strip.keys > 0.0F ? m.toolbarSeam * s : 0.0F) + panelStripKey(row, i, m) * s;
+    }
+    return strip;
+}
+
+// The page's heading (PanelRow::crumb) in its row's box, `back` with a key at
+// its left (PanelRow::leadAbove): the way there small over the page's name,
+// and what the page holds at the right of the name, or over it where the
+// name needs the whole width. The widths are as measured.
+struct PanelHeading {
+    OverlayRect way;
+    OverlayRect title;
+    OverlayRect count;
+};
+inline PanelHeading panelHeading(const OverlayRect& row, bool back, float wayWidth, float titleWidth, float countWidth,
+                                 float s) {
+    PanelHeading out;
+    const float left = row.x + (back ? 52.0F : 16.0F) * s;
+    const float right = std::max(left, row.right() - 16.0F * s);
+    const float top = row.y + 7.0F * s;
+    const bool way = wayWidth > 0.0F;
+    out.title = {left, way ? top + 16.0F * s : row.y + 15.0F * s, right - left, 30.0F * s};
+    if (way) out.way = {left, top, right - left, 16.0F * s};
+    if (countWidth <= 0.0F) return out;
+    const float width = std::min(countWidth, right - left);
+    const bool over = way && titleWidth + 16.0F * s + countWidth > right - left;
+    out.count = {right - width, over ? top : out.title.y + 10.0F * s, width, (over ? 16.0F : 18.0F) * s};
+    OverlayRect& beside = over ? out.way : out.title;
+    beside.width = std::max(0.0F, out.count.x - 16.0F * s - left);
+    return out;
+}
+
+// The words of a Choice row (PanelRow::words) in a row `innerWidth` wide at
+// `x`, `y`: its height and, given a geometry, its parts, each reaching half
+// way to the next word, on as many lines as they take, and its value's room
+// at the first line's right end. `captionWidths` are of the chosen one's face.
+inline constexpr float kPanelWordsLine = 34.0F;
+inline constexpr float kPanelWordsGap = 28.0F;
+inline float panelWordsRow(const PanelRow& row, float x, float y, float innerWidth, float s,
+                           PanelRowGeometry* geometry = nullptr) {
+    const float value = row.value.empty() ? 0.0F
+        : (row.valueWidth >= 0.0F ? row.valueWidth : panelTextWidthEstimate(row.value)) * s;
+    const float gap = kPanelWordsGap * s;
+    const float room = std::max(0.0F, innerWidth - (value > 0.0F ? value + gap : 0.0F));
+    int line = 0;
+    float at = 0.0F;
+    for (std::size_t i = 0; i < row.options.size(); ++i) {
+        const float word = std::min(innerWidth, (i < row.captionWidths.size() && row.captionWidths[i] >= 0.0F
+            ? row.captionWidths[i] : panelTextWidthEstimate(row.options[i], 20.0F)) * s);
+        if (at > 0.0F && at + word > (line == 0 ? room : innerWidth)) {
             ++line;
-            cursor = 0.0F;
-        } else if (any) {
-            cursor += gap;
+            at = 0.0F;
         }
         if (geometry) {
-            geometry->parts[i] = {x + cursor, y + pad + static_cast<float>(line) * (partHeight + lineGap), width,
-                                  partHeight};
+            geometry->parts.push_back({x + at - gap * 0.5F, y + static_cast<float>(line) * kPanelWordsLine * s,
+                                       word + gap, kPanelWordsLine * s});
         }
-        cursor += width;
-        any = true;
+        at += word + gap;
     }
-    const int lines = any ? line + 1 : 0;
-    return 2.0F * pad + static_cast<float>(lines) * partHeight + static_cast<float>(std::max(0, lines - 1)) * lineGap;
+    if (geometry && value > 0.0F) geometry->value = {x + innerWidth - value, y, value, kPanelWordsLine * s};
+    return (static_cast<float>(line + 1) * kPanelWordsLine + 4.0F) * s;
+}
+
+// The height of the words under a tile's picture, in 96-DPI units: one line
+// is a name alone, two a name over its details, three a name of up to two
+// lines over them.
+inline float panelTileWords(int lines, const PanelMetrics& m = {}) {
+    return lines <= 1 ? m.tileLine : lines == 2 ? m.tileTwoLines : m.tileThreeLines;
+}
+
+// A tile's height in 96-DPI units: its picture and its words' lines, or a
+// card's, its picture's (PanelRow::tileSide).
+inline float panelTileHeight(const PanelRow& row, const PanelMetrics& m = {}) {
+    const float aspect = std::max(0.1F, row.tileAspect);
+    if (row.tileSide > 0.0F) return row.tileSide / aspect;
+    return row.tileWidth / aspect + panelTileWords(row.tileLines, m);
+}
+
+// A tile's picture and the words under it or beside it.
+struct PanelTileParts {
+    OverlayRect picture;
+    OverlayRect words;
+};
+inline PanelTileParts panelTileParts(const PanelRow& row, const OverlayRect& tile, float s, const PanelMetrics& m = {}) {
+    if (row.tileSide > 0.0F) {
+        const float side = std::min(row.tileSide * s, tile.width);
+        return {{tile.x, tile.y, side, tile.height}, {tile.x + side, tile.y, tile.width - side, tile.height}};
+    }
+    const float words = std::min(panelTileWords(row.tileLines, m) * s, tile.height);
+    return {{tile.x, tile.y, tile.width, tile.height - words}, {tile.x, tile.bottom() - words, tile.width, words}};
+}
+
+// The keys over a tile's picture while the pointer is on it: what a press on
+// the tile does, at the picture's lower left, and its Add at the right.
+inline constexpr float kPanelTilePlay = 52.0F;
+inline constexpr float kPanelTileKey = 40.0F;
+inline OverlayRect panelTileKey(const OverlayRect& picture, bool add, float s) {
+    const float width = std::min((add ? kPanelEntryAdd : kPanelTilePlay) * s, picture.width * 0.5F);
+    const float height = std::min(kPanelTileKey * s, picture.height * 0.5F);
+    return {add ? picture.right() - width : picture.x, picture.bottom() - height, width, height};
 }
 
 // A drop-down Choice row in its box: the label at the left, as a toggle's,
@@ -1771,9 +2500,14 @@ inline void panelHeaderSwitch(const PanelRow& row, PanelRowGeometry& geometry, f
     }
 }
 
-inline float panelRowHeight(const PanelRow& row, float scale, const PanelMetrics& m = {}, float rowWidth = -1.0F) {
+// How high a row `rowWidth` wide is, in pixels: the width counts for one whose
+// words wrap or whose buttons take more lines where it is narrow.
+inline float panelRowHeight(const PanelRow& row, float scale, const PanelMetrics& m = {}, float rowWidth = 0.0F) {
     switch (row.kind) {
     case PanelRowKind::Header: {
+        if (row.crumb) return m.headingRow * scale;
+        if (row.beside > 0.0F) return row.beside * scale;
+        if (row.section) return m.sectionRow * scale;
         // With a switch, tall enough for its track in the band.
         const float base = m.cards ? m.cardHeaderRow : m.headerRow;
         if (row.options.empty()) return base * scale;
@@ -1781,61 +2515,51 @@ inline float panelRowHeight(const PanelRow& row, float scale, const PanelMetrics
     }
     case PanelRowKind::Note: {
         if (!row.wrapNote) return m.noteRow * scale;
-        const float width = rowWidth >= 0.0F ? rowWidth : std::max(0.0F, m.width - 2.0F * m.pad) * scale;
         // Measured at the row's width, the text at that less its indent.
-        const bool measured = row.measuredNoteWidth == width && row.measuredNoteScale == scale &&
+        const bool measured = row.measuredNoteWidth == rowWidth && row.measuredNoteScale == scale &&
             std::isfinite(row.measuredNoteHeight) && row.measuredNoteHeight > 0.0F;
         // Until DirectWrite is ready, one em per code unit plus another
         // line's share covers the space lost at word-wrap boundaries.
         const float textHeight = measured ? row.measuredNoteHeight :
-            2.0F * panelMediaTextHeight(row.label, std::max(0.0F, width - row.noteIndent * scale), 12.0F * scale,
+            2.0F * panelMediaTextHeight(row.label, std::max(0.0F, rowWidth - row.noteIndent * scale), 12.0F * scale,
                                         kPanelWrappedNoteLineHeight * scale);
         return std::max(m.noteRow * scale,
             textHeight + (kPanelWrappedNoteTopPad + kPanelWrappedNoteBottomPad) * scale);
     }
-    case PanelRowKind::Toggle: {
-        const float width = rowWidth >= 0.0F ? rowWidth : std::max(0.0F, m.width - 2.0F * m.pad) * scale;
-        return panelDescribedHeight(m.toggleRow * scale, row, panelDescriptionTextWidth(row, width, scale, m), scale);
-    }
-    case PanelRowKind::Item: return (row.twoLine ? m.itemTwoLineRow : m.itemRow) * scale;
+    case PanelRowKind::Toggle:
+        return panelDescribedHeight(m.toggleRow * scale, row, panelDescriptionTextWidth(row, rowWidth, scale, m), scale);
+    case PanelRowKind::Item:
+        if (panelBrowserEntry(row) && compactVideoRow(rowWidth, scale)) return 36.0F * scale;
+        return (!row.twoLine ? m.itemRow : panelBrowserEntry(row) ? m.entryTwoLineRow : m.itemTwoLineRow) * scale;
     case PanelRowKind::CompactItem: return 84.0F * scale;
     case PanelRowKind::Tiles:
-        return (row.tileWidth / std::max(0.1F, row.tileAspect) + m.tileLabel + m.tileGap) * scale;
-    case PanelRowKind::Slider: return m.sliderRow * scale;
+        return (panelTileHeight(row, m) + m.tileGap) * scale;
+    case PanelRowKind::Slider:
+        return (m.compactControls && row.trailingToggle && rowWidth >= 320.0F * scale
+                    ? m.compactRow : m.sliderRow) * scale;
     case PanelRowKind::Equalizer: return m.equalizerRow * scale;
     case PanelRowKind::Choice: {
         if (row.dropDown) {
-            const float width = rowWidth >= 0.0F ? rowWidth : std::max(0.0F, m.width - 2.0F * m.pad) * scale;
-            return panelDescribedHeight(m.compactRow * scale, row, panelDescriptionTextWidth(row, width, scale, m), scale);
+            return panelDescribedHeight(m.compactRow * scale, row, panelDescriptionTextWidth(row, rowWidth, scale, m), scale);
         }
-        if (m.compactControls) {
-            return panelCompactRow(row, 0.0F, 0.0F,
-                                   rowWidth >= 0.0F ? rowWidth : std::max(0.0F, m.width - 2.0F * m.pad) * scale, scale, m);
-        }
+        if (row.words) return panelWordsRow(row, 0.0F, 0.0F, rowWidth, scale);
+        if (m.compactControls) return panelCompactRow(row, 0.0F, 0.0F, rowWidth, scale, m);
         const int lines = panelChoiceLines(static_cast<int>(row.options.size()),
                                            row.segmentsPerLine > 0 ? row.segmentsPerLine : m.segmentsPerLine);
         return (m.labelLine + lines * m.segment + std::max(0, lines - 1) * m.segmentGap + 8.0F) * scale;
     }
     case PanelRowKind::Buttons: {
         if (row.spinBox) {
-            const float width = rowWidth >= 0.0F ? rowWidth : std::max(0.0F, m.width - 2.0F * m.pad) * scale;
-            return panelDescribedHeight(m.compactRow * scale, row, panelDescriptionTextWidth(row, width, scale, m), scale);
+            return panelDescribedHeight(m.compactRow * scale, row, panelDescriptionTextWidth(row, rowWidth, scale, m), scale);
         }
-        if (row.toolbar) {
-            return panelToolbarRow(row, 0.0F, 0.0F,
-                                   rowWidth >= 0.0F ? rowWidth : std::max(0.0F, m.width - 2.0F * m.pad) * scale, scale, m);
-        }
-        if (m.compactControls || row.compact) {
-            return panelCompactRow(row, 0.0F, 0.0F,
-                                   rowWidth >= 0.0F ? rowWidth : std::max(0.0F, m.width - 2.0F * m.pad) * scale, scale, m);
-        }
+        if (row.toolbar) return panelToolbarRow(row, 0.0F, 0.0F, rowWidth, scale, m);
+        if (m.compactControls || row.compact) return panelCompactRow(row, 0.0F, 0.0F, rowWidth, scale, m);
         const int lines = panelChoiceLines(panelButtonCount(row), panelButtonsPerLine(row, rowWidth, scale, m));
         return ((row.label.empty() ? m.buttonsRow : m.buttonsRow + m.labelLine) +
             std::max(0, lines - 1) * (m.segment + m.segmentGap)) * scale;
     }
     case PanelRowKind::MediaDetail:
-        return panelMediaDetailLayout(row, {0.0F, 0.0F, rowWidth >= 0.0F ? rowWidth :
-            std::max(0.0F, m.width - 2.0F * m.pad) * scale, 0.0F}, scale).height;
+        return panelMediaDetailLayout(row, {0.0F, 0.0F, rowWidth, 0.0F}, scale).height;
     case PanelRowKind::TextField:
         // A label stands above a sign-in box; the search box has none.
         return (row.label.empty() ? m.textFieldRow : m.labelLine + m.textFieldHeight + 12.0F) * scale;
@@ -1871,13 +2595,11 @@ inline void panelRowParts(PanelRowGeometry& geometry, const PanelRow& row, float
             std::min(100.0F * s, std::max(0.0F, innerWidth * 0.3F)), 56.0F * s};
         break;
     case PanelRowKind::Item:
-        if (row.addAvailable && innerWidth > 16.0F * s) {
-            const float buttonWidth = std::min(64.0F * s, innerWidth - 16.0F * s);
-            const float buttonHeight = std::min(28.0F * s, rowHeight);
-            // Two lines: at the end of the second, beside what is said there.
-            geometry.addParts.push_back({innerX + innerWidth - buttonWidth - 6.0F * s,
-                row.twoLine ? y + kPanelTwoLineSecondTop * s : y + (rowHeight - buttonHeight) * 0.5F,
-                buttonWidth, buttonHeight});
+        // At the row's right end, as high as it is but for the seam under it.
+        if (row.addAvailable) {
+            const float buttonWidth = panelEntryAddWidth(innerWidth, s);
+            geometry.addParts.push_back({innerX + innerWidth - buttonWidth, y, buttonWidth,
+                                         std::max(0.0F, rowHeight - kPanelEntrySeam * s)});
         }
         break;
     case PanelRowKind::MediaDetail:
@@ -1906,6 +2628,18 @@ inline void panelRowParts(PanelRowGeometry& geometry, const PanelRow& row, float
     }
     case PanelRowKind::Slider: {
         const float trailing = row.trailingToggle ? m.trailingSize * s + 8.0F * s : 0.0F;
+        if (m.compactControls && row.trailingToggle && innerWidth >= 320.0F * s) {
+            // Keep the live percentage and mute target clear of the drag rail.
+            const float middle = y + rowHeight * 0.5F;
+            const float size = m.trailingSize * s;
+            const float rail = std::min(204.0F * s, std::floor(innerWidth * 0.36F));
+            geometry.compact = true;
+            geometry.trailing = {innerX + innerWidth - size, middle - size * 0.5F, size, size};
+            geometry.value = {innerX + innerWidth - trailing - 44.0F * s, y, 44.0F * s, rowHeight};
+            geometry.control = {geometry.value.x - rail, middle - m.sliderBand * s * 0.5F, rail, m.sliderBand * s};
+            geometry.label = {innerX, y, std::max(0.0F, geometry.control.x - innerX - 8.0F * s), rowHeight};
+            break;
+        }
         const float bandY = y + m.labelLine * s + 6.0F * s;
         geometry.control = {innerX, bandY, std::max(0.0F, innerWidth - trailing), m.sliderBand * s};
         if (row.trailingToggle) {
@@ -1921,6 +2655,10 @@ inline void panelRowParts(PanelRowGeometry& geometry, const PanelRow& row, float
     case PanelRowKind::Choice: {
         if (row.dropDown) {
             panelDropDownRow(row, geometry, s, m);
+            break;
+        }
+        if (row.words) {
+            panelWordsRow(row, innerX, y, innerWidth, s, &geometry);
             break;
         }
         if (m.compactControls) {
@@ -1944,20 +2682,12 @@ inline void panelRowParts(PanelRowGeometry& geometry, const PanelRow& row, float
     }
     case PanelRowKind::Tiles: {
         const float tileWidth = row.tileWidth * s;
-        const float tileHeight = tileWidth / std::max(0.1F, row.tileAspect) + m.tileLabel * s;
+        const float tileHeight = panelTileHeight(row, m) * s;
         const float gap = m.tileGap * s;
         for (std::size_t i = 0; i < row.options.size(); ++i) {
             geometry.parts.push_back({innerX + static_cast<float>(i) * (tileWidth + gap), y, tileWidth, tileHeight});
-            OverlayRect add;
-            if (i < row.tiles.size() && row.tiles[i].addAvailable && tileWidth > 12.0F * s) {
-                const auto& tile = geometry.parts.back();
-                const float pictureHeight = tileWidth / std::max(0.1F, row.tileAspect);
-                const float buttonHeight = std::min(28.0F * s, std::max(0.0F, pictureHeight - 12.0F * s));
-                const float buttonWidth = std::min(64.0F * s, tileWidth - 12.0F * s);
-                add = {tile.right() - buttonWidth - 6.0F * s,
-                       y + pictureHeight - buttonHeight - 12.0F * s, buttonWidth, buttonHeight};
-            }
-            geometry.addParts.push_back(add);
+            geometry.addParts.push_back(i < row.tiles.size() && row.tiles[i].addAvailable
+                ? panelTileKey(panelTileParts(row, geometry.parts.back(), s, m).picture, true, s) : OverlayRect{});
         }
         break;
     }
@@ -2042,28 +2772,153 @@ inline std::wstring panelTextFieldShown(const PanelTextField& field) {
 // The drawn caret's width, which a long line's scroll leaves room for.
 inline float panelTextFieldCaretWidth(float scale) { return std::max(1.0F, std::round(scale)); }
 
+// The tabs fit beside the window controls or move to the line below.
+// `strip` is what a toolbar asks of the upper line (panelStripWidths): it has
+// it where the tabs stand there and all of it goes beside their words.
+inline void sheetFrameLayout(PanelLayout& layout, const SheetFrame& frame, const CaptionLayout& window, float upper,
+                             float lower, float s, const SheetFrameMetrics& f = {}, const PanelStrip& strip = {}) {
+    const OverlayRect sheet = layout.sheet;
+    layout.header = {sheet.x + f.pole * s, 0.0F, std::max(0.0F, sheet.width - f.pole * s), upper + lower};
+    layout.framed = true;
+    // The window's buttons do not slide with the sheet, nor the key beside
+    // them, which would pass under them.
+    const float edge = window.row.right();
+    float buttons = edge;
+    for (const auto& item : window.items) if (item.visible()) buttons = std::min(buttons, item.x);
+    layout.windowButtons = {buttons, 0.0F, edge - buttons, upper};
+    layout.fullEmby = frame.fullEmby;
+    layout.docked = !frame.wholePage;
+    if (layout.fullEmby) {
+        // Only the return action shares the title strip in full-window Emby.
+        const float inset = std::min(8.0F * s, sheet.width * 0.04F);
+        const float room = std::max(0.0F, buttons - sheet.x - 2.0F * inset);
+        layout.close = {sheet.x + inset, 0.0F, std::min(136.0F * s, room), upper};
+        layout.header.height = upper;
+        return;
+    }
+    if (layout.docked) {
+        layout.pole = {sheet.x, upper, std::min(f.pole * s, sheet.width), std::max(0.0F, sheet.height - upper)};
+        const float sign = std::min(30.0F * s, layout.header.width / 7.0F);
+        const float right = sheet.right() - sign;
+        layout.close = {right, upper, sign, lower};
+        const bool canExpand = frame.face == static_cast<int>(SheetFace::Emby);
+        if (canExpand) layout.expand = {right - sign, upper, sign, lower};
+        const float left = layout.header.x;
+        const float room = std::max(0.0F, right - sign - left);
+        const float n = static_cast<float>(std::max<std::size_t>(1, frame.tabWords.size()));
+        const float words = std::accumulate(frame.tabWords.begin(), frame.tabWords.end(), 0.0F);
+        layout.faceSigns = std::round(sheet.width / s) < kBrowserCompactBelow || words + 6.0F * s * n > room;
+        const float gap = std::min(20.0F * s, (room - words) / n);
+        float x = left;
+        for (const float word : frame.tabWords) {
+            const float width = layout.faceSigns ? std::min(f.sign * s, room / n) : word + gap;
+            layout.faceTabs.push_back({x, upper, width, lower});
+            x += width;
+        }
+        return;
+    }
+    const float hide = f.hideKey * s;
+    const float start = layout.header.x;
+    const bool keyBelow = buttons - hide < start;
+    layout.close = keyBelow ? OverlayRect{std::max(edge - hide, start), upper,
+                                          std::clamp(edge - start, 0.0F, hide), lower}
+                            : OverlayRect{buttons - hide, 0.0F, hide, upper};
+
+    float left = start + f.tabsInset * s;
+    const std::size_t count = frame.tabWords.size();
+    const float words = std::accumulate(frame.tabWords.begin(), frame.tabWords.end(), 0.0F);
+    const float gaps = count > 1 ? static_cast<float>(count - 1) : 1.0F;
+    const auto wordsFit = [&](float right) { return words + gaps * f.wordGapLeast * s <= right - left; };
+    float beside = layout.close.x - f.tabsEnd * s;
+    const float noteLeft = left;
+    if (strip.keys > 0.0F && !keyBelow && frame.wholePage) {
+        const float seam = 2.0F * s;
+        const float back = strip.back > 0.0F ? start + seam + strip.back + 30.0F * s : left;
+        const float keys = layout.close.x - seam - strip.keys;
+        if (words + gaps * f.wordGapLeast * s <= keys - f.wordGapMost * s - back) {
+            if (strip.back > 0.0F) layout.stripBack = {start + seam, 0.0F, strip.back, upper};
+            layout.stripKeys = {keys, 0.0F, strip.keys, upper};
+            left = back;
+            beside = keys - f.wordGapMost * s;
+        }
+    }
+    const bool above = !keyBelow && frame.wholePage && wordsFit(beside);
+    const float right = above ? beside : keyBelow ? layout.close.x : sheet.right() - f.tabsEnd * s;
+    const float top = above ? 0.0F : upper;
+    const float height = above ? upper : lower;
+    const float room = std::max(0.0F, right - left);
+    layout.faceTabs.reserve(count);
+    if (wordsFit(right)) {
+        // Each tab reaches half way to the next word.
+        const float gap = std::min((room - words) / gaps, f.wordGapMost * s);
+        float x = left - gap * 0.5F;
+        for (const float word : frame.tabWords) {
+            layout.faceTabs.push_back({x, top, word + gap, height});
+            x += word + gap;
+        }
+    } else {
+        layout.faceSigns = true;
+        const std::size_t face = static_cast<std::size_t>(std::max(0, frame.face));
+        const float word = (face < count ? frame.tabWords[face] : 0.0F) + 2.0F * f.signWordPad * s;
+        layout.faceWord = room - word >= f.signLeast * s * gaps;
+        const float sign = std::min(f.sign * s, layout.faceWord ? (room - word) / gaps
+                                                                : room / static_cast<float>(std::max<std::size_t>(1, count)));
+        float x = left - f.signWordPad * s;
+        for (std::size_t i = 0; i < count; ++i) {
+            const float width = i == face && layout.faceWord ? word : sign;
+            layout.faceTabs.push_back({x, top, width, height});
+            x += width;
+        }
+    }
+    // What the face holds, on the line without the tabs, where a few words
+    // have room.
+    const float noteEnd = above ? sheet.right() - f.tabsEnd * s
+                                : (keyBelow ? buttons : layout.close.x) - f.signWordPad * s;
+    if (noteEnd - noteLeft >= f.sign * s) {
+        layout.note = {noteLeft, above ? upper : 0.0F, noteEnd - noteLeft, above ? lower : upper};
+    }
+}
+
+// The parts of the toolbar on the sheet's upper line, over what its row's box
+// gave them: Back left of the tabs and the others in line right of them. Back
+// in the heading over the row stays there.
+inline void panelStripParts(PanelRowGeometry& geometry, const PanelRow& row, const PanelLayout& layout, float s,
+                            const PanelMetrics& m) {
+    float at = layout.stripKeys.x;
+    for (std::size_t i = 0; i < geometry.parts.size() && i < row.options.size(); ++i) {
+        if (row.options[i].empty() || (i == 0 && row.leadAbove)) continue;
+        if (i == 0 && panelStripBack(row)) {
+            geometry.parts[0] = layout.stripBack;
+            continue;
+        }
+        const float width = panelStripKey(row, i, m) * s;
+        geometry.parts[i] = {std::round(at), layout.stripKeys.y, std::round(at + width) - std::round(at),
+                             layout.stripKeys.height};
+        at += width + m.toolbarSeam * s;
+    }
+}
+
 // `slide` is 0 while the sheet is off screen and 1 when fully in; the sheet
 // travels a short distance rather than its whole width so the fade carries
 // the motion. `scroll` is clamped to what the content allows.
-// `sheetWidth` overrides the sheet's width when positive: the Emby browser
-// takes the whole client with nothing playing and the right part of it --
-// docked, as PotPlayer's playlist -- beside a video.
-// `captionTop` is the window caption's strip: the sheet's column still reaches the
-// top edge, under the window buttons, but its header and rows start below.
-// `tabCount` puts that many tabs in a column down the sheet's left, under
-// its title, and the header and rows beside it; their captions are App's
-// (settingsTabName) and the rows are the chosen tab's.
-// `sheetSwitches` puts that many switches to the sheet's other faces in the
-// header, the last beside the close glyph, each as wide as one switch has
-// always been while the room beside the title allows, else sharing it.
+// `sheetWidth` is how wide it is: the whole client with nothing playing, and
+// the right part of it -- docked, as PotPlayer's playlist -- beside a video.
+// `frame` lays the sheet over the videos out in its frame (SheetFrame), whose
+// two lines are the header; `captionTop`, the player's caption strip, is the
+// upper one. Without one it is a window of its own, the settings': a caption
+// strip across its top, as tall as the player's with the same square close at
+// its right end (CaptionMetrics) and its title small at its left, and the
+// header under that. `tabCount` puts that many tabs in a column down its left,
+// the header and rows beside it; their captions are App's (settingsTabName)
+// and the rows are the chosen tab's.
 // Laid out into `layout`, whose rows' storage is used again: App lays the
 // sheet out every frame, a long list's rows with it. A bare row
 // (contentPending) gets its box alone; App places the parts of those it
 // fills (panelRowParts).
 inline void settingsPanelLayoutInto(
     PanelLayout& layout, float width, float height, float scale, const std::vector<PanelRow>& rows,
-    float scroll, float slide = 1.0F, const PanelMetrics& m = {}, float sheetWidthOverride = 0.0F,
-    float captionTop = 0.0F, int tabCount = 0, int sheetSwitches = 0) {
+    float scroll, float slide, const PanelMetrics& m, float sheetWidth,
+    float captionTop = 0.0F, int tabCount = 0, const SheetFrame* frame = nullptr) {
     {
         std::vector<PanelRowGeometry> kept = std::move(layout.rows);
         layout = PanelLayout{};
@@ -2074,71 +2929,68 @@ inline void settingsPanelLayoutInto(
         layout.rows.clear();
         return;
     }
-    // A window's own caption strip, the player's height, over everything.
     const CaptionMetrics caption{};
-    const float captionHeight = m.windowCaption ? std::min(caption.rowHeight * s, height) : 0.0F;
-    const float headerTop = std::clamp(std::max(captionTop, captionHeight), 0.0F, height);
-    const float sheetWidth = sheetWidthOverride > 0.0F
-        ? std::min(width, sheetWidthOverride)
-        : std::min(m.width * s, std::max(0.0F, width - m.sideGutter * s));
+    const float headerTop = std::clamp(frame ? captionTop : caption.rowHeight * s, 0.0F, height);
+    sheetWidth = std::clamp(sheetWidth, 0.0F, width);
     const float travel = 48.0F * s * (1.0F - std::clamp(slide, 0.0F, 1.0F));
-    layout.sheet = {width - sheetWidth + travel, 0.0F, sheetWidth, height};
+    // The bar stands under a sheet in its frame while it is up.
+    const float foot = frame ? std::clamp(frame->foot, 0.0F, height) : height;
+    const float steadyFoot = frame ? std::clamp(frame->steadyFoot, 0.0F, foot) : height;
+    layout.sheet = {width - sheetWidth + travel, 0.0F, sheetWidth, foot};
     // With tabs, their column takes the sheet's left and the header, the
     // content and the rows the rest.
     const float tabColumnWidth = tabCount > 0 ? panelTabColumnWidth(sheetWidth, s, m) : 0.0F;
-    const float headerHeight =
-        std::min((m.windowCaption ? m.windowHeaderHeight : m.headerHeight) * s, height - headerTop);
+    const SheetFrameMetrics f{};
+    const float headerHeight = std::min((frame ? f.tabsRow : m.windowHeaderHeight) * s, height - headerTop);
     layout.header = {layout.sheet.x + tabColumnWidth, headerTop, sheetWidth - tabColumnWidth, headerHeight};
-    const float closeSize = std::min(m.closeSize * s, headerHeight);
-    if (m.windowCaption) {
+    // The leading pinned rows, and of a page that fills the window the one
+    // among them that stands on the sheet's upper line.
+    std::size_t leading = 0;
+    int strip = -1;
+    while (leading < rows.size() && rows[leading].pinned) {
+        if (strip < 0 && rows[leading].strip) strip = static_cast<int>(leading);
+        ++leading;
+    }
+    if (frame) {
+        sheetFrameLayout(layout, *frame, captionLayout(width, height, s), headerTop, headerHeight, s, f,
+                         strip >= 0 ? panelStripWidths(rows[static_cast<std::size_t>(strip)], s, m) : PanelStrip{});
+        if (layout.stripKeys.visible()) layout.stripRow = strip;
+    } else {
         // Close square at the strip's right end and the title small at its
         // left, inset as the player's (captionLayout).
-        layout.caption = {layout.sheet.x, 0.0F, sheetWidth, captionHeight};
+        layout.caption = {layout.sheet.x, 0.0F, sheetWidth, headerTop};
         const float button = std::min(caption.button * s, sheetWidth);
-        layout.close = {layout.sheet.right() - button, 0.0F, button, captionHeight};
+        layout.close = {layout.sheet.right() - button, 0.0F, button, headerTop};
         const float inset = caption.titleInset * s;
-        layout.tabTitle = {layout.sheet.x + inset, 0.0F,
-                           std::max(0.0F, layout.close.x - layout.sheet.x - 2.0F * inset), captionHeight};
-    } else {
-        layout.close = {layout.sheet.right() - m.pad * s - closeSize,
-                        headerTop + (headerHeight - closeSize) * 0.5F, closeSize, closeSize};
-    }
-    if (sheetSwitches > 0) {
-        const float gap = 8.0F * s;
-        // Beside the close glyph, or at the header's end where the close is
-        // in a window's caption.
-        const float end = m.windowCaption ? layout.header.right() - m.pad * s + gap : layout.close.x;
-        const float room = std::max(0.0F, end - gap - layout.header.x - m.pad * s);
-        const float count = static_cast<float>(sheetSwitches);
-        const float switchWidth = std::min(m.sheetSwitchWidth * s,
-                                           std::max(0.0F, (room - gap * (count - 1.0F)) / count));
-        layout.sheetSwitches.reserve(static_cast<std::size_t>(sheetSwitches));
-        for (int i = 0; i < sheetSwitches; ++i) {
-            const float right = end - gap - static_cast<float>(sheetSwitches - 1 - i) * (switchWidth + gap);
-            layout.sheetSwitches.push_back(
-                {right - switchWidth, headerTop + (headerHeight - closeSize) * 0.5F, switchWidth, closeSize});
-        }
+        layout.captionTitle = {layout.sheet.x + inset, 0.0F,
+                               std::max(0.0F, layout.close.x - layout.sheet.x - 2.0F * inset), headerTop};
     }
     const float pad = m.pad * s;
-    const float innerX = layout.header.x + pad;
-    const float innerWidth = std::max(0.0F, layout.header.width - pad * 2.0F);
-    float contentTop = headerTop + headerHeight;
+    float innerX = layout.header.x + pad;
+    float innerWidth = std::max(0.0F, layout.header.width - pad * 2.0F);
+    if (frame) {
+        const PanelRowsSpan span = panelRowsSpan(sheetWidth, s, frame->column, f);
+        innerX = layout.sheet.x + span.left;
+        innerWidth = span.width;
+    }
+    // Home already shows the account in its toolbar. Only wrapped tabs need a second line.
+    if (!layout.docked && !layout.faceTabs.empty() && layout.faceTabs.front().y == 0.0F &&
+        !rows.empty() && rows.front().id == SettingId::EmbyNav && !panelStripBack(rows.front())) {
+        layout.header.height = headerTop;
+        layout.note = {};
+    }
+    float contentTop = layout.header.bottom();
     if (tabCount > 0) {
-        // The column reaches the sheet's top and bottom; the sheet's title
-        // stands at its top level with the header, and the tabs follow
-        // one a line, as a window's navigation. Under a window's caption,
-        // which has the title, the first tab stands level with the header.
+        // The column reaches the window's top and bottom, and the tabs stand
+        // in it one a line, as a window's navigation, the first level with
+        // the header.
         layout.tabColumn = {layout.sheet.x, layout.sheet.y, tabColumnWidth, height};
-        if (!m.windowCaption) layout.tabTitle = {layout.sheet.x, headerTop, tabColumnWidth, headerHeight};
         const float inset = m.tabInset * s;
         const float tabHeight = m.tabHeight * s;
         const float gap = m.tabGap * s;
-        // A search box takes the first tab's place, level with the header,
-        // and the tabs follow under the header as without a caption.
-        const bool search = m.windowCaption && m.tabSearch;
-        const float firstTab = m.windowCaption && !search ? headerTop + (headerHeight - tabHeight) * 0.5F
-                                                          : contentTop + gap;
-        if (search) {
+        // A search box takes that place, and the tabs follow under the header.
+        const float firstTab = m.tabSearch ? contentTop + gap : headerTop + (headerHeight - tabHeight) * 0.5F;
+        if (m.tabSearch) {
             const float boxHeight = std::min(m.tabSearchHeight * s, headerHeight);
             layout.search = {layout.sheet.x + inset, headerTop + (headerHeight - boxHeight) * 0.5F,
                              std::max(0.0F, tabColumnWidth - 2.0F * inset), boxHeight};
@@ -2154,20 +3006,37 @@ inline void settingsPanelLayoutInto(
                                    std::max(0.0F, tabColumnWidth - 2.0F * inset), tabHeight});
         }
     }
+    // Where a row stands across the sheet: in its frame some reach further
+    // than the others.
+    const auto spanOf = [&](const PanelRow& row) {
+        return frame ? panelRowSpan(row, sheetWidth, s, frame->column, f) : PanelRowsSpan{innerX - layout.sheet.x, innerWidth};
+    };
+    const auto heightOf = [&](std::size_t index, float rowWidth) {
+        return static_cast<int>(index) == layout.stripRow ? 0.0F : panelRowHeight(rows[index], s, m, rowWidth);
+    };
     // The leading pinned rows, unless they would leave the rest less than
     // half of the room: a short window scrolls everything as before.
     float pinnedHeight = 0.0F;
-    while (layout.pinnedRows < rows.size() && rows[layout.pinnedRows].pinned) {
-        pinnedHeight += panelRowHeight(rows[layout.pinnedRows], s, m, innerWidth);
-        ++layout.pinnedRows;
+    for (; layout.pinnedRows < leading; ++layout.pinnedRows) {
+        pinnedHeight += heightOf(layout.pinnedRows, spanOf(rows[layout.pinnedRows]).width);
     }
-    if (pinnedHeight > std::max(0.0F, height - contentTop) * 0.5F) {
+    if (pinnedHeight > 0.0F && rows[leading - 1].toolbar) pinnedHeight += m.toolbarPad * s;
+    // The information page can begin directly below the top toolbar.
+    if (layout.stripRow >= 0 && pinnedHeight <= 0.0F && leading < rows.size() &&
+        rows[leading].kind == PanelRowKind::MediaDetail && rows[leading].mediaDetail.compactActions) {
+        contentTop = headerTop;
+        layout.note = {};
+    }
+    if (pinnedHeight > std::max(0.0F, steadyFoot - contentTop) * 0.5F) {
         layout.pinnedRows = 0;
     } else if (layout.pinnedRows > 0) {
         layout.pinned = {layout.header.x, contentTop, layout.header.width, pinnedHeight};
         contentTop += pinnedHeight;
     }
-    layout.content = {layout.header.x, contentTop, layout.header.width, std::max(0.0F, height - contentTop)};
+    layout.content = {layout.header.x, contentTop, layout.header.width, std::max(0.0F, foot - contentTop)};
+    layout.steadyHeight = std::max(0.0F, steadyFoot - contentTop);
+    layout.shown = layout.content;
+    if (frame) layout.shown.height = std::max(0.0F, std::clamp(frame->paintFoot, foot, height) - contentTop);
 
     // With cards, a row of the content but a header stands on one, inset
     // from its sides; a card opens at the first such row after a header,
@@ -2198,9 +3067,11 @@ inline void settingsPanelLayoutInto(
     bool cardOpen = false;
     for (std::size_t index = 0; index < rows.size(); ++index) {
         const bool card = onCard(index);
-        const float rowWidth = card ? std::max(0.0F, innerWidth - 2.0F * cardInset) : innerWidth;
-        const float rowHeight = panelRowHeight(rows[index], s, m, rowWidth);
-        layout.rows[index].row = {innerX + (card ? cardInset : 0.0F), 0.0F, rowWidth, rowHeight};
+        const PanelRowsSpan span = card ? PanelRowsSpan{innerX - layout.sheet.x + cardInset,
+                                                        std::max(0.0F, innerWidth - 2.0F * cardInset)}
+                                        : spanOf(rows[index]);
+        const float rowHeight = heightOf(index, span.width);
+        layout.rows[index].row = {layout.sheet.x + span.left, 0.0F, span.width, rowHeight};
         if (index < layout.pinnedRows) continue;
         if (cardOpen && closesCard(index, card)) {
             total += cardEdge + cardGap;
@@ -2212,12 +3083,12 @@ inline void settingsPanelLayoutInto(
     }
     if (cardOpen) total += cardEdge;
     layout.contentHeight = static_cast<float>(total + m.bottomPad * s);
-    layout.maxScroll = std::max(0.0F, layout.contentHeight - layout.content.height);
+    layout.maxScroll = std::max(0.0F, layout.contentHeight - layout.steadyHeight);
     const float clampedScroll = std::clamp(scroll, 0.0F, layout.maxScroll);
     layout.scroll = clampedScroll;
     if (layout.maxScroll > 0.0F) {
-        const float strip = std::min(m.pad * s, 14.0F * s);
-        layout.scrollbar = {layout.sheet.right() - strip, layout.content.y, strip, layout.content.height};
+        const float wide = kPanelScrollStrip * s;
+        layout.scrollbar = {layout.sheet.right() - wide, layout.content.y, wide, layout.content.height};
     }
 
     // Pinned rows go down their band unscrolled, the others down the content
@@ -2256,11 +3127,9 @@ inline void settingsPanelLayoutInto(
         }
         geometry.row.y = static_cast<float>(cursor);
         cursor += geometry.row.height;
-        if (row.kind == PanelRowKind::MediaDetail && layout.mediaDetailRow < 0) {
-            layout.mediaDetailRow = static_cast<int>(index);
-        }
         if (!row.contentPending) {
             panelRowParts(geometry, row, s, m);
+            if (static_cast<int>(index) == layout.stripRow) panelStripParts(geometry, row, layout, s, m);
             continue;
         }
         // A bare row: its box alone, whatever the slot held before.
@@ -2280,11 +3149,11 @@ inline void settingsPanelLayoutInto(
 
 inline PanelLayout settingsPanelLayout(
     float width, float height, float scale, const std::vector<PanelRow>& rows,
-    float scroll, float slide = 1.0F, const PanelMetrics& m = {}, float sheetWidthOverride = 0.0F,
-    float captionTop = 0.0F, int tabCount = 0, int sheetSwitches = 0) {
+    float scroll, float slide, const PanelMetrics& m, float sheetWidth,
+    float captionTop = 0.0F, int tabCount = 0, const SheetFrame* frame = nullptr) {
     PanelLayout layout;
-    settingsPanelLayoutInto(layout, width, height, scale, rows, scroll, slide, m, sheetWidthOverride, captionTop,
-                            tabCount, sheetSwitches);
+    settingsPanelLayoutInto(layout, width, height, scale, rows, scroll, slide, m, sheetWidth, captionTop,
+                            tabCount, frame);
     return layout;
 }
 
@@ -2370,6 +3239,7 @@ inline std::optional<float> panelScrollToListPlace(const PanelLayout& layout, co
 
 // Field is a TextField's box, which takes the caret on the press itself;
 // a search box's clear button is Trailing, a click like any other.
+// Switch is a tab of the sheet's faces, Tab one of the settings window's.
 // DropDown is a drop-down Choice's box, which opens its list. A band of an
 // Equalizer row is a Slider with the band in `part` and its level, from the
 // bottom up, in `fraction`.
@@ -2409,9 +3279,18 @@ inline PanelHit settingsPanelHitTest(
     float railInset = 0.0F) {
     if (!layout.sheet.contains(px, py)) return {PanelHitKind::Outside};
     if (layout.close.contains(px, py)) return {PanelHitKind::Close};
-    // A switch is hit by its index in `part`, as a tab is.
-    for (std::size_t i = 0; i < layout.sheetSwitches.size(); ++i) {
-        if (layout.sheetSwitches[i].contains(px, py)) return {PanelHitKind::Switch, -1, static_cast<int>(i)};
+    if (layout.expand.contains(px, py)) return {PanelHitKind::Switch, -1, kSheetExpand};
+    // A face's tab is hit by its index in `part`.
+    for (std::size_t i = 0; i < layout.faceTabs.size(); ++i) {
+        if (layout.faceTabs[i].contains(px, py)) return {PanelHitKind::Switch, -1, static_cast<int>(i)};
+    }
+    // The toolbar on their line; Back in the heading under it is that row's.
+    if (layout.stripRow >= 0 && static_cast<std::size_t>(layout.stripRow) < std::min(rows.size(), layout.rows.size()) &&
+        rows[static_cast<std::size_t>(layout.stripRow)].enabled) {
+        const auto& parts = layout.rows[static_cast<std::size_t>(layout.stripRow)].parts;
+        for (std::size_t part = 0; part < parts.size(); ++part) {
+            if (parts[part].contains(px, py)) return {PanelHitKind::Button, layout.stripRow, static_cast<int>(part)};
+        }
     }
     // The search box over the tabs, its clear button first.
     if (layout.searchClear.visible() && layout.searchClear.contains(px, py)) return {PanelHitKind::SearchClear};
@@ -2438,6 +3317,11 @@ inline PanelHit settingsPanelHitTest(
         if (!rows[i].enabled) return {PanelHitKind::Sheet};
         switch (rows[i].kind) {
         case PanelRowKind::Header:
+            // The Back of the toolbar under a page's heading.
+            if (rows[i].crumb && i + 1 < rows.size() && i + 1 < layout.rows.size() && rows[i + 1].leadAbove &&
+                rows[i + 1].enabled && !layout.rows[i + 1].parts.empty() && layout.rows[i + 1].parts[0].contains(px, py)) {
+                return {PanelHitKind::Button, index + 1, 0};
+            }
             // A switch's segment, as a Choice row's.
             for (std::size_t part = 0; part < geometry.parts.size(); ++part) {
                 if (geometry.parts[part].contains(px, py)) {
@@ -2744,10 +3628,8 @@ inline WindowFrameHit settingsWindowFrameHitTest(float px, float py, float width
         return WindowFrameHit::Top;
     }
     if (layout.close.contains(px, py)) return WindowFrameHit::Client;
-    if (!layout.caption.contains(px, py) && !layout.header.contains(px, py) && !layout.tabTitle.contains(px, py)) {
-        return WindowFrameHit::Client;
-    }
-    return WindowFrameHit::Caption;
+    return layout.caption.contains(px, py) || layout.header.contains(px, py) ? WindowFrameHit::Caption
+                                                                             : WindowFrameHit::Client;
 }
 
 // Where the settings window first stands, in screen pixels: `width` by

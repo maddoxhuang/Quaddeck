@@ -328,6 +328,14 @@ void App::embyRemoveDeleted(const std::string& itemId) {
     };
     for (auto& page : embyPages_) splice(page.fromDetails);
     if (embyDetails_) splice(embyDetails_->from);
+    if (fullEmby_ && fullEmbyReturn_.account == embyAccountSerial_) {
+        auto& saved = fullEmbyReturn_;
+        for (auto& page : saved.pages) splice(page.fromDetails);
+        if (saved.details && saved.details->item.id == itemId) {
+            saved.scroll = saved.details->from ? saved.details->from->scroll : saved.details->sourceScroll;
+        }
+        splice(saved.details);
+    }
     embyForEachHeldCopy([&](std::vector<emby::Item>& items, int* total) {
         const auto listed = drop(items);
         if (total) *total = std::max(0, *total - static_cast<int>(listed));

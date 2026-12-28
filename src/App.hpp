@@ -130,26 +130,41 @@ private:
     }
     void applyDpi(unsigned dpi);
     // The drawn interface (AppChrome.cpp).
-    // The tag's video number, e.g. "V1". The only video has no tag.
+    // A video's number in words, e.g. "V1".
     std::wstring paneLabel(std::size_t pane) const;
+    // What a pane plays, as its block says it: an Emby item's title, a
+    // file's name.
+    std::wstring paneName(std::size_t pane) const;
+    // Its place in the list it plays from, "(3/14)"; empty where that says
+    // nothing.
+    std::wstring panePlace(std::size_t pane) const;
     // How much of the cell's bottom the transport bar covers now, or -- with
     // `settled` -- will cover once it is fully in.
     float paneCoveredBottom(const RectF& cell, bool settled = false) const;
     // How far above a pane's bottom edge its bottom subtitle lines stand
-    // clear of the bar and of the pane's strip, as they slide and fade; or,
-    // `settled`, of each once it is more than half in, so a line libass
-    // places moves once and not with every frame.
+    // clear of the bar and of the pane's block, its label or its strip, as
+    // they slide and fade; or, `settled`, of each once it is more than half
+    // in, so a line libass places moves once and not with every frame.
     float paneSubtitleClearance(std::size_t pane, bool settled = false) const;
     float paneSkipClearance(std::size_t pane) const;
+    // A pane's Skip button while there is something to skip: what it says and
+    // where it stands. `beside`: at the height of its strip, right of it.
+    struct PaneSkipButton {
+        std::wstring caption;
+        OverlayRect rect;
+        bool beside{};
+    };
+    PaneSkipButton paneSkipButton(std::size_t pane);
     void refreshChromeGeometry(const RECT& client);
-    void measurePaneTime(std::size_t pane, const std::wstring& whole, const std::wstring& shortened,
-                         const std::wstring& waiting);
+    void measurePaneTime(std::size_t pane, const std::wstring& whole);
     OverlayHit hitTestAt(POINT local) const;
     int standingVolumeAt(POINT local) const;
     int uprightVolumeAt(POINT local) const;
+    int paneStripAt(POINT local, bool up) const;
+    int paneRailAt(POINT local) const;
     void buildOverlayScene();
     // PanelScroll drags the sheet's content; PanelScrollbar drags its thumb;
-    // SheetEdge drags the docked browser's left edge (sheetEdgeAt).
+    // SheetEdge drags the docked sheet's left edge (sheetEdgeAt).
     // LoopPoint drags an A-B loop's A or B along the rail that shows it
     // (beginLoopPointDrag): the bar's with `dragPane_` -1, else that pane's.
     enum class ControlDrag {
@@ -164,7 +179,7 @@ private:
     OverlayRect draggedRail() const;
     // The window it is in moved on the screen, to fullscreen, say: a pointer
     // at rest there has another x in the window, which is no way moved.
-    void followDraggedWindow();
+    bool followDraggedWindow();
     // How long what the dragged seek rail stands for is, 0 while not known.
     double seekDragLength() const;
     // A seek's drag keeps the time it chose when that changes, or what the
@@ -184,8 +199,8 @@ private:
     // window and in fullscreen alike, as PotPlayer's: up with the bar or the
     // sheet. In fullscreen it moves and sizes no window.
     float captionAlpha() const;
-    // How far down the caption's strip reaches. The sheet and the pane
-    // pills keep below it.
+    // How far down the caption's strip reaches. The sheet and the panes'
+    // labels and strips keep below it.
     float captionInset() const;
     // A point in the video window on the caption's strip while it is up.
     bool onCaptionStrip(POINT local) const;
@@ -223,13 +238,13 @@ private:
     // F5 and Settings in the menu: the settings window (AppSettingsWindow.cpp)
     // shown, or put away when it is up. The sheet beside it is left as it is.
     void toggleSettingsPanel();
-    // The sheet (AppPanel.cpp): the Emby browser or a folder's list, over the
-    // right of the picture. openSheet shows it for the face its caller then
-    // sets; closeSettingsPanel puts it away.
+    // The sheet (AppPanel.cpp), one of its faces (SheetFace) over the right
+    // of the picture. openSheet shows it for the face its caller then sets;
+    // closeSettingsPanel puts it away.
     void openSheet();
     void closeSettingsPanel();
-    // The sheet is the Emby browser or a folder's list in turn; each keeps
-    // its own place, left where it was when it comes back.
+    // The sheet is each of its faces in turn; each keeps its own place, left
+    // where it was when it comes back.
     float& sheetScrollSlot();
     void rememberSheetScroll();
     void restoreSheetScroll();
@@ -293,6 +308,12 @@ private:
         PaneArray<int> localHolding{};
         PaneArray<int> localPositions{};
         bool embyItemsEnabled{true};
+        // How far the video at each place on the screen has come, 0 to 1.
+        PaneArray<float> playheads{};
+        float playheadAt(int place) const {
+            return place >= 0 && static_cast<std::size_t>(place) < playheads.size()
+                ? playheads[static_cast<std::size_t>(place)] : 0.0F;
+        }
         // The place an item is marked in: played, or a folder holding one.
         int embyPlace(const std::string& id) const {
             if (const auto played = embyPlaying.find(id); played != embyPlaying.end()) return played->second;
@@ -352,35 +373,40 @@ private:
     // Explorer's file types: registered at the user's request only.
     void refreshFileTypesStatus();
     void fileTypesAction(int part);
-    // Docked only with something to browse: the sign-in page is a sheet
-    // like the settings, over the videos.
-    bool embyBrowserDocked() const;
-    // Whether the sheet's face stands docked beside the videos, a click on
-    // which does not close it: the browser's, and the subtitle browser's
-    // while there is a video to list.
+    // The sheet stands docked over the right of the videos, whichever face it
+    // shows; with nothing playing it is the whole window. Until 2026-12-26
+    // Video sets and the sign-in page lay over the videos, and a
+    // click beside them closed them.
     bool sheetDocked() const;
     float embyDockWidth(float clientWidth) const;
-    // The docked browser's left edge under `local`, a grip either side of
-    // it, while nothing lies over the sheet: dragged, it widens or narrows
-    // the sheet (setEmbyDockWidth); double-clicked, it is a quarter of the
-    // window again.
+    // The docked sheet's pole under `local`, or the picture just beside it,
+    // while nothing lies over the sheet: dragged, it widens or narrows the
+    // sheet (setEmbyDockWidth); double-clicked, it is a quarter of the window
+    // again.
     bool sheetEdgeAt(POINT local) const;
+    // A tab of the sheet or the key that hides it under `local`: in the
+    // caption's strip they are its own, not what the window is dragged by.
+    bool sheetKeyAt(POINT local) const;
+    // The place on the screen of the video the sheet is for, where a choice in
+    // it plays: its number and its colour are the sheet's. With nothing
+    // playing, the first.
+    int sheetPosition() const;
+    // The sheet's frame for a window this high.
+    SheetFrame sheetFrame(float clientHeight);
     // The sheet `width` device pixels wide, kept in 96-DPI units for the
     // settings; 0 for a quarter of the window. The list keeps its place
     // (holdListEntry).
     void setEmbyDockWidth(float width);
-    // The browser's list stands on cards: a list, not tiles, of an Emby page
-    // or a folder.
-    bool browserListOnCards() const;
-    // How many the Emby page lists, as the sheet's title says it; empty for
-    // the home page, a search, an information page and the sign-in page.
+    // How many the Emby page lists, as its heading says it beside its name;
+    // empty for the home page, a search, an information page and the sign-in page.
     std::wstring embyListCountText() const;
-    // What the sheet's title says, small, beside "Emby": that count, or on
+    // What the browser has said beside the sheet's number: that count, or on
     // the home page who is signed in and where (embyAccountText).
     std::wstring embyTitleNote() const;
-    // The width the transport bar spans: the client, or what the docked
-    // browser leaves uncovered, so its buttons stay reachable. The video
-    // itself is never shrunk: the browser lies over its right part.
+    // How much of the client's width the docked sheet leaves uncovered: what a
+    // video's strip and the floating bar keep to. The bar along the bottom has
+    // the whole width, the sheet standing on it, and the video itself is never
+    // shrunk: the sheet lies over its right part.
     float videoAreaWidth(float clientWidth) const;
     // The rows of the sheet for a client this wide: the browser's grid
     // takes as many tiles per line as fit. Given `runs`, a browser list's
@@ -449,13 +475,16 @@ private:
     // beneath; the fade (settingsAlpha_) is for the painting alone.
     bool sheetTakesPointer() const;
     PanelHit panelHitAt(POINT local) const;
+    // What of the bar along the bottom reaches over the sheet standing on it:
+    // the rail's handle, and a volume upright on its speaker.
+    bool barOverSheetAt(POINT local) const;
     void scrollSettingsPanel(int wheelDelta);
     // A slider of the sheet's row `rowIndex`, or of a row of either, at
     // `fraction` of its rail.
     void applyPanelSlider(int rowIndex, float fraction);
     // `part` is the band of an Equalizer row.
     void applyPanelSlider(const PanelRow& row, float fraction, int part = -1);
-    // A hit on the sheet: its close, a switch, or one of its rows, which
+    // A hit on the sheet: the key that hides it, a tab, or one of its rows, which
     // activatePanelRow (below) acts on.
     void activatePanelHit(const PanelHit& hit);
     // The control a hit on these rows is, when its clicks add up (see
@@ -682,7 +711,7 @@ private:
     // box's own menu needs; any other menu takes it.
     void openPanelMenuAt(PanelMenu menu, POINT local, std::function<void(unsigned)> choose, bool keepTyping = false);
     // What a menu over the picture hangs from: a bar button (a BarItem), a
-    // pane's tag, a button on a pane's strip (`chip` of `chipPane`), or
+    // pane's number, a button on a pane's strip (`chip` of `chipPane`), or
     // else a point of the client -- a right-click's.
     struct WindowMenuAnchor {
         POINT point{};
@@ -691,11 +720,11 @@ private:
         int chipPane{-1};
         int chip{-1};
     };
-    // A menu over the picture -- its right-click and a pane's tag, the
+    // A menu over the picture -- its right-click and a pane's number, the
     // Subtitles menu of a strip's or the bar's subtitle button, the bar's
     // arrangement menu -- drawn in the window under the caption's strip, not
     // in the sheet, with the shorter lines of PanelMenuMetrics::compact. It
-    // hangs from a bar button, a tag or a strip's button, followed as they
+    // hangs from a bar button, a number or a strip's button, followed as they
     // move and closed when they go, or at a point.
     // Otherwise it is the sheet's drop-down: not modal, `choose` later or
     // not at all. A menu about one pane's video is lit in that video's
@@ -740,7 +769,7 @@ private:
     // The deepest open card a point is on: 0 the menu, k its k-th
     // submenu; -1 off them all.
     int panelMenuCardAt(POINT local) const;
-    // A menu over the picture keeps its button lit: the bar's, a pill.
+    // A menu over the picture keeps its button lit: the bar's, a pane's number.
     OverlayHit panelMenuAnchorHit() const;
     // The sync panel (syncPanelLayout) over the Sync key of the bar or the
     // capsule: the seek bars' mode, each video's offset and repeat, all
@@ -749,6 +778,9 @@ private:
     // the background closes it, as they do a menu. The wheel on a video's
     // row steps its offset a tenth of a second a notch.
     void toggleSyncPanel();
+    void showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anchor);
+    void chooseVideoTarget(bool skipping);
+    void updateRowVolume(POINT local);
     void closeSyncPanel();
     // Each frame and on opening: over its key, a row for each video by its
     // place on the screen; it closes when its key has gone.
@@ -759,15 +791,15 @@ private:
     bool syncPanelWheel(POINT local, int wheelDelta);
     void activateSyncPanel(const SyncPanelHit& hit);
     void selectSettingsTab(SettingsTab tab);
-    // The sheet header's switches in their order, each what it leads to; a
-    // press on the `part`-th shows that. Emby is shown as Ctrl+E shows it
-    // (the sign-in page when signed out).
-    std::vector<SheetFace> sheetSwitches() const;
+    // The face the sheet shows, and a press on the `part`-th tab of its header
+    // (kSheetFaces). Emby is shown as Ctrl+E shows it (the sign-in page when
+    // signed out).
+    SheetFace shownSheetFace() const;
     void switchSheet(int part);
     void showSheetFace(SheetFace face);
     // What a browser's list is laid out for: the sheet's width, its
-    // content's height, the display scale and the view its entries are
-    // drawn in.
+    // content's height with the bar up, the display scale and the view its
+    // entries are drawn in.
     struct ListShape {
         float width{};
         float height{};
@@ -984,6 +1016,8 @@ private:
         PaneArray<std::wstring> paths;
         PaneArray<std::uint64_t> mediaSerials{};
     };
+    // What Explorer's chooser covered, put back as it goes (AppLocal.cpp).
+    void leaveExternalChooser(const LocalPendingPlay& pending);
     // A details page is layered over an unchanged browser list. Its own
     // requests cannot replace the source list or a playlist already playing.
     struct EmbyDetails {
@@ -1447,6 +1481,14 @@ private:
         };
         if (embyDetails_) chain(embyDetails_->from.get());
         for (auto& page : embyPages_) chain(page.fromDetails.get());
+        // Returning from a full-window visit is another way to go Back.
+        if (fullEmby_ && fullEmbyReturn_.account == embyAccountSerial_) {
+            chain(fullEmbyReturn_.details.get());
+            for (auto& page : fullEmbyReturn_.pages) {
+                if (page.kept) list(page.kept->items, &page.kept->total);
+                chain(page.fromDetails.get());
+            }
+        }
     }
     // Asks for Next up and for what each library took in last, once the
     // home page's libraries have come; a reply fills its shelf by key. An
@@ -1481,6 +1523,8 @@ private:
     void embyClearImageCache();
     void embyAccountAction(int part);
     void embyNavigate(int part);
+    // The menu of the home page's account: Sign out.
+    void embyShowAccountMenu();
     // PotPlayer's habit: while an Emby item plays, the pointer at the
     // window's right edge brings the browser up, docked, and it goes again
     // once the pointer has left it for a moment. Called every hover update.
@@ -1526,6 +1570,13 @@ private:
     // An episode of the season shown: 0 plays it where it was left, 1 from
     // its beginning, 2 adds it where it was left, 3 from its beginning.
     void embyDetailEpisodeAction(int index, int action);
+    // The episode a series' page plays from its large button: of those listed
+    // the first one started, else the first not watched. -1 for none.
+    int embyDetailNextEpisode() const;
+    // Its number on that page: "E3", or "S2E3" where nothing else there says
+    // the season. And the name of the page the page's Back goes to.
+    std::wstring embyDetailEpisodeNumber(const emby::Item& episode) const;
+    std::wstring embyDetailBackName() const;
     // The lists under the title (AppEmbyDetails.cpp): asked beside it, and
     // again alone for a page returned to before they had come.
     void embyRequestDetailLists();
@@ -1684,6 +1735,9 @@ private:
     void cancelVideoSetRename();
     void embyFailure(const EmbyClient::Response& response);
     void embyOpenBrowser();
+    // Expanded from the Emby tab, or opened on Home by the transport bar.
+    void openFullEmby(bool expand);
+    void returnFromFullEmby();
     void embyGoHome();
     // Every item the account marked as a favorite, from every library, as
     // one list that plays and pages like a library's.
@@ -1821,7 +1875,15 @@ private:
                       bool selectTarget = true);
     // `listed` is the param of the list's row or tile it was chosen on.
     void embyRequestPlay(const emby::Item& item, const emby::PlaybackQueue& queue,
-                         bool add = false, bool fromBeginning = false, std::optional<int> listed = std::nullopt);
+                         bool add = false, bool fromBeginning = false, std::optional<int> listed = std::nullopt,
+                         bool destinationChosen = false);
+    void embyChooseDestination(const emby::Item& item, const emby::PlaybackQueue& queue, bool fromBeginning);
+    struct EmbyProgress {
+        float fraction{};
+        std::wstring left;
+        bool live{};
+    };
+    EmbyProgress embyProgress(const emby::Item& item, const ListRowMarks& marks) const;
     void embyAddItem(int param);
     std::size_t embyPlaybackTarget() const;
     void embySelectTarget(std::size_t pane);
@@ -2034,8 +2096,6 @@ private:
     // The video it lists: the selected one, which a click on another
     // changes; -1 without any.
     int subtitleBrowserPane() const;
-    // After the title: which video, among several.
-    std::wstring subtitleBrowserTitleNote() const;
     // Every frame before the rows are built: the list as the subtitle is
     // now, and the time in it.
     void refreshSubtitleBrowser();
@@ -2360,7 +2420,7 @@ private:
     // Where they begin along a rail of that video's own time, as shares of
     // its length; the first, at the rail's start, is not marked.
     std::vector<float> paneChapterMarks(std::size_t pane, double duration) const;
-    // What a rail's bubble adds for a time of that video: the chapter
+    // What a rail's block adds for a time of that video: the chapter
     // there, after a dot; empty for none.
     std::wstring paneChapterNote(std::size_t pane, double seconds) const;
     // The pane menu's Chapters: each with its time, the one playing marked.
@@ -2423,20 +2483,21 @@ private:
     // A click on a time, the bar's or a strip's: every one shows the time
     // left instead of the length, or the length again.
     void toggleRemainingTime();
-    // The time a seek's drag is at, for the bubble over the rail: in tenths
+    // The time a seek's drag is at, for the block over the rail: in tenths
     // once it has been pulled up and a pixel of the rail is worth less than
     // a second as it is dragged now.
     std::wstring draggedTimeText(double target, double duration, const OverlayRect& rail, float inset) const;
-    // The step it is in, for the bubble, in the place of a chapter's name:
+    // The step it is in, for the block, in the place of a chapter's name:
     // "  ·  Fine 1/4", or without the word where it is short of room. Empty
     // at the rail.
     std::wstring fineSeekNote(bool shortened = false) const;
-    float smallTextWidth(const std::wstring& text);
-    // A pane less what a docked browser covers of it.
+    // The width of what the block over a rail says.
+    float railTextWidth(const std::wstring& text);
+    // A pane less what the docked sheet covers of it.
     OverlayRect uncoveredCell(std::size_t pane) const;
-    // Where the bubble saying `text` and the picture there, `pictureAspect`
-    // its shape and none without one, stand over a pane's own rail at `x`
-    // this frame.
+    // Where the block saying `text` over the picture there, `pictureAspect`
+    // its shape and none without one, stands on a pane's strip at `x` of
+    // its rail this frame.
     RailBlockLayout layOutRailBlock(std::size_t pane, float x, const std::wstring& text,
                                     std::optional<float> pictureAspect);
     // The picture over a rail for a pane's video at `seconds` of its own,
@@ -2766,6 +2827,16 @@ private:
     std::unordered_map<std::string, std::vector<std::string>> embyPlayingAncestors_;
     std::set<std::string> embyPlayingAncestorsAsking_;
     bool embyBrowserOpen_{};
+    bool fullEmby_{};
+    struct FullEmbyReturn {
+        bool sheet{}, controls{}, expanded{}, edge{};
+        SheetFace face{};
+        float scroll{};
+        std::uint64_t account{};
+        std::vector<EmbyPage> pages;
+        std::shared_ptr<EmbyDetails> details;
+    };
+    FullEmbyReturn fullEmbyReturn_;
     std::vector<EmbyPage> embyPages_;
     // Explicit picture clicks choose a playback destination, never hover or
     // audio selection. Queues live with each EmbyPane and follow its media.
@@ -3303,24 +3374,29 @@ private:
     std::wstring windowTitle_{L"QuadDeck"};
     PaneArray<PaneChromeLayout> paneChrome_{};
     PaneArray<RectF> chromeCells_{};
-    PaneArray<std::wstring> pillLabels_{};
-    PaneArray<float> pillWidths_{-1.0F, -1.0F, -1.0F, -1.0F, -1.0F};
-    // The widths of each pane's longest time text, whole and short, and of
-    // the word a waiting video puts before it, as the scene last measured
-    // them: the room the time takes on a capsule and on a narrow row
-    // (measurePaneTime).
+    // Where each video stands in the list it plays from, in brackets, as the
+    // title last found it (updateTitle: a long list is not walked every
+    // frame), and the video that was.
+    struct PanePlace {
+        std::wstring path;
+        std::wstring text;
+    };
+    PaneArray<PanePlace> panePlaces_{};
+    // The widths of each pane's longest time, of the length after it and of
+    // the time left, as the scene last measured them: the room they take on
+    // its label and its strip (measurePaneTime).
     PaneArray<float> timeTextWidths_{};
+    PaneArray<float> lengthTextWidths_{};
     PaneArray<float> timeShortTextWidths_{};
-    PaneArray<float> timeWaitTextWidths_{};
-    // A pane's tag fades with paneChromeAlpha_, the rest of its strip --
-    // rail, buttons, time -- with paneTimelineAlpha_.
+    // A pane's label fades with paneChromeAlpha_, its strip with
+    // paneTimelineAlpha_ (paneBlockLook).
     PaneArray<float> paneChromeAlpha_{};
     PaneArray<bool> paneChromeWanted_{};
     PaneArray<float> paneTimelineAlpha_{};
     PaneArray<bool> paneTimelineWanted_{};
     bool volumeOpen_{};
-    // The pane whose volume rail is unfolded beside its speaker, or stands
-    // on it, -1 none.
+    // The pane whose volume is asked for, and stands on its speaker where it
+    // is not beside it; -1 none.
     int paneVolumeOpen_{-1};
     int hotBarItem_{-1};
     int pressedBarItem_{-1};
@@ -3336,11 +3412,12 @@ private:
     int hotSkipPane_{-1};
     int pressedSkipPane_{-1};
     int hotRailPane_{-1};
-    // The pane whose rail had its bubble shown last frame, -1 for none, and
-    // how far that had come up over the "All" capsule (railBlockLayout).
+    // The pane whose rail had its block shown last frame, -1 for none, and
+    // how far that had come up over the floating bar (railBlockLayout).
     int railBlockPane_{-1};
     float railBlockReached_{};
     int hotVolumePane_{-1};
+    int hotTimePane_{-1};
     bool seekHot_{};
     ULONGLONG hotSince_{};
     std::wstring tooltipText_;
@@ -3378,13 +3455,15 @@ private:
     // The deck's time against a video opened on it.
     RailClock deckClock(std::size_t pane) const;
     // A loop point's drag: which point (0 A, 1 B), whose loop it took (-1
-    // the shared time's), how far from the point's mark the pointer took
-    // it, and whether it has moved since. The point under the pointer on
+    // the shared time's), how far from the point the pointer took it and at
+    // which x -- anew where the rail moved from under it -- whether it has
+    // moved since then, and whether at all. The point under the pointer on
     // the bar's rail and on a pane's (`hotRailPane_`), -1 for none.
     int loopDragPoint_{-1};
     int loopDragOwner_{-1};
     float loopDragGrab_{};
-    int loopDragPressX_{};
+    int loopDragTakenX_{};
+    bool loopDragOff_{};
     bool loopDragMoved_{};
     // What its share is of and, where that is the deck's time and the loop a
     // video's own, how they stand to each other; the rail and the share it
@@ -3407,6 +3486,11 @@ private:
     // are the settings' from when they were its first face.
     bool settingsOpen_{};
     float settingsAlpha_{};
+    // Explorer's chooser stood over a shut sheet and is gone: until the sheet
+    // has faded out, or is opened again, it is painted as the chooser stood
+    // and no rows are built for it.
+    bool chooserFading_{};
+    bool chooserFades() const { return chooserFading_ && !settingsOpen_; }
     float settingsScroll_{};
     // The sheet's rows, laid out in panelLayout_. A browser list's rows
     // (panelRuns_) stay from frame to frame while the list keeps its shape;
@@ -3462,7 +3546,7 @@ private:
     std::wstring pressedPanelCaption_;
     // The menu that is open, the sheet's drop-down or one over the picture:
     // its items, what it hangs from -- the row and box of the sheet
-    // (SettingId::None at a point), or a bar button, a pane's pill or a
+    // (SettingId::None at a point), or a bar button, a pane's number or a
     // point of the window -- what a choice does, where it stands, and the
     // item under the pointer or the keyboard and pressed.
     struct OpenPanelMenu {
@@ -3539,6 +3623,7 @@ private:
         SyncPanelHit hot{};
         SyncPanelHit pressed{};
         bool pressing{};
+        PaneVideo pressedVideo;
         ULONGLONG openedAt{};
     };
     std::optional<OpenSyncPanel> syncPanel_;

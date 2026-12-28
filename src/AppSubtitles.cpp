@@ -949,7 +949,7 @@ std::shared_ptr<const SubtitleBitmap> App::renderAssSubtitles(std::size_t pane, 
     // libass raises the bottom lines by a share of the height between their
     // place and the top of the frame.
     double raise = static_cast<double>(subtitleSettings_.position) * 100.0;
-    // Clear of the transport bar and of the pane's strip while they are up,
+    // Clear of the transport bar and of the pane's label or strip while up,
     // as far as they reach into the frame -- at once when each is half in,
     // not with every frame of its slide or fade, for each change of the line
     // position empties libass's caches.

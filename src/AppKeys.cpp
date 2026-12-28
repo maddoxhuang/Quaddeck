@@ -55,6 +55,8 @@ bool App::runShortcut(WPARAM key, LPARAM lParam, bool alt) {
 }
 
 void App::runKeyAction(KeyAction action) {
+    if (fullEmby_ && (action == KeyAction::VideoSets || action == KeyAction::AddVideoSet ||
+                      action == KeyAction::SubtitleBrowser)) returnFromFullEmby();
     switch (action) {
     case KeyAction::PlayPause: togglePlayback(); break;
     case KeyAction::Restart:
@@ -196,7 +198,9 @@ void App::runKeyAction(KeyAction action) {
         break;
     case KeyAction::Fullscreen: toggleFullscreen(); break;
     case KeyAction::Back:
-        if (settingsOpen_) closeSettingsPanel();
+        if (fullEmby_ && embyPendingPlay_) embyCancelReplacement();
+        else if (fullEmby_) returnFromFullEmby();
+        else if (settingsOpen_) closeSettingsPanel();
         else if (soloPane_ >= 0) { soloPane_ = -1; soloAudioFollow(); layoutHoverControls(); }
         else if (fullscreen_) toggleFullscreen();
         break;

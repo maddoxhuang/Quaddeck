@@ -62,9 +62,12 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
     // What a pane is doing is a switch, as the sheet shows it; the rest are
     // commands, and the choices of several a submenu each.
     PanelMenu menu;
-    if (pane >= 0 && pane < static_cast<int>(kMaxPanes)) {
+    const bool overVideo = pane >= 0 && pane < static_cast<int>(kMaxPanes);
+    const bool group = severalPanesLoaded();
+    if (overVideo) {
         const std::size_t index = static_cast<std::size_t>(pane);
         const bool loaded = paneLogicallyLoaded(index);
+        if (loaded) menu.heading(paneName(index), group ? static_cast<int>(positionForPane(index)) : -1);
         menu.option(CmdOpenPane, loaded ? L"Replace video..." : L"Open video...");
         menu.option(CmdOpenEmby, L"Open from Emby...", false, shortcut(KeyAction::Emby));
         // While a video set plays, they step from set to set.
@@ -73,31 +76,31 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
                     shortcut(KeyAction::PreviousFile), loaded);
         menu.option(CmdNextFile, sets ? L"Next video set" : L"Next file in folder", false,
                     shortcut(KeyAction::NextFile), loaded);
-        menu.option(CmdClosePane, L"Close video", false, {}, loaded);
         appendEmbyFavoriteMenu(menu, index);
         appendEmbyDeleteMenu(menu, index);
+        menu.separator();
         const bool onlyVideo = singleLoadedPane() == pane;
-        menu.check(CmdTogglePaneRepeat,
-                   onlyVideo ? L"Repeat this video"
-                       : !paneRepeatFlagInForce(paneOrigins(), index, seekMode_)
-                       ? L"Repeat this video (not beside F6 or Emby videos)"
-                       : linkedBrowserSeekBars() ? L"Repeat this video (with the others, Linked)"
-                       : L"Repeat this video (Independent mode)",
+        menu.check(CmdTogglePaneRepeat, onlyVideo ? L"Repeat this video"
+                       : !paneRepeatFlagInForce(paneOrigins(), index, seekMode_) ? L"Repeat (inactive in this mix)"
+                       : linkedBrowserSeekBars() ? L"Repeat with linked videos" : L"Repeat this video",
                    onlyVideo ? playOrder_ == PlayOrder::RepeatOne : sourceAutoRepeat_[index], {}, loaded);
-        if (severalPanesLoaded()) {
+        if (group) {
             menu.check(CmdToggleSolo, L"Solo this video", soloPane_ == pane,
                        shortcut(soloKeyAction(positionForPane(index))), loaded);
         }
-        menu.separator();
-
         PanelMenu speed;
+        std::wstring currentSpeed;
         const auto speedItem = [&](unsigned id, double value, const wchar_t* text) {
-            speed.option(id, text, std::abs(playbackRates_[index] - value) < 0.001);
+            const bool selected = std::abs(playbackRates_[index] - value) < 0.001;
+            speed.option(id, text, selected);
+            if (selected) currentSpeed = text;
         };
-        speedItem(CmdSpeed025, 0.25, L"0.25x"); speedItem(CmdSpeed050, 0.5, L"0.5x");
-        speedItem(CmdSpeed100, 1.0, L"1.0x"); speedItem(CmdSpeed150, 1.5, L"1.5x");
-        speedItem(CmdSpeed200, 2.0, L"2.0x");
-        menu.submenu(L"Playback speed", std::move(speed));
+        speedItem(CmdSpeed025, 0.25, L"0.25×");
+        speedItem(CmdSpeed050, 0.5, L"0.5×");
+        speedItem(CmdSpeed100, 1.0, L"1.0×");
+        speedItem(CmdSpeed150, 1.5, L"1.5×");
+        speedItem(CmdSpeed200, 2.0, L"2.0×");
+        menu.submenu(L"Playback speed", std::move(speed), true, std::move(currentSpeed));
 
         // The view this video is drawn with now: the one of a video alone
         // while it is alone in the window, else its own among the others.
@@ -154,26 +157,30 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
         // set on the picture, and is silent. The switch is in the card, so the
         // line that opens it says why.
         menu.submenu(muted ? L"More for this video  (muted)" : L"More for this video", std::move(more));
+        menu.option(CmdClosePane, L"Close video", false, {}, loaded);
         menu.separator();
     }
 
-    const bool group = severalPanesLoaded();
-    menu.option(CmdPlayPause, group ? (playbackIntended() ? L"Pause all" : L"Play all")
+    // Over a video, keep its own controls nearest. Elsewhere there is no
+    // video section, so the player commands stay on the first level.
+    PanelMenu player;
+    PanelMenu& global = overVideo ? player : menu;
+    global.option(CmdPlayPause, group ? (playbackIntended() ? L"Pause all" : L"Play all")
                                     : (playbackIntended() ? L"Pause" : L"Play"), false, shortcut(KeyAction::PlayPause));
-    menu.option(CmdStop, group ? L"Stop all" : L"Stop");
-    menu.check(CmdMute, group ? L"Mute all" : L"Mute", audio_.muted(), shortcut(KeyAction::Mute));
+    global.option(CmdStop, group ? L"Stop all" : L"Stop");
+    global.check(CmdMute, group ? L"Mute all" : L"Mute", audio_.muted(), shortcut(KeyAction::Mute));
     PanelMenu audio;
     appendAudioMenu(audio);
-    menu.submenu(L"Audio", std::move(audio));
+    global.submenu(L"Audio", std::move(audio));
     PanelMenu video;
     appendVideoMenu(video);
-    menu.submenu(L"Video", std::move(video));
+    global.submenu(L"Video", std::move(video));
     PanelMenu order;
     for (const PlayOrder value : kEndOrders) {
         order.option(CmdPlayOrderFirst + static_cast<unsigned>(value), playOrderName(value), playOrder_ == value);
     }
     order.separator().check(CmdLoopList, L"Loop the list", loopList_);
-    menu.submenu(L"When a video ends", std::move(order));
+    global.submenu(L"When a video ends", std::move(order));
     // The loop over the time the videos share: none among F6 and Emby
     // videos, where each has its own above and the keys are its.
     const bool sharedTime = !perPaneTimelines();
@@ -185,8 +192,8 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
         .check(CmdMasterLoopToggle, L"Enable master A-B loop", masterLoopEnabled_, loopKey(KeyAction::LoopToggle),
                loopArmed(masterLoopA_, masterLoopB_, duration_))
         .option(CmdMasterLoopClear, L"Clear master loop");
-    menu.submenu(L"Master A-B loop", std::move(masterLoop), sharedTime);
-    if (severalPanesLoaded()) {
+    global.submenu(L"Master A-B loop", std::move(masterLoop), sharedTime);
+    if (group) {
         // The two states changed while watching several videos. The other
         // states -- decoder, shader, presets -- stay in the sheet.
         PanelMenu arrangement;
@@ -199,28 +206,33 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
             // Only here: the bar's own arrangement menu is about no one video.
             arrangement.separator().check(CmdToggleExpanded, L"Make this video the focus", expandedPane_ == pane);
         }
-        menu.submenu(L"Arrangement", std::move(arrangement));
+        global.submenu(L"Arrangement", std::move(arrangement));
         PanelMenu seekBars;
         appendSeekModeMenu(seekBars);
-        menu.submenu(L"Seek bars", std::move(seekBars));
+        global.submenu(L"Seek bars", std::move(seekBars));
     }
-    menu.separator();
+    global.separator();
 
     // Away from any pane, the whole empty window too: a file, as O, and
     // Emby. Over a pane its own section opens them, into that pane.
-    if (pane < 0) {
+    if (!overVideo) {
         menu.option(CmdOpenFiles, L"Open file...", false, shortcut(KeyAction::OpenFiles));
         menu.option(CmdOpenEmby, L"Open from Emby...", false, shortcut(KeyAction::Emby));
+        menu.option(CmdVideoSets, L"Video sets", false, shortcut(KeyAction::VideoSets));
     }
-    menu.option(CmdVideoSets, L"Video sets", false, shortcut(KeyAction::VideoSets));
-    menu.option(CmdAddVideoSet, L"Add to video sets", false, shortcut(KeyAction::AddVideoSet), anyPaneLoaded());
-    menu.separator();
+    global.option(CmdAddVideoSet, L"Add to video sets", false, shortcut(KeyAction::AddVideoSet), anyPaneLoaded());
+    if (overVideo) {
+        menu.submenu(L"Player", std::move(player));
+        menu.option(CmdVideoSets, L"Video sets", false, shortcut(KeyAction::VideoSets));
+    } else {
+        menu.separator();
+    }
     menu.check(CmdFullscreen, L"Fullscreen", fullscreen_, shortcut(KeyAction::Fullscreen));
     menu.option(CmdSettings, L"Settings...", false, shortcut(KeyAction::Settings));
     // The pane's lists as they were listed go with the menu, for its command,
     // and the video it is about.
     PaneMenuSnapshot listed = takePaneMenuSnapshot();
-    if (pane >= 0) listed.video = paneVideo(static_cast<std::size_t>(pane));
+    if (overVideo) listed.video = paneVideo(static_cast<std::size_t>(pane));
     openWindowMenu(std::move(menu), anchor,
                    [this, snapshot = std::move(listed), pane](unsigned command) {
                        runPaneMenuCommand(snapshot, command, pane);
