@@ -166,6 +166,7 @@ inline bool subtitlePieceIsLow(const SubtitlePiece& piece, const OverlayRect& ce
 
 struct OverlayPanelScene {
     float alpha{};
+    std::uint32_t tileTimeMs{};
     std::wstring title{L"Settings"};
     // Small and dim beside the sheet's number: how many the face holds
     // ("4 sets"), whose server it is; empty for none.
@@ -673,7 +674,9 @@ private:
                    float fade, float strength, float scale);
     void drawTile(const PanelRow& row, std::size_t part, const OverlayRect& box, const OverlayRect& add, bool hot,
                   bool pressed, bool addHot, bool addPressed, float fade, float strength, float scale,
-                  const ThumbnailCache* cache);
+                  const ThumbnailCache* cache, std::uint32_t tileTimeMs);
+    void drawTileTitle(const std::wstring& title, OverlayTextStyle style, const OverlayRect& box,
+                       D2D1_COLOR_F color, float scale, std::uint32_t now);
     void entryGround(const OverlayRect& box, int playing, float progress, bool hot, bool pressed, float alpha, float scale);
     void addKey(const OverlayRect& box, int playing, bool hot, bool pressed, float alpha, float scale);
     void drawEqualizer(const PanelRow& row, const PanelRowGeometry& geometry, int hotPart, int dragPart,
@@ -804,8 +807,11 @@ private:
     };
     struct CachedTextWidth {
         float width{};
+        std::uint32_t scrollStartMs{};
         std::uint64_t used{};
+        std::uint64_t scrollFrame{};
     };
+    CachedTextWidth* cachedTextWidth(const std::wstring& value, OverlayTextStyle style, float scale);
     std::unordered_map<TextLayoutKey, CachedTextLayout, TextLayoutKeyHash> textLayouts_;
     std::unordered_map<TextWidthKey, CachedTextWidth, TextWidthKeyHash> textWidths_;
     // Each pane's libass picture as bitmaps, one a piece, made again only

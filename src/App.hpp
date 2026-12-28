@@ -1873,6 +1873,7 @@ private:
         float fraction{};
         std::wstring left;
         bool live{};
+        double duration{};
     };
     EmbyProgress embyProgress(const emby::Item& item, const ListRowMarks& marks) const;
     void embyAddItem(int param);

@@ -202,7 +202,7 @@ App::EmbyProgress App::embyProgress(const emby::Item& item, const ListRowMarks& 
         const double elapsed = std::floor(length * fraction + 0.0001);
         left = formatTime(std::max(0.0, std::floor(length) - elapsed)) + L" left";
     }
-    return {fraction, std::move(left), true};
+    return {fraction, std::move(left), true, length};
 }
 
 // What a tile shows of `entry`, its picture asked for `imageWidth` wide: the
@@ -212,11 +212,11 @@ PanelTile App::embyItemTile(const emby::Item& entry, int imageWidth, const ListR
     tile.playing = marks.embyPlace(entry.id);
     tile.addAvailable = tile.playing < 0 && emby::isPlayableVideo(entry);
     tile.key = emby::imageKey(entry, imageWidth);
-    tile.badge = tileBadge(entry);
     tile.number = itemNumber(entry, false);
     tile.entry = entryKind(entry);
     // Playing, its playhead; what the server last heard of it says less.
     auto progress = embyProgress(entry, marks);
+    tile.badge = progress.duration > 0.0 ? formatTime(progress.duration) : tileBadge(entry);
     tile.progress = progress.fraction;
     tile.left = std::move(progress.left);
     tile.watched = entry.played;

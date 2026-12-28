@@ -1513,6 +1513,7 @@ void App::buildOverlayScene() {
 
     OverlayPanelScene& panel = scene.panel;
     panel.alpha = settingsAlpha_;
+    panel.tileTimeMs = static_cast<std::uint32_t>(lastRenderTick_);
     const SheetFace face = shownSheetFace();
     panel.title = sheetFaceName(face);
     panel.position = sheetPosition();

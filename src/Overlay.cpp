@@ -518,23 +518,27 @@ void Overlay::deckRuns(IDWriteTextLayout* layout, OverlayTextStyle style, const 
 }
 
 float Overlay::measureText(const std::wstring& value, OverlayTextStyle style, float scale) {
-    if (!ensureFormats(scale) || value.empty()) return 0.0F;
+    const auto* measured = cachedTextWidth(value, style, scale);
+    return measured ? measured->width : 0.0F;
+}
+
+Overlay::CachedTextWidth* Overlay::cachedTextWidth(const std::wstring& value, OverlayTextStyle style, float scale) {
+    if (!ensureFormats(scale) || value.empty()) return nullptr;
     TextWidthKey key{value, style};
     if (const auto found = textWidths_.find(key); found != textWidths_.end()) {
         found->second.used = frame_;
-        return found->second.width;
+        return &found->second;
     }
     Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
     if (FAILED(dwrite_->CreateTextLayout(value.c_str(), static_cast<UINT32>(value.size()),
                                          format(style), 4096.0F, 256.0F, &layout))) {
-        return 0.0F;
+        return nullptr;
     }
     deckRuns(layout.Get(), style, value);
     DWRITE_TEXT_METRICS metrics{};
-    if (FAILED(layout->GetMetrics(&metrics))) return 0.0F;
+    if (FAILED(layout->GetMetrics(&metrics))) return nullptr;
     const float width = std::ceil(metrics.widthIncludingTrailingWhitespace);
-    textWidths_.emplace(std::move(key), CachedTextWidth{width, frame_});
-    return width;
+    return &textWidths_.emplace(std::move(key), CachedTextWidth{width, 0, frame_}).first->second;
 }
 
 float Overlay::measureRailWords(const std::wstring& words, float scale) {
@@ -3447,7 +3451,8 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                 drawTile(row, part, geometry.parts[part], part < geometry.addParts.size() ? geometry.addParts[part] : OverlayRect{},
                          at && (panel.hotKind == PanelHitKind::Tile || panel.hotKind == PanelHitKind::Add),
                          down && panel.pressedKind == PanelHitKind::Tile, at && panel.hotKind == PanelHitKind::Add,
-                         down && panel.pressedKind == PanelHitKind::Add, alpha, strength, s, panel.thumbnails);
+                         down && panel.pressedKind == PanelHitKind::Add, alpha, strength, s, panel.thumbnails,
+                         panel.tileTimeMs);
             }
             break;
         case PanelRowKind::Shortcut: {
@@ -4072,9 +4077,34 @@ void Overlay::drawEqualizer(const PanelRow& row, const PanelRowGeometry& geometr
     }
 }
 
+void Overlay::drawTileTitle(const std::wstring& title, OverlayTextStyle style, const OverlayRect& box,
+                            D2D1_COLOR_F color, float scale, std::uint32_t now) {
+    if (title.empty() || !box.visible()) return;
+    auto* measured = cachedTextWidth(title, style, scale);
+    if (!measured || measured->width <= box.width) {
+        text(title, style, box, color, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        return;
+    }
+
+    // Keep the full layout still in the cache and move its origin under the
+    // clip. A title coming into view gets a pause at each end of the pass.
+    if (!measured->scrollFrame || frame_ - measured->scrollFrame > 1) measured->scrollStartMs = now;
+    measured->scrollFrame = frame_;
+    const float width = measured->width;
+    constexpr double pause = 1.2;
+    const double speed = 26.0 * scale;
+    const double travel = (width - box.width) / speed;
+    const double elapsed = static_cast<double>(now - measured->scrollStartMs) / 1000.0;
+    const double phase = std::fmod(elapsed, travel + 2 * pause);
+    const float offset = static_cast<float>(std::clamp(phase - pause, 0.0, travel) * speed);
+    context_->PushAxisAlignedClip(toRect(box), D2D1_ANTIALIAS_MODE_ALIASED);
+    text(title, style, {box.x - offset, box.y, width, box.height}, color, DWRITE_TEXT_ALIGNMENT_LEADING);
+    context_->PopAxisAlignedClip();
+}
+
 void Overlay::drawTile(const PanelRow& row, std::size_t part, const OverlayRect& box, const OverlayRect& add, bool hot,
                        bool pressed, bool addHot, bool addPressed, float fade, float strength, float s,
-                       const ThumbnailCache* cache) {
+                       const ThumbnailCache* cache, std::uint32_t tileTimeMs) {
     const float alpha = fade * strength;
     // What the tile shows, once the row's content is filled.
     const PanelTile none;
@@ -4164,15 +4194,29 @@ void Overlay::drawTile(const PanelRow& row, std::size_t part, const OverlayRect&
     // As drawEntry's.
     const D2D1_COLOR_F soft = lit ? ink : withAlpha(strength < 1.0F ? tone->text : tone->dim, alpha);
     const bool seen = tile.watched && !lit;
-    // On a season grid the episode code belongs to the name. Keep the full
-    // runtime beside the remaining time whenever both will fit below it.
+    const bool both = !tile.badge.empty() && !tile.left.empty();
+    const std::wstring timing = both ? tile.badge + L" \x00B7 " + tile.left
+                                    : tile.badge.empty() ? tile.left : tile.badge;
+    const auto drawTiming = [&](OverlayTextStyle style, const OverlayRect& line, D2D1_COLOR_F color) {
+        if (timing.empty() || !line.visible()) return 0.0F;
+        const float width = measureText(timing, style, s);
+        const bool fit = both && width > line.width;
+        if (fit) {
+            context_->SetTransform(D2D1::Matrix3x2F::Scale(line.width / width, 1.0F, D2D1::Point2F(line.x, line.y)));
+        }
+        text(timing, style, {line.x, line.y, fit ? width : line.width, line.height}, color,
+             DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        if (fit) context_->SetTransform(D2D1::Matrix3x2F::Identity());
+        return std::min(width, line.width);
+    };
+    // Keep the episode code with the title when both times need the second line.
     const bool episode = row.id == SettingId::EmbyDetailEpisode ||
-        (row.id == SettingId::EmbyItem && !tile.number.empty() && tile.number.front() == L'E');
+        (row.id == SettingId::EmbyItem && !tile.number.empty() && (tile.number.front() == L'E' || both));
     if (episode && row.tileLines == 2) {
         const float x = words.x + 2*s, room = std::max(0.0F, words.width - 4*s);
         const auto label = tile.number.empty() ? row.options[part] : tile.number + L" " + row.options[part];
-        text(label, playing >= 0 ? OverlayTextStyle::ListNameBold : OverlayTextStyle::TileName,
-             {x, words.y + 2*s, room, 18*s}, seen ? soft : ink, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+        drawTileTitle(label, OverlayTextStyle::TileName, {x, words.y + 2*s, room, 18*s},
+                      seen ? soft : ink, s, tileTimeMs);
         float at = x;
         const auto dim = withAlpha(tone->dim, alpha);
         const auto mark = [&](DeckIcon icon, D2D1_COLOR_F color) {
@@ -4181,22 +4225,13 @@ void Overlay::drawTile(const PanelRow& row, std::size_t part, const OverlayRect&
             at += 15*s;
         };
         if (tile.watched) mark(DeckIcon::Check, dim);
-        std::wstring timing = tile.badge;
-        if (!tile.left.empty()) {
-            if (!timing.empty()) timing += L" \x00B7 ";
-            timing += tile.left;
-            if (measureText(timing, OverlayTextStyle::Small, s) > x + room - at) timing = tile.left;
-        }
-        text(timing, OverlayTextStyle::Small, {at, words.y + 20*s, std::max(0.0F, x + room - at), 17*s},
-             dim, DWRITE_TEXT_ALIGNMENT_LEADING, true);
-        at += measureText(timing, OverlayTextStyle::Small, s) + 5*s;
+        at += drawTiming(OverlayTextStyle::Small, {at, words.y + 20*s, x + room - at, 17*s}, dim) + 5*s;
         if (tile.favorite) mark(DeckIcon::Heart, withAlpha(lit ? kFavoriteLit : kFavorite, alpha));
         if (!tile.tag.empty()) mark(DeckIcon::Subtitles, dim);
         return;
     }
     const D2D1_COLOR_F count = lit ? ink : seen ? soft : withAlpha(tone->accent, alpha);
     const OverlayTextStyle face = tile.watched ? OverlayTextStyle::DeckTileSeen : OverlayTextStyle::DeckTile;
-    const std::wstring& says = tile.left.empty() ? tile.badge : tile.left;
     const float left = words.x + 2*s, right = words.right() - 2*s, sign = 13.0F * s;
     const std::array<std::pair<bool, DeckIcon>, 3> signs{{
         {tile.favorite, DeckIcon::Heart}, {!tile.tag.empty(), DeckIcon::Subtitles}, {tile.watched, DeckIcon::Check}}};
@@ -4204,13 +4239,13 @@ void Overlay::drawTile(const PanelRow& row, std::size_t part, const OverlayRect&
         return icon == DeckIcon::Heart && playing < 0 ? withAlpha(lit ? kFavoriteLit : kFavorite, alpha) : soft;
     };
     const float numberWidth = measureText(tile.number, OverlayTextStyle::DeckTab, s);
-    const float saysWidth = measureText(says, OverlayTextStyle::DeckNote, s);
     const float room = std::max(0.0F, right - left);
     if (row.tileLines <= 1) {
         // A name alone, and how much there is where that leaves it room.
-        const float beside = says.empty() || room - saysWidth - 9.0F * s < 56.0F * s ? 0.0F : saysWidth + 9.0F * s;
+        const float saysWidth = measureText(timing, OverlayTextStyle::DeckNote, s);
+        const float beside = timing.empty() || room - saysWidth - 9.0F * s < 56.0F * s ? 0.0F : saysWidth + 9.0F * s;
         if (beside > 0.0F) {
-            text(says, OverlayTextStyle::DeckNote, {right - saysWidth, words.y, saysWidth, words.height}, soft,
+            text(timing, OverlayTextStyle::DeckNote, {right - saysWidth, words.y, saysWidth, words.height}, soft,
                  DWRITE_TEXT_ALIGNMENT_TRAILING, true);
         }
         text(row.options[part], face, {left, words.y, room - beside, words.height}, seen ? soft : ink,
@@ -4224,17 +4259,18 @@ void Overlay::drawTile(const PanelRow& row, std::size_t part, const OverlayRect&
     const OverlayRect upper{left, words.y + (row.tileLines > 2 ? 5.0F : 1.0F) * s, room, each * static_cast<float>(lines)};
     const OverlayRect under{left, upper.bottom() + (row.tileLines > 2 ? 0.0F : 2.0F) * s, room, each};
     if (lines > 1) mediaText(row.options[part], face, upper, each, seen ? soft : ink);
-    else text(row.options[part], face, upper, seen ? soft : ink, DWRITE_TEXT_ALIGNMENT_LEADING);
+    else if (row.tileLines == 2 && tile.entry == PanelEntryKind::Video) {
+        drawTileTitle(row.options[part], tile.watched ? OverlayTextStyle::ListName : OverlayTextStyle::ListNameBold,
+                      upper, seen ? soft : ink, s, tileTimeMs);
+    } else text(row.options[part], face, upper, seen ? soft : ink, DWRITE_TEXT_ALIGNMENT_LEADING);
     float at = left;
     if (!tile.number.empty() && numberWidth <= under.width) {
         deckText(tile.number, OverlayTextStyle::DeckTab, {at, under.y, numberWidth, under.height}, count, s,
                  DWRITE_TEXT_ALIGNMENT_LEADING);
         at += numberWidth + 8.0F * s;
     }
-    if (!says.empty() && at < right) {
-        const float width = std::min(saysWidth, right - at);
-        text(says, OverlayTextStyle::DeckNote, {at, under.y, width, under.height}, soft, DWRITE_TEXT_ALIGNMENT_LEADING, true);
-        at += width + 8.0F * s;
+    if (!timing.empty() && at < right) {
+        at += drawTiming(OverlayTextStyle::DeckNote, {at, under.y, right - at, under.height}, soft) + 8.0F * s;
     }
     for (const auto& [shown, icon] : signs) {
         if (!shown || at + sign > right) continue;
