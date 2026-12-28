@@ -68,6 +68,7 @@ struct HardwareVideoFrame {
     // is preferred; a guessed stream frame rate fills it when that is absent.
     // Zero means neither source was available.
     double duration{};
+    double nominalFps{};
     int width{};
     int height{};
     // How wide each of those pixels is shown against its height: 1 for
@@ -82,6 +83,7 @@ struct HardwareVideoFrame {
     std::uint64_t serial{};
     std::uint64_t seekGeneration{};
     bool exactSeekFrame{};
+    bool seekPreview{};
     ID3D11Texture2D* texture{};
     unsigned arraySlice{};
     // Retains original pixels/metadata for both decode paths. CPU frames also
@@ -93,6 +95,9 @@ struct HardwareVideoFrame {
     // Where bgra goes back to when the frame is let go; null for a frame
     // that did not take it from a pool.
     std::shared_ptr<BgraBufferPool> bgraPool;
+    // Set only on private D3D11 copies. A paused queue keeps its pool for
+    // resume, and letting the last copy go releases all its spare textures.
+    std::shared_ptr<AVBufferRef> vfxPool;
 };
 
 // How far a reader of a stream's cues has come (VideoSource::
@@ -233,6 +238,8 @@ public:
     // preroll. Never a frame frameForTime() has not returned; close() lets
     // it go.
     std::shared_ptr<const HardwareVideoFrame> heldFrame() const;
+    void setVfxLookahead(bool enabled);
+    std::vector<std::shared_ptr<const HardwareVideoFrame>> vfxUpcoming(const HardwareVideoFrame& current) const;
     void setAudioEnabled(bool enabled);
     // Where the owner's clock has this source: `seconds` of source time at
     // `sampled`, moving at `rate`, and whether the clock is running with
@@ -453,6 +460,8 @@ private:
     void retainSubtitle(SubtitleReader& reader, const AVSubtitle& subtitle, double start, double end);
     bool subtitleBudgetAllows(std::size_t bytes, bool entry);
     bool pushVideoFrame(AVFrame* decoded, bool endOfStreamFallback = false);
+    AVFrame* copyVfxSurface(const AVFrame& decoded, std::shared_ptr<AVBufferRef>& pool) const;
+    unsigned videoQueueCapacityLocked() const;
     bool waitForVideoCapacity();
     void setError(std::string message);
     static int interruptCallback(void* opaque);
@@ -620,6 +629,8 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<std::shared_ptr<HardwareVideoFrame>> videoQueue_;
+    bool vfxLookahead_{};
+    bool vfxCopyFailed_{};
     std::shared_ptr<HardwareVideoFrame> currentFrame_;
     // The same frame as currentFrame_ whenever that is set, and the frame
     // from before a seek while it is not: the pair pins at most one surface.

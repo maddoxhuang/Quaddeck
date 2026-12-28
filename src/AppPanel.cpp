@@ -476,6 +476,11 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
         add.toggle(SettingId::RtxHdr, -1, L"NVIDIA RTX Video HDR", rtxVideo_.rtxHdr);
         rows.back().description = L"SDR video shown as HDR.";
         add.note(videoEnhancementNote(rtxVideo_, renderer_.enhancementStatus()));
+        add.toggle(SettingId::FrameGeneration, -1, L"NVIDIA VFG (60 fps, Medium)", rtxVideo_.frameGeneration);
+        rows.back().description = L"Single video or Solo below 60 fps. Buffers 10 output frames.";
+        add.toggle(SettingId::AiDenoise, -1, L"NVIDIA VFX AI Denoise (Medium)", rtxVideo_.aiDenoise);
+        rows.back().description = L"Single video or Solo. Runs before frame generation when both are on.";
+        if (rtxVideo_.frameGeneration || rtxVideo_.aiDenoise) add.note(renderer_.vfxNote());
         add.note(L"The renderer, the graphics card, the decoder, deinterlacing, scaling and the colour controls are "
                  L"on the Video tab.");
         break;
@@ -1840,6 +1845,16 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         rtxVideo_.rtxHdr = !rtxVideo_.rtxHdr;
         renderer_.setVideoEnhancements(rtxVideo_);
         showNotice(rtxVideo_.rtxHdr ? L"RTX Video HDR on" : L"RTX Video HDR off");
+        break;
+    case SettingId::FrameGeneration:
+        rtxVideo_.frameGeneration = !rtxVideo_.frameGeneration;
+        renderer_.setVideoEnhancements(rtxVideo_);
+        showNotice(rtxVideo_.frameGeneration ? L"NVIDIA VFG requested" : L"NVIDIA VFG off");
+        break;
+    case SettingId::AiDenoise:
+        rtxVideo_.aiDenoise = !rtxVideo_.aiDenoise;
+        renderer_.setVideoEnhancements(rtxVideo_);
+        showNotice(rtxVideo_.aiDenoise ? L"NVIDIA VFX AI Denoise requested" : L"NVIDIA VFX AI Denoise off");
         break;
     case SettingId::Style:
         if (hit.part == 0) loadStyleDialog();

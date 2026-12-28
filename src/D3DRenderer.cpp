@@ -4,6 +4,7 @@
 #include "ShaderCompat.hpp"
 #include "SoftwareVideoFrame.hpp"
 #include "VideoDevices.hpp"
+#include "VfxPipeline.hpp"
 
 #include <d3dcompiler.h>
 #include <dwmapi.h>
@@ -577,9 +578,14 @@ void describeDevice(const char* what, HRESULT hr, const char* next = nullptr) {
 }
 }  // namespace
 
-D3DRenderer::~D3DRenderer() { releaseDeviceResources(); }
+D3DRenderer::D3DRenderer() = default;
+D3DRenderer::~D3DRenderer() {
+    vfx_.reset();
+    releaseDeviceResources();
+}
 
 void D3DRenderer::releaseDeviceResources() {
+    vfxStartFailed_ = false;
     // The swap chain hands out a handle the caller owns.
     if (frameLatencyWaitable_) {
         CloseHandle(frameLatencyWaitable_);
@@ -668,6 +674,8 @@ void D3DRenderer::releaseDeviceResources() {
 }
 
 bool D3DRenderer::recover(HWND window) {
+    // The worker needs the same mutex to unregister its D3D resources.
+    vfx_.reset();
     std::scoped_lock lock(deviceMutex_);
     releaseDeviceResources();
     // Keep the latch raised throughout reconstruction. If any stage fails,
@@ -1280,6 +1288,9 @@ bool D3DRenderer::applyOutputMode() {
 }
 
 void D3DRenderer::dropSlots() {
+    if (vfx_) vfx_->idle();
+    aheadSlot_ = {};
+    aheadUpload_ = {};
     slots_ = {};
     softwareUploads_ = {};
     softwarePq_ = {};
@@ -1291,6 +1302,7 @@ void D3DRenderer::setVideoEnhancements(const VideoEnhancementSettings& settings)
     std::scoped_lock lock(deviceMutex_);
     if (settings == enhancements_) return;
     enhancements_ = settings;
+    vfxStartFailed_ = false;
     // Rebuild every processor with the new extension state on the next frame.
     dropSlots();
     if (!deviceLost_ && swapChain_) {
@@ -1302,6 +1314,18 @@ void D3DRenderer::setVideoEnhancements(const VideoEnhancementSettings& settings)
 VideoEnhancementStatus D3DRenderer::enhancementStatus() const {
     std::scoped_lock lock(deviceMutex_);
     return enhancementStatus_;
+}
+
+std::wstring D3DRenderer::vfxNote() const {
+    std::scoped_lock lock(deviceMutex_);
+    if (!enhancementStatus_.nvidiaAdapter) return L"NVIDIA effects need a compatible NVIDIA graphics card.";
+    if (vfxStartFailed_) return L"NVIDIA effects could not start. Playing original video.";
+    if (vfx_ && !vfx_->note().empty()) return vfx_->note();
+    return L"NVIDIA effects apply to a single video or Solo.";
+}
+
+bool D3DRenderer::vfxCanPrefetch() const {
+    return enhancementStatus_.nvidiaAdapter && !vfxStartFailed_ && (!vfx_ || vfx_->canPrefetch());
 }
 
 bool D3DRenderer::setVideoOutput(const VideoOutputSettings& settings) {
@@ -2669,13 +2693,70 @@ void D3DRenderer::drawOutputPass(ID3D11ShaderResourceView* view, int width, int 
     context_->Draw(4, 0);
 }
 
+ID3D11ShaderResourceView* D3DRenderer::enhancedView(std::size_t index, const HardwareVideoFrame& frame,
+    const SurfaceSize& requested, const VfxPlayback& play) {
+    if (play.pane != static_cast<int>(index) || !enhancementStatus_.nvidiaAdapter || vfxStartFailed_ ||
+        (!enhancements_.frameGeneration && !enhancements_.aiDenoise)) return nullptr;
+    if (frame.seekPreview || !std::isfinite(frame.pts) || !std::isfinite(play.seconds) ||
+        !std::isfinite(play.rate) || play.rate <= 0 ||
+        (frame.ownerFrame && (frame.ownerFrame->flags & AV_FRAME_FLAG_INTERLACED))) {
+        if (vfx_) vfx_->idle();
+        return nullptr;
+    }
+    try {
+        if (!vfx_) vfx_ = std::make_unique<VfxPipeline>(device_.Get(), deviceMutex_);
+        auto& slot = slots_[index];
+        auto capture = [&](const HardwareVideoFrame& src, VfxSurface& surface, VfxPacking& packing) {
+            if (src.serial == frame.serial)
+                return surface.capture(context_.Get(), slot.texture.Get(), slot.view.Get(), packing);
+            if (src.width != frame.width || src.height != frame.height || src.hardware != frame.hardware ||
+                src.quarterTurns != frame.quarterTurns || src.seekGeneration != frame.seekGeneration ||
+                (src.ownerFrame && (src.ownerFrame->flags & AV_FRAME_FLAG_INTERLACED))) return false;
+            // Ahead frames use their own processor and upload. Neither may replace
+            // the drawable original, even if a conversion or model fails.
+            auto& upload = softwareUploads_[index];
+            const auto previous = enhancementStatus_;
+            auto previousError = error_;
+            auto swapProcessor = [&] {
+                std::swap(slot, aheadSlot_);
+                std::swap(upload, aheadUpload_);
+            };
+            bool converted = false;
+            swapProcessor();
+            try {
+                converted = src.hardware ? convertSurface(index, src, requested) :
+                    (aheadSlot_.hardware ? convertSoftwareSurface(index, src, requested)
+                                         : uploadSoftwareFrame(index, src));
+            } catch (...) {
+                swapProcessor();
+                throw;
+            }
+            swapProcessor();
+            enhancementStatus_ = previous;
+            if (!deviceLost_) error_ = std::move(previousError);
+            return converted && aheadSlot_.outputFormat == slot.outputFormat &&
+                aheadSlot_.turned == slot.turned && aheadSlot_.hdrSource == slot.hdrSource &&
+                aheadSlot_.pqOutput == slot.pqOutput && aheadSlot_.rtxHdrApplied == slot.rtxHdrApplied &&
+                aheadSlot_.hlg == slot.hlg && aheadSlot_.toneMapped == slot.toneMapped &&
+                surface.capture(context_.Get(), aheadSlot_.texture.Get(), aheadSlot_.view.Get(), packing);
+        };
+        return vfx_->select(context_.Get(), play, enhancements_, frame, slot.outputWidth, slot.outputHeight,
+                            slot.outputFormat, stats_, capture);
+    } catch (...) {
+        vfxStartFailed_ = true;
+        if (vfx_) vfx_->idle();
+        appendDiagnostic("NVIDIA effects could not start. Using original video.");
+        return nullptr;
+    }
+}
+
 void D3DRenderer::render(
     const PaneArray<std::shared_ptr<const HardwareVideoFrame>>& frames,
     const PaneArray<PaneView>& views,
     const PaneArray<bool>& active, LayoutMode layout,
     int expandedPane, int soloPane, unsigned contentHeight,
     const PaneArray<float>& aspectRatios,
-    AutoLayoutFocus autoFocus, int autoFocusPane, const PaneArray<bool>& secondFields) {
+    AutoLayoutFocus autoFocus, int autoFocusPane, const PaneArray<bool>& secondFields, const VfxPlayback& vfx) {
     // The bitblt chain's next frame is at the next refresh, whatever this
     // one does; without a timer set, the main loop goes on its timeout.
     armPaceTimer();
@@ -2689,6 +2770,10 @@ void D3DRenderer::render(
     std::unique_lock deviceLock(deviceMutex_);
     const auto lockAcquired = PerfClock::now();
     secondFields_ = secondFields;
+    if (vfx_ && vfx.pane < 0) {
+        if (vfx.seeking) vfx_->seeking();
+        else vfx_->idle();
+    }
     retryBackBuffer();
     if (!renderTarget_ || deviceLost_) return;
     if (!frameFence_ && !frameFenceUnavailable_ && device_) {
@@ -2864,9 +2949,16 @@ void D3DRenderer::render(
                 : HdrPicture::Approximated;
             hdrPicture = std::max(hdrPicture, shown);
         }
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> original;
+        if (auto* enhanced = enhancedView(index, *frame, requested, vfx)) {
+            original = std::move(slots_[index].view);
+            slots_[index].view = enhanced;
+        }
         const bool softwarePq = hdrOutput_ &&
             slots_[index].outputFormat == DXGI_FORMAT_B8G8R8A8_UNORM && !slots_[index].hdrSource;
-        if (softwarePq && !prepareSoftwarePqTexture(index)) continue;
+        const bool prepared = !softwarePq || prepareSoftwarePqTexture(index);
+        if (softwarePq && original) slots_[index].view = std::move(original);
+        if (!prepared) continue;
         // The texture keeps the stored proportions; the picture is shaped by
         // its pixels' width as well, so a 720x576 DVD at 64:45 fills a 16:9
         // pane and the viewport and the crop stretch it there.
@@ -2943,6 +3035,7 @@ void D3DRenderer::render(
         }
         ID3D11ShaderResourceView* empty = nullptr;
         context_->PSSetShaderResources(0, 1, &empty);
+        if (original) slots_[index].view = std::move(original);
     }
     hdrPicture_ = hdrPicture;
     if (overlay_ && (hdrOutput_ || tenBitOutput_)) {

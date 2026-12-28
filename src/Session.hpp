@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <istream>
 #include <ostream>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -353,7 +354,13 @@ inline bool writeAppSettings(std::wostream& output, const AppSettings& state) {
     output << L"soloaudio " << state.soloAudio << L'\n';
     output << L"subtitlefilter " << state.externalSubtitleFilter << L' '
            << (state.externalSubtitleFilter && browser.externalSubtitles) << L'\n';
-    return writeStyle(output, state.style);
+    if (!writeStyle(output, state.style)) return false;
+    // Older QCONFIG 34 readers stop after the style. They can still load all
+    // their settings and drop only these optional requests on a later save.
+    if (state.rtxVideo.frameGeneration || state.rtxVideo.aiDenoise) {
+        output << L"nvidiavfx " << state.rtxVideo.frameGeneration << L' ' << state.rtxVideo.aiDenoise << L'\n';
+    }
+    return output.good();
 }
 
 inline bool readAppSettings(std::wistream& input, AppSettings& state) {
@@ -639,6 +646,19 @@ inline bool readAppSettings(std::wistream& input, AppSettings& state) {
         state.embyBrowser.externalSubtitles = state.externalSubtitleFilter && on;
     }
     if (!readStyle(input, state.style) || !std::isfinite(state.volume)) return false;
+    if (version >= 34 && !input.eof()) {
+        input >> std::ws;
+        std::wstring line;
+        if (!input.eof() && std::getline(input, line)) {
+            std::wistringstream fields(line);
+            bool frameGeneration{}, aiDenoise{};
+            if ((fields >> key) && key == L"nvidiavfx" && (fields >> frameGeneration >> aiDenoise) &&
+                (fields >> std::ws).eof()) {
+                state.rtxVideo.frameGeneration = frameGeneration;
+                state.rtxVideo.aiDenoise = aiDenoise;
+            }
+        }
+    }
     state.decode = static_cast<DecodeMode>(std::clamp(decode, 0, 2));
     state.seek = static_cast<SeekMode>(std::clamp(seek, 0, 1));
     const unsigned readableMask = version >= 5 ? kAllPaneMask : 0x0FU;

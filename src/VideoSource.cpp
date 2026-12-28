@@ -36,7 +36,7 @@ extern "C" {
 
 namespace quaddeck {
 namespace {
-// A queued hardware frame is not a copy: it holds an AVFrame clone that pins
+// A normal queued hardware frame holds an AVFrame clone that pins
 // one surface of the D3D11VA decoder's fixed pool, and that pool must also
 // hold the codec's reference frames. Queueing deeply therefore starves the
 // very decoder that fills the queue, and with five sources sharing one device
@@ -46,6 +46,7 @@ namespace {
 // Software frames are ordinary CPU buffers with no such coupling, so they can
 // be queued generously to absorb decode jitter.
 constexpr std::size_t kMaxHardwareFrames = 4;
+constexpr std::size_t kVfxLookaheadFrames = 10;
 constexpr std::size_t kMaxSoftwareFrames = 16;
 // Beyond the queue, currentFrame_ holds the frame on screen (heldFrame_ is
 // that same frame, or the one left on screen through a seek while
@@ -208,13 +209,11 @@ AVPixelFormat chooseD3D11OrSoftware(AVCodecContext*, const AVPixelFormat* format
     return formats[0];
 }
 
-std::int64_t effectiveVideoFrameDuration(
-    AVFormatContext* format, AVStream* stream, AVFrame* frame) {
+std::int64_t effectiveVideoFrameDuration(AVStream* stream, AVFrame* frame, AVRational rate) {
     if (frame->duration > 0) return frame->duration;
-    if (!format || !stream || stream->time_base.num <= 0 || stream->time_base.den <= 0) {
+    if (!stream || stream->time_base.num <= 0 || stream->time_base.den <= 0) {
         return 0;
     }
-    const AVRational rate = av_guess_frame_rate(format, stream, frame);
     if (rate.num <= 0 || rate.den <= 0) return 0;
     const AVRational oneFrame{rate.den, rate.num};
     // A fractional number of stream ticks must cover the whole nominal frame.
@@ -411,6 +410,7 @@ void VideoSource::close() {
     bgraPool_.reset();
     std::scoped_lock lock(mutex_);
     videoQueue_.clear();
+    vfxLookahead_ = vfxCopyFailed_ = false;
     queuedVideoFrames_.store(0);
     currentFrame_.reset();
     heldFrame_.reset();
@@ -579,6 +579,37 @@ std::shared_ptr<const HardwareVideoFrame> VideoSource::frameForTime(double secon
 std::shared_ptr<const HardwareVideoFrame> VideoSource::heldFrame() const {
     std::scoped_lock lock(mutex_);
     return heldFrame_;
+}
+
+void VideoSource::setVfxLookahead(bool enabled) {
+    {
+        std::scoped_lock lock(mutex_);
+        if (vfxLookahead_ == enabled) return;
+        vfxLookahead_ = enabled;
+        vfxCopyFailed_ = false;
+    }
+    cv_.notify_all();
+}
+
+std::vector<std::shared_ptr<const HardwareVideoFrame>> VideoSource::vfxUpcoming(
+    const HardwareVideoFrame& current) const {
+    std::vector<std::shared_ptr<const HardwareVideoFrame>> upcoming;
+    std::scoped_lock lock(mutex_);
+    if (!vfxLookahead_ || vfxCopyFailed_ || !running_ || videoSeekPending_ || currentFrame_.get() != &current ||
+        current.seekPreview || !std::isfinite(current.pts) || current.seekGeneration != videoSeekGeneration_ ||
+        (current.seekGeneration && !exactSeekReady(current.seekGeneration))) return upcoming;
+    double previous = current.pts;
+    upcoming.reserve(std::min(videoQueue_.size(), kVfxLookaheadFrames));
+    for (const auto& frame : videoQueue_) {
+        if (frame->seekGeneration != current.seekGeneration || frame->seekPreview ||
+            !std::isfinite(frame->pts) || !(frame->pts > previous)) break;
+        // On switching on, let already queued decoder slices drain normally.
+        if (frame->hardware && !frame->vfxPool) break;
+        upcoming.push_back(frame);
+        if (upcoming.size() == kVfxLookaheadFrames) break;
+        previous = frame->pts;
+    }
+    return upcoming;
 }
 
 void VideoSource::setAudioEnabled(bool enabled) {
@@ -1688,7 +1719,13 @@ void VideoSource::videoWorkerMain() {
 }
 
 unsigned VideoSource::videoQueueCapacity() const {
-    return static_cast<unsigned>(usingHardware_ ? kMaxHardwareFrames : kMaxSoftwareFrames);
+    std::scoped_lock lock(mutex_);
+    return videoQueueCapacityLocked();
+}
+
+unsigned VideoSource::videoQueueCapacityLocked() const {
+    if (!usingHardware_) return static_cast<unsigned>(kMaxSoftwareFrames);
+    return static_cast<unsigned>(vfxLookahead_ && !vfxCopyFailed_ ? kVfxLookaheadFrames : kMaxHardwareFrames);
 }
 
 bool VideoSource::waitForVideoCapacity() {
@@ -1697,11 +1734,10 @@ bool VideoSource::waitForVideoCapacity() {
     // still deliver software frames under this flag; the smaller queue is the
     // safe side of that, costing a little jitter tolerance rather than risking
     // a starved surface pool.
-    const std::size_t capacity = usingHardware_ ? kMaxHardwareFrames : kMaxSoftwareFrames;
     std::unique_lock lock(mutex_);
-    if (videoQueue_.size() >= capacity) videoCapacityWaits_.fetch_add(1);
+    if (videoQueue_.size() >= videoQueueCapacityLocked()) videoCapacityWaits_.fetch_add(1);
     cv_.wait(lock, [&] {
-        return !running_.load() || videoSeekPending_ || videoQueue_.size() < capacity;
+        return !running_.load() || videoSeekPending_ || videoQueue_.size() < videoQueueCapacityLocked();
     });
     return running_.load();
 }
@@ -2216,17 +2252,70 @@ bool VideoSource::decodeVideoPacket(const AVPacket* packet) {
     return false;
 }
 
+AVFrame* VideoSource::copyVfxSurface(const AVFrame& decoded, std::shared_ptr<AVBufferRef>& pool) const {
+    if (!decoded.hw_frames_ctx || !hardwareDevice_ || !deviceMutex_ || !deviceContext_) return nullptr;
+    const auto* source = reinterpret_cast<const AVHWFramesContext*>(decoded.hw_frames_ctx->data);
+    if (!source->device_ref || source->device_ref->data != hardwareDevice_->data) return nullptr;
+    auto* texture = reinterpret_cast<ID3D11Texture2D*>(decoded.data[0]);
+    const auto slice = reinterpret_cast<std::uintptr_t>(decoded.data[1]);
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    if (slice >= desc.ArraySize || desc.MipLevels != 1 || desc.SampleDesc.Count != 1) return nullptr;
+
+    // A dynamic D3D11VA pool gives out individual reusable textures, away
+    // from the decoder's fixed array. Keep its padding for the GPU copy.
+    const int width = static_cast<int>(desc.Width);
+    const int height = static_cast<int>(desc.Height);
+    auto* frames = pool ? reinterpret_cast<AVHWFramesContext*>(pool->data) : nullptr;
+    if (!frames || frames->sw_format != source->sw_format || frames->width != width || frames->height != height) {
+        pool.reset(av_hwframe_ctx_alloc(hardwareDevice_), [](AVBufferRef* ref) { av_buffer_unref(&ref); });
+        if (!pool) return nullptr;
+        frames = reinterpret_cast<AVHWFramesContext*>(pool->data);
+        frames->format = AV_PIX_FMT_D3D11;
+        frames->sw_format = source->sw_format;
+        frames->width = width;
+        frames->height = height;
+        frames->initial_pool_size = 0;
+        if (av_hwframe_ctx_init(pool.get()) < 0) return nullptr;
+    }
+    AVFrame* copy = av_frame_alloc();
+    if (!copy) return nullptr;
+    const auto failed = [&]() -> AVFrame* { av_frame_free(&copy); return nullptr; };
+    if (av_hwframe_get_buffer(pool.get(), copy, 0) < 0 || !copy->data[0] || copy->data[1]) return failed();
+    copy->width = decoded.width;
+    copy->height = decoded.height;
+    if (av_frame_copy_props(copy, &decoded) < 0) return failed();
+    auto* destination = reinterpret_cast<ID3D11Texture2D*>(copy->data[0]);
+    D3D11_TEXTURE2D_DESC target{};
+    destination->GetDesc(&target);
+    if (target.Format != desc.Format || target.Width != desc.Width || target.Height != desc.Height) return failed();
+    {
+        std::scoped_lock lock(*deviceMutex_);
+        deviceContext_->CopySubresourceRegion(destination, 0, 0, 0, 0, texture, static_cast<UINT>(slice), nullptr);
+    }
+    if (FAILED(device_->GetDeviceRemovedReason())) return failed();
+    return copy;
+}
+
 bool VideoSource::pushVideoFrame(AVFrame* decoded, bool endOfStreamFallback) {
+    const bool hardware = decoded->format == AV_PIX_FMT_D3D11 && decoded->data[0];
+    std::shared_ptr<AVBufferRef> pool;
+    bool copying = false;
     {
         std::scoped_lock lock(mutex_);
-        if (videoSeekPending_) return true;
+        if (videoSeekPending_ || !running_) return true;
+        copying = hardware && vfxLookahead_ && !vfxCopyFailed_;
+        if (copying) {
+            const auto& last = videoQueue_.empty() ? heldFrame_ : videoQueue_.back();
+            if (last) pool = last->vfxPool;
+        }
     }
     const auto timestamp = decoded->best_effort_timestamp == AV_NOPTS_VALUE
         ? decoded->pts : decoded->best_effort_timestamp;
     AVStream* stream = videoFormat_->streams[videoStream_];
     const double timeBase = av_q2d(stream->time_base);
-    const std::int64_t frameDuration = effectiveVideoFrameDuration(
-        videoFormat_, stream, decoded);
+    const AVRational rate = av_guess_frame_rate(videoFormat_, stream, decoded);
+    const std::int64_t frameDuration = effectiveVideoFrameDuration(stream, decoded, rate);
     double seconds = 0.0;
     if (timestamp != AV_NOPTS_VALUE) {
         seconds = static_cast<double>(timestamp - videoStartPts_) * timeBase;
@@ -2245,6 +2334,7 @@ bool VideoSource::pushVideoFrame(AVFrame* decoded, bool endOfStreamFallback) {
         videoResumeGate_ = false;
     }
     bool exactSeekFrame = endOfStreamFallback && decodingVideoSeekGeneration_ != 0;
+    bool seekPreview = false;
     bool landed = false;
     if (!endOfStreamFallback && videoSeekLandingPending_ && decodingVideoSeekGeneration_ != 0) {
         // A keyframe seek: this first frame is where it landed.
@@ -2292,6 +2382,7 @@ bool VideoSource::pushVideoFrame(AVFrame* decoded, bool endOfStreamFallback) {
                     kMaximumSeekPreviewLeadSeconds)) {
                 return true;
             }
+            seekPreview = true;
         } else if (seeking) {
             exactSeekFrame = true;
             videoSeekTargetPtsValid_ = false;
@@ -2310,11 +2401,16 @@ bool VideoSource::pushVideoFrame(AVFrame* decoded, bool endOfStreamFallback) {
     }
     auto frame = std::make_shared<HardwareVideoFrame>();
     frame->quarterTurns = frameDisplayTurns(decoded, streamQuarterTurns_);
-    if (decoded->format == AV_PIX_FMT_D3D11 && decoded->data[0]) {
-        frame->ownerFrame = av_frame_clone(decoded);
+    if (hardware) {
+        if (copying) {
+            frame->ownerFrame = copyVfxSurface(*decoded, pool);
+            if (frame->ownerFrame) frame->vfxPool = std::move(pool);
+            else appendDiagnostic("VFG lookahead unavailable: using the normal D3D11VA queue");
+        }
+        if (!frame->ownerFrame) frame->ownerFrame = av_frame_clone(decoded);
         if (!frame->ownerFrame) { setError("Cannot retain D3D11VA surface"); return false; }
-        frame->texture = reinterpret_cast<ID3D11Texture2D*>(decoded->data[0]);
-        frame->arraySlice = static_cast<unsigned>(reinterpret_cast<std::intptr_t>(decoded->data[1]));
+        frame->texture = reinterpret_cast<ID3D11Texture2D*>(frame->ownerFrame->data[0]);
+        frame->arraySlice = static_cast<unsigned>(reinterpret_cast<std::intptr_t>(frame->ownerFrame->data[1]));
         frame->width = decoded->width;
         frame->height = decoded->height;
         frame->hardware = true;
@@ -2361,10 +2457,12 @@ bool VideoSource::pushVideoFrame(AVFrame* decoded, bool endOfStreamFallback) {
     const AVRational sampleAspect = av_guess_sample_aspect_ratio(videoFormat_, stream, decoded);
     frame->pixelAspect = pixelAspectRatio(sampleAspect.num, sampleAspect.den);
     frame->pts = seconds;
+    frame->nominalFps = rate.num > 0 && rate.den > 0 ? av_q2d(rate) : 0.0;
     frame->duration = frameDuration > 0
         ? static_cast<double>(frameDuration) * timeBase : 0.0;
     frame->seekGeneration = decodingVideoSeekGeneration_;
     frame->exactSeekFrame = exactSeekFrame;
+    frame->seekPreview = seekPreview;
     if (endOfStreamFallback) {
         // Hardware frames have been cloned and software pixels copied above,
         // so the worker no longer needs its retained fallback reference.
@@ -2372,11 +2470,21 @@ bool VideoSource::pushVideoFrame(AVFrame* decoded, bool endOfStreamFallback) {
         videoSeekFallbackGeneration_ = 0;
     }
     {
-        std::scoped_lock lock(mutex_);
+        std::unique_lock lock(mutex_);
         // A new seek can arrive while a 4K software frame is being converted.
         // Recheck under the enqueue lock so work from the superseded request
         // cannot become visible after requestSeek() cleared the old queue.
-        if (videoSeekPending_) return true;
+        if (videoSeekPending_ || !running_) return true;
+        if (copying && vfxLookahead_ && !frame->vfxPool) vfxCopyFailed_ = true;
+        // A packet (especially the EOF drain) can produce several frames.
+        // Never use the deeper limit for a frame pinning a decoder slice.
+        if (frame->hardware && (copying || vfxLookahead_ || (!videoQueue_.empty() && videoQueue_.back()->vfxPool))) {
+            cv_.wait(lock, [&] {
+                const auto limit = frame->vfxPool && vfxLookahead_ ? kVfxLookaheadFrames : kMaxHardwareFrames;
+                return !running_ || videoSeekPending_ || videoQueue_.size() < limit;
+            });
+            if (videoSeekPending_ || !running_) return true;
+        }
         if (exactSeekFrame) {
             exactSeekReadyGeneration_.store(
                 decodingVideoSeekGeneration_, std::memory_order_release);

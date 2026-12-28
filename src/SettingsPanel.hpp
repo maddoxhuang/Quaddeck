@@ -115,6 +115,8 @@ enum class SettingId {
     NasCache,
     SuperResolution,
     RtxHdr,
+    FrameGeneration,
+    AiDenoise,
     EmbyAccount,
     EmbyNav,
     EmbyItem,

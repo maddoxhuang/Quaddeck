@@ -71,10 +71,10 @@ inline bool finiteSmartVibranceSettings(const SmartVibranceSettings& value) {
 struct VideoEnhancementSettings {
     bool superResolution{};
     bool rtxHdr{};
+    bool frameGeneration{};
+    bool aiDenoise{};
     friend bool operator==(const VideoEnhancementSettings& left,
-                           const VideoEnhancementSettings& right) {
-        return left.superResolution == right.superResolution && left.rtxHdr == right.rtxHdr;
-    }
+                           const VideoEnhancementSettings& right) = default;
 };
 
 struct VideoEnhancementStatus {

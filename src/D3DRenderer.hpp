@@ -18,6 +18,18 @@
 
 namespace quaddeck {
 
+class VfxPipeline;
+
+struct VfxPlayback {
+    int pane{-1};
+    std::uint64_t video{};
+    double seconds{};
+    double rate{1.0};
+    bool playing{};
+    bool seeking{};
+    std::vector<std::shared_ptr<const HardwareVideoFrame>> upcoming;
+};
+
 // Where a frame's time goes inside the renderer. Accumulated across frames and
 // drained by the caller, so a report covers a whole interval rather than one
 // arbitrary frame.
@@ -37,6 +49,9 @@ struct RenderStats {
     double gpuWaitMs{};
     std::uint64_t softwareFrameUploads{};
     std::uint64_t softwareNv12Uploads{};
+    std::uint64_t vfgFrames{};
+    std::uint64_t denoisedFrames{};
+    std::uint64_t vfxMisses{};
 };
 
 // Whether a device D3D11CreateDevice did not make is asked for again without
@@ -63,7 +78,7 @@ inline bool deviceAdapterAcceptable(bool softwareAdapter, bool previousOnCard, V
 
 class D3DRenderer {
 public:
-    D3DRenderer() = default;
+    D3DRenderer();
     ~D3DRenderer();
     D3DRenderer(const D3DRenderer&) = delete;
     D3DRenderer& operator=(const D3DRenderer&) = delete;
@@ -87,7 +102,8 @@ public:
                 int autoFocusPane = -1,
                 // The panes whose frame is past its middle (secondFieldDue):
                 // of an interlaced one, the second field is then the picture.
-                const PaneArray<bool>& secondFields = {});
+                const PaneArray<bool>& secondFields = {},
+                const VfxPlayback& vfx = {});
     // A driver reset, a GPU hang or a TDR invalidates the device and every
     // resource on it. Nothing can be rendered again until it is rebuilt.
     bool deviceLost() const { return deviceLost_; }
@@ -106,6 +122,8 @@ public:
     // switches the swap chain to 10-bit PQ when the display is in HDR mode.
     void setVideoEnhancements(const VideoEnhancementSettings& settings);
     VideoEnhancementStatus enhancementStatus() const;
+    std::wstring vfxNote() const;
+    bool vfxCanPrefetch() const;
     // The Video tab's settings (VideoOutput.hpp); they survive a device
     // rebuild. Before initialize() they only decide what it builds. After,
     // true says the device must be built again for them, on another
@@ -503,6 +521,12 @@ private:
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
     PaneArray<SlotTexture> slots_{};
     PaneArray<SoftwareUpload> softwareUploads_{};
+    SlotTexture aheadSlot_;
+    SoftwareUpload aheadUpload_;
+    std::unique_ptr<VfxPipeline> vfx_;
+    bool vfxStartFailed_{};
+    ID3D11ShaderResourceView* enhancedView(std::size_t index, const HardwareVideoFrame& frame,
+                                         const SurfaceSize& requested, const VfxPlayback& play);
     // What render() was last told of each pane's frame: past its middle.
     PaneArray<bool> secondFields_{};
     PaneArray<SoftwarePqTexture> softwarePq_{};

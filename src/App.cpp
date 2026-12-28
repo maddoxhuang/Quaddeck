@@ -680,6 +680,10 @@ void App::reportPerformance() {
             << "ms present=" << stats.presentMs / frames
             << "ms gpuwait=" << stats.gpuWaitMs / frames
             << "ms held=" << stats.lockHeldMs / frames << "ms";
+    if (rtxVideo_.frameGeneration || rtxVideo_.aiDenoise) {
+        summary << " vfg=" << stats.vfgFrames << " denoised=" << stats.denoisedFrames
+                << " vfxMisses=" << stats.vfxMisses;
+    }
     appendDiagnostic(summary.str());
 
     for (std::size_t pane = 0; pane < sources_.size(); ++pane) {
@@ -1129,6 +1133,11 @@ void App::tick() {
     // as against the picture left up through a seek: only the former is a
     // frame to the barrier and to its first-frame record.
     PaneArray<bool> ownFrame{};
+    VfxPlayback vfx;
+    const bool draggingSeek = controlDrag_ == ControlDrag::MasterSeek || controlDrag_ == ControlDrag::PaneSeek;
+    const int effectPane = (rtxVideo_.frameGeneration || rtxVideo_.aiDenoise) &&
+        (!window_ || !IsIconic(window_)) ? shownAlonePane() : -1;
+    vfx.seeking = effectPane >= 0 && (draggingSeek || seekBarrier_.active());
     const double outputLatency = audio_.outputLatency();
     for (std::size_t index = 0; index < sources_.size(); ++index) {
         if (sources_[index]) {
@@ -1164,6 +1173,20 @@ void App::tick() {
                 // pane; the renderer already holds its texture.
                 if (!frames[index]) frames[index] = sources_[index]->heldFrame();
             }
+            if (effectPane == static_cast<int>(index) && (!embyPanes_[index] || !embyPanes_[index]->photo)) {
+                if (frames[index] && (!ownFrame[index] || frames[index]->seekPreview)) vfx.seeking = true;
+                if (!vfx.seeking && ownFrame[index]) {
+                    vfx.pane = effectPane;
+                    vfx.video = subtitleSerial_[index];
+                    vfx.seconds = lastVideoMappedTimes_[index];
+                    vfx.rate = playbackRates_[index];
+                    vfx.playing = playing && !sourcePaused_[index];
+                }
+            }
+            const bool ahead = vfx.pane == static_cast<int>(index) && vfx.playing &&
+                (rtxVideo_.aiDenoise || frames[index]->nominalFps < 60.0) && renderer_.vfxCanPrefetch();
+            sources_[index]->setVfxLookahead(ahead);
+            if (ahead) vfx.upcoming = sources_[index]->vfxUpcoming(*frames[index]);
             const bool primeSeekAudio = seekBarrier_.active() &&
                                         seekBarrier_.audioWaiting(index);
             const bool liveAudio = shouldOutputAudio(index, position, playing);
@@ -1229,7 +1252,8 @@ void App::tick() {
         buildOverlayScene();
         renderer_.render(frames, shownViews(), activePanes(), layoutMode_,
                          expandedPane_, soloPane_, contentHeight_, aspects,
-                         autoLayoutFocus_, autoLayoutFocusPane_, shownSecondField_);
+                         autoLayoutFocus_, autoLayoutFocusPane_, shownSecondField_, vfx);
+        vfx.upcoming.clear();
         if (renderer_.deviceLost()) {
             // The frames just drawn hold textures of the lost device.
             frames = {};
