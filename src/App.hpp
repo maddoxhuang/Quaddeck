@@ -142,8 +142,11 @@ private:
     void buildOverlayScene();
     // PanelScroll drags the sheet's content; PanelScrollbar drags its thumb;
     // SheetEdge drags the docked browser's left edge (sheetEdgeAt).
+    // LoopPoint drags an A-B loop's A or B along the rail that shows it
+    // (beginLoopPointDrag): the bar's with `dragPane_` -1, else that pane's.
     enum class ControlDrag {
-        None, MasterSeek, PaneSeek, Volume, PaneVolume, PanelSlider, PanelScroll, PanelScrollbar, SheetEdge
+        None, MasterSeek, PaneSeek, Volume, PaneVolume, PanelSlider, PanelScroll, PanelScrollbar, SheetEdge,
+        LoopPoint
     };
     void beginControlDrag(ControlDrag kind, int pane, POINT local);
     void updateControlDrag(POINT local);
@@ -2126,6 +2129,41 @@ private:
         int pane{-1};
     };
     BarTime barTime() const;
+    // The A-B loop a rail shows while it runs, in the rail's own seconds:
+    // the bar's rail the shared time's loop or the one video's own, a
+    // video's own rail that video's. `owner` is the pane whose loop it is,
+    // -1 for the shared time's. `timeline`: the rail counts the deck's time
+    // and the loop is a video's own, in its own (the one video opened as
+    // the deck, looped from its menu).
+    struct RailLoopTimes {
+        bool shown{};
+        int owner{-1};
+        double a{};
+        double end{};
+        double duration{};
+        bool timeline{};
+    };
+    RailLoopTimes barLoop(const BarTime& shown) const;
+    RailLoopTimes paneRailLoop(std::size_t pane) const;
+    // The loop of the rail a point is dragged on, and that point where the
+    // drag has it, in the rail's seconds (draggedLoopPoint).
+    RailLoopTimes loopDragRail() const;
+    double loopDragSeconds(const RailLoopTimes& loop) const;
+    // The loop's own seconds for a time on its rail.
+    double loopSecondsOnRail(const RailLoopTimes& loop, double railSeconds) const;
+    // Which point of a rail's loop is at `x`: 0 for A, 1 for B, -1 for none.
+    int barLoopPointAt(float x) const;
+    int paneLoopPointAt(std::size_t pane, float x) const;
+    // `pane` -1 for the bar's rail. The point keeps its place under the
+    // pointer that took it, and a press let go where it was moves nothing.
+    void beginLoopPointDrag(int pane, int point, POINT local);
+    // A point of the loop `owner` has (-1 the shared time's) put at
+    // `seconds` of that loop's own time, and said in a notice.
+    void moveLoopPoint(int owner, bool pointB, double seconds);
+    // A video's own A or B moved. The video stays on the frame it shows
+    // while that is still before the loop's end, and starts over from A
+    // once B is behind it; however many times it has gone round.
+    void movePaneLoopPoint(std::size_t pane, bool pointB, double seconds);
     void seekBarTimelinePane(std::size_t pane, double target);
     void seekPaneTo(std::size_t pane, double target, bool forceIndependent = false);
     void toggleControls();
@@ -2984,6 +3022,17 @@ private:
     ControlDrag controlDrag_{ControlDrag::None};
     int dragPane_{-1};
     float dragFraction_{};
+    // A loop point's drag: which point (0 A, 1 B), whose loop it took (-1
+    // the shared time's), how far from the point's mark the pointer took
+    // it, and whether it has moved since. The point under the pointer on
+    // the bar's rail and on a pane's (`hotRailPane_`), -1 for none.
+    int loopDragPoint_{-1};
+    int loopDragOwner_{-1};
+    float loopDragGrab_{};
+    int loopDragPressX_{};
+    bool loopDragMoved_{};
+    int hotBarLoopPoint_{-1};
+    int hotPaneLoopPoint_{-1};
     int dropTargetPane_{-1};
     // The sheet: the browser or the F6 list. The names
     // are the settings' from when they were its first face.

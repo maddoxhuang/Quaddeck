@@ -568,7 +568,7 @@ void App::updateHoverControls(POINT cursor) {
     for (std::size_t pane = 0; pane < kMaxPanes; ++pane) {
         const bool eligible = active[pane] && chromeCells_[pane].width > 0.0F &&
                               chromeCells_[pane].height > 0.0F;
-        const bool dragging = controlDrag_ == ControlDrag::PaneSeek &&
+        const bool dragging = (controlDrag_ == ControlDrag::PaneSeek || controlDrag_ == ControlDrag::LoopPoint) &&
                               dragPane_ == static_cast<int>(pane);
         paneChromeWanted_[pane] = shouldShowPaneTimeline(
             eligible, pointerFresh, pointerInsidePlayer, playerForeground, dragging);
@@ -629,7 +629,8 @@ void App::updateHoverControls(POINT cursor) {
         for (const auto& chip : chrome.chips) controls = controls || chip.visible();
         // The pane's strip is up under the pointer, and held up by a drag or
         // a press on it, or a menu opened from it or over its pane.
-        const bool held = ((controlDrag_ == ControlDrag::PaneSeek || controlDrag_ == ControlDrag::PaneVolume) &&
+        const bool held = ((controlDrag_ == ControlDrag::PaneSeek || controlDrag_ == ControlDrag::PaneVolume ||
+                            controlDrag_ == ControlDrag::LoopPoint) &&
                            dragPane_ == index) ||
                           pressedChipPane_ == index || pressedPillPane_ == index ||
                           (panelMenu_ && !panelMenu_->inSheet && panelMenu_->pane == index);
@@ -687,9 +688,25 @@ void App::updateHoverControls(POINT cursor) {
     if (controlDrag_ == ControlDrag::Volume) hotBar = static_cast<int>(BarItem::Volume);
     if (controlDrag_ == ControlDrag::PaneSeek) hotRail = dragPane_;
     if (controlDrag_ == ControlDrag::PaneVolume) hotVolume = dragPane_;
+    // A loop's point on a rail under the pointer, which a press there takes
+    // instead of seeking; dragged, it keeps its rail lit as a seek does.
+    int hotBarLoop = -1;
+    int hotPaneLoop = -1;
+    if (controlDrag_ == ControlDrag::LoopPoint) {
+        if (dragPane_ < 0) {
+            hotBar = static_cast<int>(BarItem::Seek);
+            hotBarLoop = loopDragPoint_;
+        } else {
+            hotRail = dragPane_;
+            hotPaneLoop = loopDragPoint_;
+        }
+    } else if (controlDrag_ == ControlDrag::None) {
+        if (hotBar == static_cast<int>(BarItem::Seek)) hotBarLoop = barLoopPointAt(static_cast<float>(local.x));
+        if (hotRail >= 0) hotPaneLoop = paneLoopPointAt(static_cast<std::size_t>(hotRail), static_cast<float>(local.x));
+    }
     const bool hotChanged = panelChanged || edgeChanged || hotBar != hotBarItem_ || hotCaption != hotCaptionItem_ || hotChipPane != hotChipPane_ ||
                             hotChip != hotChip_ || hotPill != hotPillPane_ || hotSkip != hotSkipPane_ ||
-                            hotRail != hotRailPane_ ||
+                            hotRail != hotRailPane_ || hotBarLoop != hotBarLoopPoint_ || hotPaneLoop != hotPaneLoopPoint_ ||
                             hotVolume != hotVolumePane_ || hotEmptyOpen != hotEmptyOpen_ ||
                             hotEmptyEmby != hotEmptyEmby_;
     hotBarItem_ = hotBar;
@@ -701,6 +718,8 @@ void App::updateHoverControls(POINT cursor) {
     hotPillPane_ = hotPill;
     hotSkipPane_ = hotSkip;
     hotRailPane_ = hotRail;
+    hotBarLoopPoint_ = hotBarLoop;
+    hotPaneLoopPoint_ = hotPaneLoop;
     hotVolumePane_ = hotVolume;
     seekHot_ = hotBar == static_cast<int>(BarItem::Seek);
     lastLocalPointer_ = local;
@@ -870,23 +889,52 @@ void App::buildOverlayScene() {
     if (scene.seekable && barShown.pane >= 0) {
         scene.seekMarks = paneChapterMarks(static_cast<std::size_t>(barShown.pane), shownDuration);
     }
+    // The loop that runs on the rail's time: its two points, the one a
+    // drag has where the drag has it.
+    const bool barLoopDragging = controlDrag_ == ControlDrag::LoopPoint && dragPane_ < 0;
+    const RailLoopTimes barLoopShown = scene.seekable ? barLoop(barShown) : RailLoopTimes{};
+    double barLoopA = barLoopShown.a;
+    double barLoopEnd = barLoopShown.end;
+    int barLoopPoint = -1;
+    scene.seekLoop = {};
+    if (barLoopShown.shown) {
+        if (barLoopDragging && barLoopShown.owner == loopDragOwner_) {
+            barLoopPoint = loopDragPoint_;
+            (barLoopPoint == 1 ? barLoopEnd : barLoopA) = loopDragSeconds(barLoopShown);
+        } else if (controlDrag_ == ControlDrag::None && seekHot_) {
+            barLoopPoint = hotBarLoopPoint_;
+        }
+        scene.seekLoop = railLoopShares(barLoopA, barLoopEnd, shownDuration);
+    }
+    if (!scene.seekLoop.shown) barLoopPoint = -1;
+    scene.seekLoopHot = barLoopPoint;
     scene.seekHot = seekHot_;
-    scene.seekDragging = controlDrag_ == ControlDrag::MasterSeek;
+    scene.seekDragging = controlDrag_ == ControlDrag::MasterSeek || barLoopDragging;
     scene.seekHoverX = -1.0F;
     scene.seekHoverText.clear();
     scene.seekPreviews = {};
     if ((scene.seekHot || scene.seekDragging) && shownDuration > 0.0 && barLayout_[BarItem::Seek].visible()) {
-        const float x = scene.seekDragging
-            ? barLayout_[BarItem::Seek].x + kBarSeekInset * uiScale_ +
-                  (barLayout_[BarItem::Seek].width - 2.0F * kBarSeekInset * uiScale_) * dragFraction_
+        // Over a loop's point, or dragging one, the time and the picture
+        // are that point's, where it stands.
+        const bool seeking = controlDrag_ == ControlDrag::MasterSeek;
+        const float fraction = barLoopPoint >= 0 ? (barLoopPoint == 1 ? scene.seekLoop.b01 : scene.seekLoop.a01)
+            : seeking ? dragFraction_
+            : railFraction(static_cast<float>(lastLocalPointer_.x), barLayout_[BarItem::Seek],
+                           kBarSeekInset * uiScale_);
+        const float x = barLoopPoint >= 0 || seeking
+            ? railPointX(barLayout_[BarItem::Seek], kBarSeekInset * uiScale_, fraction)
             : static_cast<float>(lastLocalPointer_.x);
-        const float fraction = scene.seekDragging ? dragFraction_ : railFraction(
-            static_cast<float>(lastLocalPointer_.x), barLayout_[BarItem::Seek], kBarSeekInset * uiScale_);
         scene.seekHoverX = x;
-        scene.seekHoverText = (singleLoadedPane() < 0 ? L"All: " : L"") + formatTime(fraction * shownDuration);
-        // One video's own rail names the chapter there too.
-        if (barShown.pane >= 0) {
-            scene.seekHoverText += paneChapterNote(static_cast<std::size_t>(barShown.pane), fraction * shownDuration);
+        if (barLoopPoint >= 0) {
+            scene.seekHoverText = (barLoopPoint == 1 ? L"Loop B  " : L"Loop A  ") +
+                formatTime(loopSecondsOnRail(barLoopShown, barLoopPoint == 1 ? barLoopEnd : barLoopA));
+        } else {
+            scene.seekHoverText = (singleLoadedPane() < 0 ? L"All: " : L"") + formatTime(fraction * shownDuration);
+            // One video's own rail names the chapter there too.
+            if (barShown.pane >= 0) {
+                scene.seekHoverText +=
+                    paneChapterNote(static_cast<std::size_t>(barShown.pane), fraction * shownDuration);
+            }
         }
         // Above the time, a picture of each video there, side by side: the
         // only video's or the rail's own, or each linked one's that plays
@@ -944,6 +992,7 @@ void App::buildOverlayScene() {
         scene.progressLine.position01 = scene.seek01;
         scene.progressLine.alpha = look.alpha;
         scene.progressLine.position = scene.seekPosition;
+        scene.progressLine.loop = scene.seekLoop;
     }
     scene.hotBarItem = hotBarItem_;
     scene.pressedBarItem = pressedBarItem_;
@@ -1004,12 +1053,29 @@ void App::buildOverlayScene() {
             }
             out.position01 = static_cast<float>(shown / sourceDuration);
             out.railMarks = paneChapterMarks(pane, sourceDuration);
+            // Its own loop while it runs, on its own rail and its line.
+            const bool loopDragging = controlDrag_ == ControlDrag::LoopPoint && dragPane_ == static_cast<int>(pane);
+            const RailLoopTimes ownLoop = paneRailLoop(pane);
+            double ownLoopA = ownLoop.a;
+            double ownLoopEnd = ownLoop.end;
+            int ownLoopPoint = -1;
+            if (ownLoop.shown) {
+                if (loopDragging && ownLoop.owner == loopDragOwner_) {
+                    ownLoopPoint = loopDragPoint_;
+                    (ownLoopPoint == 1 ? ownLoopEnd : ownLoopA) = loopDragSeconds(ownLoop);
+                } else if (controlDrag_ == ControlDrag::None && hotRailPane_ == static_cast<int>(pane)) {
+                    ownLoopPoint = hotPaneLoopPoint_;
+                }
+                out.railLoop = railLoopShares(ownLoopA, ownLoopEnd, sourceDuration);
+            }
+            if (!out.railLoop.shown) ownLoopPoint = -1;
+            out.railLoopHot = ownLoopPoint;
             if (!linkedLine) {
                 const auto look = progressLineLook(
                     progressLine_, seekFlashPane_ < 0 || seekFlashPane_ == static_cast<int>(pane) ? seekFlash : 0.0F,
                     1.0F - paneTimelineAlpha_[pane], uiScale_);
                 out.progressLine = {progressLineRect(overlayRect(out.cell), look.thickness), out.position01,
-                                    look.alpha, out.position};
+                                    look.alpha, out.position, out.railLoop};
             }
             if (subtitlesShownFor(subtitleSettings_, pane) && isActive) {
                 const double at = shown - subtitleDelay_[pane];
@@ -1063,15 +1129,20 @@ void App::buildOverlayScene() {
             // there, and what a seek there reaches -- this video or all.
             const OverlayRect& rail = paneChrome_[pane].timeline;
             const bool dragging = controlDrag_ == ControlDrag::PaneSeek && dragPane_ == static_cast<int>(pane);
-            if ((dragging || hotRailPane_ == static_cast<int>(pane)) && rail.visible()) {
+            if ((dragging || loopDragging || hotRailPane_ == static_cast<int>(pane)) && rail.visible()) {
                 const float inset = kRailInset * uiScale_;
-                const float fraction = dragging
-                    ? dragFraction_ : railFraction(static_cast<float>(lastLocalPointer_.x), rail, inset);
+                // Over a loop's point, or dragging one: that point's time.
+                const float fraction = ownLoopPoint >= 0 ? (ownLoopPoint == 1 ? out.railLoop.b01 : out.railLoop.a01)
+                    : dragging ? dragFraction_
+                    : railFraction(static_cast<float>(lastLocalPointer_.x), rail, inset);
                 const double target = fraction * sourceDuration;
-                out.railX = rail.x + inset + (rail.width - 2.0F * inset) * fraction;
-                out.railText = (paneSeekAffectsAll(pane, target) ? std::wstring(L"All linked  ")
-                                                                 : paneLabel(pane) + L" only  ") +
-                               formatTime(target) + paneChapterNote(pane, target);
+                out.railX = railPointX(rail, inset, fraction);
+                out.railText = ownLoopPoint >= 0
+                    ? (ownLoopPoint == 1 ? L"Loop B  " : L"Loop A  ") +
+                          formatTime(ownLoopPoint == 1 ? ownLoopEnd : ownLoopA)
+                    : (paneSeekAffectsAll(pane, target) ? std::wstring(L"All linked  ")
+                                                        : paneLabel(pane) + L" only  ") +
+                          formatTime(target) + paneChapterNote(pane, target);
                 // Above that, the picture there, kept inside the pane.
                 bool previewShown = false;
                 auto picture = requestSeekPreview(pane, target, previewShown);
@@ -1104,7 +1175,8 @@ void App::buildOverlayScene() {
         }
         out.subtitlesOn = subtitlesSwitchedOn(static_cast<int>(pane));
         out.railHot = hotRailPane_ == static_cast<int>(pane);
-        out.railDragging = controlDrag_ == ControlDrag::PaneSeek && dragPane_ == static_cast<int>(pane);
+        out.railDragging = (controlDrag_ == ControlDrag::PaneSeek || controlDrag_ == ControlDrag::LoopPoint) &&
+                           dragPane_ == static_cast<int>(pane);
         out.hotChip = hotChipPane_ == static_cast<int>(pane) ? hotChip_ : -1;
         out.pressedChip = pressedChipPane_ == static_cast<int>(pane) ? pressedChip_ : -1;
         out.pillHot = hotPillPane_ == static_cast<int>(pane);
@@ -1517,6 +1589,145 @@ App::BarTime App::barTime() const {
     return shown;
 }
 
+// The loop a rail marks is the one that wraps the time it counts, while it
+// runs. The bar's rail: the video's own where the rail is that video's (the
+// only F6 or Emby video's, the only video's held on its own); the shared
+// time's otherwise; and, with neither, the own loop of the one video opened
+// as the deck, whose points the deck's time shows where the video reaches
+// them. Several videos on one rail show no video's own loop there, and the
+// F6 and Emby videos' linked rail none at all: nothing wraps its time.
+App::RailLoopTimes App::barLoop(const BarTime& shown) const {
+    if (!(shown.duration > 0.0) || !bottomTimelineVisible() || linkedBrowserSeekBars()) return {};
+    if (shown.pane >= 0) {
+        RailLoopTimes loop = paneRailLoop(static_cast<std::size_t>(shown.pane));
+        loop.duration = shown.duration;
+        return loop;
+    }
+    if (masterLoopRuns()) {
+        return {true, -1, masterLoopA_, loopEnd(masterLoopA_, masterLoopB_, duration_), shown.duration, false};
+    }
+    if (const int single = singleLoadedPane(); single >= 0) {
+        const auto pane = static_cast<std::size_t>(single);
+        const RailLoopTimes own = paneRailLoop(pane);
+        if (!own.shown) return {};
+        const auto onRail = [&](double seconds) {
+            return timelineForSourceTime(seconds, startDelays_[pane], syncAdjustments_[pane], playbackRates_[pane]);
+        };
+        return {true, single, onRail(own.a), onRail(own.end), shown.duration, true};
+    }
+    return {};
+}
+
+// A video's own loop, in its own time: on its own rail among Independent
+// videos, and along its own edge while its strip is hidden.
+App::RailLoopTimes App::paneRailLoop(std::size_t pane) const {
+    if (pane >= sources_.size() || !sources_[pane] || !sources_[pane]->ready() || !sourceLoopEnabled_[pane]) return {};
+    const double duration = sources_[pane]->duration();
+    if (!loopArmed(sourceLoopA_[pane], sourceLoopB_[pane], duration)) return {};
+    return {true, static_cast<int>(pane), sourceLoopA_[pane], loopEnd(sourceLoopA_[pane], sourceLoopB_[pane], duration),
+            duration, false};
+}
+
+App::RailLoopTimes App::loopDragRail() const {
+    if (controlDrag_ != ControlDrag::LoopPoint) return {};
+    return dragPane_ < 0 ? barLoop(barTime()) : paneRailLoop(static_cast<std::size_t>(dragPane_));
+}
+
+double App::loopDragSeconds(const RailLoopTimes& loop) const {
+    return draggedLoopPoint(loopDragPoint_ == 1, static_cast<double>(dragFraction_) * loop.duration, loop.a, loop.end,
+                            loop.duration);
+}
+
+double App::loopSecondsOnRail(const RailLoopTimes& loop, double railSeconds) const {
+    if (!loop.timeline || loop.owner < 0) return railSeconds;
+    const auto pane = static_cast<std::size_t>(loop.owner);
+    if (pane >= sources_.size() || !sources_[pane]) return railSeconds;
+    return std::clamp(sourceTime(railSeconds, startDelays_[pane], syncAdjustments_[pane], playbackRates_[pane]), 0.0,
+                      std::max(0.0, sources_[pane]->duration()));
+}
+
+int App::barLoopPointAt(float x) const {
+    const OverlayRect& rail = barLayout_[BarItem::Seek];
+    if (!rail.visible()) return -1;
+    const RailLoopTimes loop = barLoop(barTime());
+    return railLoopPointAt(x, rail, kBarSeekInset * uiScale_, railLoopShares(loop.a, loop.end, loop.duration),
+                           kRailLoopReach * uiScale_);
+}
+
+int App::paneLoopPointAt(std::size_t pane, float x) const {
+    if (pane >= kMaxPanes || !paneChrome_[pane].timeline.visible()) return -1;
+    const RailLoopTimes loop = paneRailLoop(pane);
+    return railLoopPointAt(x, paneChrome_[pane].timeline, kRailInset * uiScale_,
+                           railLoopShares(loop.a, loop.end, loop.duration), kRailLoopReach * uiScale_);
+}
+
+void App::beginLoopPointDrag(int pane, int point, POINT local) {
+    const bool onBar = pane < 0;
+    if (!onBar && pane >= static_cast<int>(kMaxPanes)) return;
+    const RailLoopTimes loop = onBar ? barLoop(barTime()) : paneRailLoop(static_cast<std::size_t>(pane));
+    const RailLoop shares = railLoopShares(loop.a, loop.end, loop.duration);
+    if (!loop.shown || !shares.shown || (point != 0 && point != 1)) return;
+    const OverlayRect& rail = onBar ? barLayout_[BarItem::Seek] : paneChrome_[static_cast<std::size_t>(pane)].timeline;
+    const float inset = (onBar ? kBarSeekInset : kRailInset) * uiScale_;
+    loopDragPoint_ = point;
+    loopDragOwner_ = loop.owner;
+    loopDragGrab_ = static_cast<float>(local.x) - railPointX(rail, inset, point == 1 ? shares.b01 : shares.a01);
+    loopDragPressX_ = local.x;
+    loopDragMoved_ = false;
+    beginControlDrag(ControlDrag::LoopPoint, pane, local);
+}
+
+void App::moveLoopPoint(int owner, bool pointB, double seconds) {
+    if (owner < 0) {
+        // The clock wraps at the next tick where the new B is behind it.
+        if (!masterLoopRuns()) return;
+        double& point = pointB ? masterLoopB_ : masterLoopA_;
+        point = std::clamp(seconds, 0.0, std::max(0.0, duration_));
+        showNotice((pointB ? L"Loop B  " : L"Loop A  ") + formatTime(point));
+        updateTitle();
+        return;
+    }
+    const auto pane = static_cast<std::size_t>(owner);
+    if (pane >= sources_.size() || !sources_[pane]) return;
+    movePaneLoopPoint(pane, pointB, seconds);
+    showNotice(L"V" + std::to_wstring(positionForPane(pane) + 1) + (pointB ? L"  loop B  " : L"  loop A  ") +
+               formatTime(pointB ? sourceLoopB_[pane] : sourceLoopA_[pane]));
+    updateTitle();
+}
+
+void App::movePaneLoopPoint(std::size_t pane, bool pointB, double seconds) {
+    if (pane >= sources_.size() || !sources_[pane]) return;
+    const double duration = sources_[pane]->duration();
+    double timeline = clock_.position();
+    const double before = duration > 0.0 ? std::clamp(mappedSourceTime(pane, timeline), 0.0, duration)
+                                         : mappedSourceTime(pane, timeline);
+    double& point = pointB ? sourceLoopB_[pane] : sourceLoopA_[pane];
+    point = duration > 0.0 ? std::clamp(seconds, 0.0, duration) : std::max(0.0, seconds);
+    // A looping video's time is counted from the clock, which ran on through
+    // every round it has played; from there the new points would put it
+    // anywhere in the loop. So the count starts again from the frame it
+    // shows -- from A, where B is now behind that frame -- as it does when
+    // a pause of its own ends (placeHeldSourceTime): the clock under the
+    // one video that is the timeline, its own adjustment under any other.
+    // A held or waiting video, and one inside a seek all wait on, keep
+    // their count: the first two are moved by nothing, the last is placed
+    // by that seek.
+    if (sourceLoopEnabled_[pane] && sources_[pane]->ready() && !sourcePaused_[pane] && !seekBarrier_.active() &&
+        sourceIsActive(timeline, startDelays_[pane], syncAdjustments_[pane], playbackRates_[pane])) {
+        const double end = loopEnd(sourceLoopA_[pane], sourceLoopB_[pane], duration);
+        const double keep = before < end ? before : sourceLoopA_[pane];
+        const auto placed = placeHeldSourceTime(paneIsTheTimeline(paneOrigins(), pane), keep, timeline,
+                                                startDelays_[pane], syncAdjustments_[pane], playbackRates_[pane]);
+        syncAdjustments_[pane] = placed.adjustment;
+        if (placed.clockMoved) {
+            moveClockUnderTimelineVideo(pane, placed.timeline, playbackRates_[pane]);
+            timeline = placed.timeline;
+        }
+    }
+    // Only where the frame itself changed is the decoder sent anywhere.
+    realignPaneAfterMappingChange(pane, timeline, before);
+}
+
 // The bar of the only F6 or Emby video is that video's own rail. Nothing else
 // is on the deck, so an F6 file still moves with the master clock and lands
 // on a keyframe as one video does; an Emby stream, a paused pane and a time
@@ -1558,6 +1769,21 @@ void App::updateControlDrag(POINT local) {
                 x, paneChrome_[static_cast<std::size_t>(dragPane_)].timeline, kRailInset * uiScale_);
         }
         break;
+    case ControlDrag::LoopPoint: {
+        // Along the rail it was taken on, less where on its mark it was
+        // taken; a rail that has gone keeps the point where it was.
+        const bool onBar = dragPane_ < 0;
+        const OverlayRect rail = onBar ? barLayout_[BarItem::Seek]
+            : dragPane_ < static_cast<int>(kMaxPanes) ? paneChrome_[static_cast<std::size_t>(dragPane_)].timeline
+            : OverlayRect{};
+        if (rail.visible()) {
+            dragFraction_ = railFraction(x - loopDragGrab_, rail, (onBar ? kBarSeekInset : kRailInset) * uiScale_);
+        }
+        loopDragMoved_ = loopDragMoved_ || local.x != loopDragPressX_;
+        // The window has the pointer captured, which asks for no cursor.
+        SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+        break;
+    }
     case ControlDrag::Volume: {
         dragFraction_ = verticalRailFraction(static_cast<float>(local.y), barLayout_[BarItem::Volume],
                                              kVolumeInset * uiScale_);
@@ -1614,6 +1840,12 @@ void App::updateControlDrag(POINT local) {
 void App::endControlDrag(bool commit) {
     const ControlDrag kind = controlDrag_;
     const int pane = dragPane_;
+    // Read while the drag still says which rail and which point.
+    const RailLoopTimes loopRail = loopDragRail();
+    const int loopPoint = std::exchange(loopDragPoint_, -1);
+    const double loopRailSeconds = loopPoint >= 0 && loopRail.shown ? draggedLoopPoint(
+        loopPoint == 1, static_cast<double>(dragFraction_) * loopRail.duration, loopRail.a, loopRail.end,
+        loopRail.duration) : 0.0;
     controlDrag_ = ControlDrag::None;
     dragPane_ = -1;
     if (GetCapture() == videoWindow_) ReleaseCapture();
@@ -1652,6 +1884,14 @@ void App::endControlDrag(bool commit) {
         if (pane >= 0 && sources_[static_cast<std::size_t>(pane)]) {
             const auto index = static_cast<std::size_t>(pane);
             seekFromSourceBar(index, dragFraction_ * sources_[index]->duration());
+        }
+        break;
+    case ControlDrag::LoopPoint:
+        // Let go where it was taken, nothing moves. Nor where the loop it
+        // was taken from has gone meanwhile: switched off, or its video
+        // closed or joined by another.
+        if (loopDragMoved_ && loopPoint >= 0 && loopRail.shown && loopRail.owner == loopDragOwner_) {
+            moveLoopPoint(loopRail.owner, loopPoint == 1, loopSecondsOnRail(loopRail, loopRailSeconds));
         }
         break;
     case ControlDrag::Volume:
@@ -2068,7 +2308,12 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         switch (hit.kind) {
         case OverlayHitKind::BarItem:
             if (hit.item == static_cast<int>(BarItem::Seek)) {
-                if (barTime().duration > 0.0) beginControlDrag(ControlDrag::MasterSeek, -1, local);
+                // On a loop's point the press takes the point, not a seek.
+                if (const int point = barLoopPointAt(static_cast<float>(local.x)); point >= 0) {
+                    beginLoopPointDrag(-1, point, local);
+                } else if (barTime().duration > 0.0) {
+                    beginControlDrag(ControlDrag::MasterSeek, -1, local);
+                }
             } else if (hit.item == static_cast<int>(BarItem::Volume)) {
                 beginControlDrag(ControlDrag::Volume, -1, local);
             } else if (hit.item == static_cast<int>(BarItem::Time)) {
@@ -2109,7 +2354,11 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         case OverlayHitKind::PaneTimeline: {
             const auto index = static_cast<std::size_t>(hit.pane);
             if (sources_[index] && sources_[index]->ready() && sources_[index]->duration() > 0.0) {
-                beginControlDrag(ControlDrag::PaneSeek, hit.pane, local);
+                if (const int point = paneLoopPointAt(index, static_cast<float>(local.x)); point >= 0) {
+                    beginLoopPointDrag(hit.pane, point, local);
+                } else {
+                    beginControlDrag(ControlDrag::PaneSeek, hit.pane, local);
+                }
             }
             return 0;
         }
@@ -2415,8 +2664,15 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_MOUSEWHEEL:
         return SendMessageW(window_, message, wParam, lParam);
     case WM_SETCURSOR:
-        // The sizing cursor on the docked browser's edge, the text cursor
-        // over a text box.
+        // The sizing cursor on a loop's point, which is dragged along its
+        // rail; on the docked browser's edge; the text cursor over a text
+        // box.
+        if (LOWORD(lParam) == HTCLIENT &&
+            (controlDrag_ == ControlDrag::LoopPoint ||
+             (controlDrag_ == ControlDrag::None && (hotBarLoopPoint_ >= 0 || hotPaneLoopPoint_ >= 0)))) {
+            SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+            return TRUE;
+        }
         if (LOWORD(lParam) == HTCLIENT && sheetTakesPointer() && !panelMenu_) {
             POINT pointer{};
             GetCursorPos(&pointer);

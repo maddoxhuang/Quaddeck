@@ -45,6 +45,8 @@ struct OverlayProgressLine {
     float alpha{};
     // The place whose colour fills it, -1 for the accent's.
     int position{-1};
+    // Its rail's A-B loop, a tick at each point.
+    RailLoop loop{};
 };
 
 // A picture over a rail under the pointer (seekPreviewRects): the video's
@@ -90,6 +92,10 @@ struct OverlayPaneScene {
     float buffered01{};
     // Where the video's chapters begin along its rail, as shares of it.
     std::vector<float> railMarks;
+    // Its own A-B loop while it runs, and which of its points is under the
+    // pointer or dragged: 0 for A, 1 for B, -1 for neither.
+    RailLoop railLoop{};
+    int railLoopHot{-1};
     bool railHot{};
     bool railDragging{};
     // An Independent video's line along its own bottom edge.
@@ -287,6 +293,11 @@ struct OverlayScene {
     PaneArray<float> seekEnds{-1.0F, -1.0F, -1.0F, -1.0F, -1.0F};
     // While it is one video's own: where that video's chapters begin.
     std::vector<float> seekMarks;
+    // The A-B loop that runs on the rail's time -- the shared time's, or
+    // the one video's own -- and which of its points is under the pointer
+    // or dragged: 0 for A, 1 for B, -1 for neither.
+    RailLoop seekLoop{};
+    int seekLoopHot{-1};
     // The Sync key: lit while the videos share one timeline.
     bool syncLinked{};
     // The video sets' key: lit while a set plays, and Previous and Next go
@@ -557,6 +568,11 @@ private:
     // Chapter marks across a rail drawn with the same band and inset.
     void railMarks(const OverlayRect& band, float inset, float thickness, const std::vector<float>& marks,
                    float position01, float alpha);
+    // An A-B loop on a rail drawn with the same band and inset: the stretch
+    // between its points lighter, A a bracket open to the right and B one
+    // open to the left, the `hot` one (0 or 1) larger.
+    void railLoopMarks(const OverlayRect& band, float inset, float thickness, const RailLoop& loop, int hot,
+                       float alpha, float scale);
     void rail(const OverlayRect& band, float inset, float thickness, float position01,
               float buffered01, bool showThumb, float thumbRadius, float alpha, int video = -1);
     // A rail standing up: 0 at the bottom, 1 at the top. The volume popup,
@@ -592,7 +608,7 @@ private:
     void fillScrim(const OverlayRect& band, float clear, float dark, float alpha);
     void drawPanes(const OverlayScene& scene);
     void drawProgressLines(const OverlayScene& scene);
-    void progressLine(const OverlayProgressLine& line);
+    void progressLine(const OverlayProgressLine& line, float scale);
     void seekPreview(const OverlaySeekPreview& preview, float alpha, float scale);
     void drawBar(const OverlayScene& scene);
     // The caption's scrim lies under the sheet; its title and buttons over it.

@@ -732,6 +732,41 @@ void Overlay::railMarks(const OverlayRect& band, float inset, float thickness, c
     }
 }
 
+// A loop's points, as the keys that set them: "[" at A and "]" at B, white
+// on a dark edge so that they read on the played part and on the part to
+// come, taller than a chapter's stroke and unlike the tick where a video
+// ends. The rail between them is lighter, which is what repeats.
+void Overlay::railLoopMarks(const OverlayRect& band, float inset, float thickness, const RailLoop& loop, int hot,
+                            float alpha, float scale) {
+    alpha = std::clamp(alpha, 0.0F, 1.0F);
+    if (!band.visible() || !loop.shown || alpha <= 0.0F || band.right() - inset <= band.x + inset) return;
+    const float centerY = band.y + band.height * 0.5F;
+    const float xs[2]{railPointX(band, inset, loop.a01), railPointX(band, inset, loop.b01)};
+    if (xs[1] > xs[0]) {
+        fillRound({xs[0], centerY - thickness * 0.5F, xs[1] - xs[0], thickness}, 0.0F,
+                  withAlpha(rgba(255, 255, 255, 0.24F), alpha));
+    }
+    for (int point = 0; point < 2; ++point) {
+        const bool lit = hot == point;
+        const float stroke = 2.0F * scale;
+        const float height = (lit ? 18.0F : 14.0F) * scale;
+        const float foot = (lit ? 6.0F : 5.0F) * scale;
+        const float x = xs[point] - stroke * 0.5F;
+        const float top = centerY - height * 0.5F;
+        // The feet point into the loop.
+        const float footX = point == 0 ? x : x + stroke - foot;
+        const OverlayRect parts[3]{{x, top, stroke, height},
+                                   {footX, top, foot, stroke},
+                                   {footX, top + height - stroke, foot, stroke}};
+        const float edge = std::max(1.0F, scale);
+        for (const auto& part : parts) {
+            fillRound({part.x - edge, part.y - edge, part.width + 2.0F * edge, part.height + 2.0F * edge}, 0.0F,
+                      withAlpha(rgba(12, 14, 18, 0.7F), alpha));
+        }
+        for (const auto& part : parts) fillRound(part, 0.0F, withAlpha(kText, lit ? alpha : alpha * 0.9F));
+    }
+}
+
 void Overlay::verticalRail(const OverlayRect& band, float inset, float thickness, float position01,
                            float thumbRadius, float alpha, int video) {
     if (!band.visible()) return;
@@ -1091,6 +1126,8 @@ void Overlay::drawPanes(const OverlayScene& scene) {
                      pane.position01, pane.buffered01, emphasised, 7.0F * s, stripAlpha, pane.position);
                 railMarks(chrome.timeline, 12.0F * s, (emphasised ? 6.0F : 4.0F) * s, pane.railMarks,
                           pane.position01, stripAlpha);
+                railLoopMarks(chrome.timeline, 12.0F * s, (emphasised ? 6.0F : 4.0F) * s, pane.railLoop,
+                              pane.railLoopHot, stripAlpha, s);
             } else if (chrome.timeline.visible()) {
                 rail(chrome.timeline, 12.0F * s, 4.0F * s, 0.0F, 0.0F, false, 0.0F, stripAlpha * 0.5F);
             }
@@ -1168,12 +1205,12 @@ void Overlay::drawPanes(const OverlayScene& scene) {
 // part in the rail's colour.
 void Overlay::drawProgressLines(const OverlayScene& scene) {
     for (const auto& pane : scene.panes) {
-        if (pane.active) progressLine(pane.progressLine);
+        if (pane.active) progressLine(pane.progressLine, scene.scale);
     }
-    progressLine(scene.progressLine);
+    progressLine(scene.progressLine, scene.scale);
 }
 
-void Overlay::progressLine(const OverlayProgressLine& line) {
+void Overlay::progressLine(const OverlayProgressLine& line, float scale) {
     const float alpha = std::clamp(line.alpha, 0.0F, 1.0F);
     if (alpha <= 0.0F || !line.track.visible()) return;
     const OverlayRect& track = line.track;
@@ -1181,6 +1218,16 @@ void Overlay::progressLine(const OverlayProgressLine& line) {
     const float played = track.width * std::clamp(line.position01, 0.0F, 1.0F);
     if (played > 0.0F) {
         fillRound({track.x, track.y, played, track.height}, 0.0F, withAlpha(paneColor(line.position), alpha));
+    }
+    // Its loop's two points: a tick standing on the edge at each.
+    if (line.loop.shown) {
+        const float width = 2.0F * scale;
+        const float height = std::min(track.height + 4.0F * scale, track.bottom());
+        for (const float share : {line.loop.a01, line.loop.b01}) {
+            const float x = std::clamp(track.x + track.width * share - width * 0.5F, track.x,
+                                       std::max(track.x, track.right() - width));
+            fillRound({x, track.bottom() - height, width, height}, 0.0F, withAlpha(kText, alpha));
+        }
     }
 }
 
@@ -1285,6 +1332,8 @@ void Overlay::drawBar(const OverlayScene& scene) {
         if (scene.seekable) {
             railMarks(bar[BarItem::Seek], 8.0F * s, (emphasised ? 6.0F : 4.0F) * s, scene.seekMarks, scene.seek01,
                       alpha);
+            railLoopMarks(bar[BarItem::Seek], 8.0F * s, (emphasised ? 6.0F : 4.0F) * s, scene.seekLoop,
+                          scene.seekLoopHot, alpha, s);
         }
         // Where each video sharing it ends: a tick across it in its colour.
         const auto& seek = bar[BarItem::Seek];

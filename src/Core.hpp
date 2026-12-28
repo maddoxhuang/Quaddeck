@@ -665,6 +665,26 @@ inline bool loopArmed(double loopA, double loopB, double duration) {
     return validLoop(loopA, loopEnd(loopA, loopB, duration));
 }
 
+// A loop point dragged along a rail to `seconds`: A (`pointB` false) stays
+// `gap` short of the loop's end and B `gap` past its A, so a drag neither
+// shuts the loop nor turns it inside out, and both stay inside what they
+// loop. `end` is loopEnd's. With no length there is nowhere to drag to, and
+// the point stays where it is.
+inline constexpr double kLoopDragGap = 0.25;
+
+inline double draggedLoopPoint(bool pointB, double seconds, double loopA, double end, double duration,
+                               double gap = kLoopDragGap) {
+    const double kept = pointB ? end : loopA;
+    if (!std::isfinite(seconds) || !std::isfinite(duration) || duration <= 0.0 ||
+        !std::isfinite(loopA) || !std::isfinite(end)) {
+        return kept;
+    }
+    // validLoop asks for more than a millisecond between them.
+    gap = std::max(0.002, gap);
+    if (pointB) return std::clamp(seconds, std::min(duration, std::max(0.0, loopA) + gap), duration);
+    return std::clamp(seconds, 0.0, std::max(0.0, std::min(end, duration) - gap));
+}
+
 struct RectF {
     float x{};
     float y{};

@@ -884,6 +884,51 @@ inline float railFraction(float px, const OverlayRect& rail, float inset) {
     return std::clamp((px - left) / (right - left), 0.0F, 1.0F);
 }
 
+// The x of a share of a rail: railFraction the other way.
+inline float railPointX(const OverlayRect& rail, float inset, float share) {
+    const float left = rail.x + std::max(0.0F, inset);
+    const float right = rail.right() - std::max(0.0F, inset);
+    if (right <= left) return left;
+    return left + (right - left) * std::clamp(share, 0.0F, 1.0F);
+}
+
+// ---------------------------------------------------------------------------
+// A-B loop points on a rail
+
+// Where a loop's A and B stand along a rail, as shares of it, while the
+// loop runs: a bracket at each, the stretch between them lighter, and
+// either dragged along the rail to move it. Not `shown`: no loop to mark.
+struct RailLoop {
+    bool shown{};
+    float a01{};
+    float b01{};
+};
+
+// `loopA` and `end` (loopEnd's) in the rail's seconds, of `duration`.
+inline RailLoop railLoopShares(double loopA, double end, double duration) {
+    if (!(duration > 0.0) || !std::isfinite(loopA) || !std::isfinite(end) || !(end > loopA)) return {};
+    return {true, static_cast<float>(std::clamp(loopA / duration, 0.0, 1.0)),
+            static_cast<float>(std::clamp(end / duration, 0.0, 1.0))};
+}
+
+// How far either side of a point's bracket a press still takes it, in DIP.
+inline constexpr float kRailLoopReach = 7.0F;
+
+// Which of a loop's points a press at `px` on its rail takes: 0 for A, 1
+// for B, -1 for neither, which is the rail's own seek. The nearer of two
+// within `reach`; of two as near, A from its left and B from anywhere else,
+// so two standing on one another can still be pulled apart.
+inline int railLoopPointAt(float px, const OverlayRect& rail, float inset, const RailLoop& loop, float reach) {
+    if (!loop.shown || !rail.visible()) return -1;
+    const float a = railPointX(rail, inset, loop.a01);
+    const float toA = std::abs(px - a);
+    const float toB = std::abs(px - railPointX(rail, inset, loop.b01));
+    const bool onA = toA <= reach;
+    const bool onB = toB <= reach;
+    if (onA && onB) return toA < toB || (toA == toB && px < a) ? 0 : 1;
+    return onA ? 0 : onB ? 1 : -1;
+}
+
 // How strongly a pane's marks are drawn -- the blue edge of the pane being
 // heard and the selected pane's inner outline: only among several panes,
 // and they fade with that pane's chrome, so a still pointer leaves the
