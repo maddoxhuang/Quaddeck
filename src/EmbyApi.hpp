@@ -2059,6 +2059,74 @@ inline std::optional<std::vector<std::string>> parseDeleteInfo(const std::string
     return list;
 }
 
+namespace detail {
+
+// Whether `path` lies in the folder `folder` names, by either separator and
+// in any letter case: the server's own system may be Windows or not.
+inline bool pathIsUnder(std::string_view path, std::string_view folder) {
+    const auto separator = [](char c) { return c == '\\' || c == '/'; };
+    while (!folder.empty() && separator(folder.back())) folder.remove_suffix(1);
+    if (folder.empty() || path.size() <= folder.size() + 1 || !separator(path[folder.size()])) return false;
+    return std::equal(folder.begin(), folder.end(), path.begin(), [&](char a, char b) {
+        return (separator(a) && separator(b)) ||
+               std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+    });
+}
+
+// How a name ends, of the ways the files of a video library do: a video, its
+// sound, or what else lies beside one -- subtitles, pictures, notes.
+enum class PathEnding { None, Video, Sound, Beside };
+
+inline PathEnding pathEnding(std::string_view path) {
+    const auto dot = path.find_last_of(".\\/");
+    if (dot == std::string_view::npos || path[dot] != '.') return PathEnding::None;
+    std::string ending(path.substr(dot + 1));
+    for (char& c : ending) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    static constexpr auto kVideo = std::to_array<std::string_view>({
+        "mkv", "mk3d", "mp4",  "m4v", "avi", "mov", "qt",  "wmv", "asf",  "flv",  "f4v", "webm",    "ts",  "m2ts", "m2t",
+        "mts", "tp",   "trp",  "mpg", "mpe", "m1v", "m2v", "vob", "mpeg", "ogv",  "ogm", "3gp",     "3g2", "rm",   "rmvb",
+        "divx", "nsv", "nuv",  "mxf", "wtv", "iso", "img", "nrg", "strm", "dvr-ms"});
+    static constexpr auto kSound = std::to_array<std::string_view>({
+        "mka", "mp2", "mp3", "m4a", "aac", "flac", "ac3", "eac3", "dts", "wav", "wma", "ogg", "opus"});
+    static constexpr auto kBeside = std::to_array<std::string_view>({
+        "srt",  "ass",  "ssa",  "sub", "idx",  "sup",  "mks", "vtt", "smi", "sami", "ttml", "dfxp", "lrc", "txt",
+        "jpg",  "jpeg", "png",  "webp", "gif", "bmp",  "tif", "tiff", "avif", "tbn", "svg",
+        "nfo",  "xml",  "json", "bif", "edl",  "ifo",  "bup", "log", "md5", "sfv",  "url",  "lnk",  "db"});
+    const auto among = [&](const auto& endings) {
+        return std::find(endings.begin(), endings.end(), ending) != endings.end();
+    };
+    return among(kVideo) ? PathEnding::Video
+         : among(kSound) ? PathEnding::Sound
+         : among(kBeside) ? PathEnding::Beside : PathEnding::None;
+}
+
+}  // namespace detail
+
+// Which of the paths a DeleteInfo reply names are folders, whose deletion
+// takes all they hold. The reply does not say, so: one the item's own file
+// or another path named lies in, and one that does not end as a file does.
+// A release's folder often ends by its sound, "Film.2010.BluRay.DTS": what
+// goes is a video, so such a path is the folder where it is the item's own
+// or no video is named. An ending not known is a folder's too: better told
+// that more goes than less. That leaves a folder that ends as a video or a
+// note does, with nothing named in it: it passes for a file.
+inline std::vector<bool> deletedFolders(const std::vector<std::string>& paths, const std::string& itemPath) {
+    std::vector<bool> folders;
+    folders.reserve(paths.size());
+    const bool video = std::any_of(paths.begin(), paths.end(), [](const std::string& path) {
+        return detail::pathEnding(path) == detail::PathEnding::Video;
+    });
+    for (const auto& path : paths) {
+        const auto ending = detail::pathEnding(path);
+        folders.push_back(ending == detail::PathEnding::None ||
+                          (ending == detail::PathEnding::Sound && (!video || path == itemPath)) ||
+                          detail::pathIsUnder(itemPath, path) ||
+                          std::any_of(paths.begin(), paths.end(),
+                                      [&](const std::string& other) { return detail::pathIsUnder(other, path); }));
+    }
+    return folders;
+}
+
 inline std::optional<std::vector<Item>> parseAncestorsArray(const std::string& text) {
     if (text.size() > kMaximumItemReplyBytes) return std::nullopt;
     const auto j = detail::parseJson(text);

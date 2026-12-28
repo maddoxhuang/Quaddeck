@@ -40,6 +40,28 @@ std::wstring typeName(const emby::Item& item) {
     return L"Video";
 }
 
+// What goes, for the window: a folder the server names is called one, since
+// all it holds goes with it, not only what the window can list.
+std::wstring deletionWarning(const std::vector<std::string>& paths, const std::string& itemPath) {
+    // With none named, not a promise that no file goes.
+    if (paths.empty()) return L"Emby names no file that goes with it.";
+    const auto kinds = emby::deletedFolders(paths, itemPath);
+    const auto folders = static_cast<std::size_t>(std::count(kinds.begin(), kinds.end(), true));
+    const auto files = paths.size() - folders;
+    if (folders == 0) {
+        return files == 1 ? L"Emby deletes this file from its disk."
+                          : L"Emby deletes these " + std::to_wstring(files) + L" files from its disk.";
+    }
+    if (files == 0) {
+        return folders == 1 ? L"Emby deletes this folder and everything in it from its disk."
+                            : L"Emby deletes these " + std::to_wstring(folders) +
+                                  L" folders and everything in them from its disk.";
+    }
+    return L"Emby deletes " + std::to_wstring(files) + (files == 1 ? L" file and " : L" files and ") +
+           std::to_wstring(folders) + (folders == 1 ? L" folder with everything in it" : L" folders with everything in them") +
+           L" from its disk.";
+}
+
 }  // namespace
 
 bool App::embyDeleteCurrent(std::uint64_t serial) const {
@@ -149,7 +171,11 @@ void App::embyDeleteJudge(std::uint64_t serial, const std::vector<emby::Item>& g
     const auto& fresh = embyPendingDelete_->fresh;
     if (const auto refusal = emby::deleteRefusal(fresh, guards); refusal != emby::DeleteRefusal::None) {
         appendDiagnostic("Emby: item " + fresh.id + " was not deleted: " + wideToUtf8Text(refusalText(refusal)));
-        showNotice(L"Not deleted: " + utf8ToWideText(emby::displayTitle(fresh)) + L" -- " + refusalText(refusal));
+        // Confirmed, it was taken for deleted: up as long as every other
+        // word that it was not.
+        const bool confirmed = embyPendingDelete_->stage == EmbyPendingDelete::Stage::Deleting;
+        showNotice(L"Not deleted: " + utf8ToWideText(emby::displayTitle(fresh)) + L" -- " + refusalText(refusal),
+                   confirmed ? 6000 : 1500);
         embyPendingDelete_.reset();
         return;
     }
@@ -256,7 +282,7 @@ void App::embyDeleteArrived(std::uint64_t serial, const EmbyClient::Response& re
             return;
         }
         appendDiagnostic("Emby: could not delete item " + item.id + ": " + response.error);
-        showNotice(L"Emby did not delete " + title + L" (" + utf8ToWideText(response.error) + L")");
+        showNotice(L"Emby did not delete " + title + L" (" + utf8ToWideText(response.error) + L")", 6000);
         return;
     }
     appendDiagnostic("Emby: deleted item " + item.id);
@@ -360,12 +386,7 @@ DeleteDialogContent App::embyDeleteDialogContent() const {
     }
     content.files.reserve(pending.paths.size());
     for (const auto& path : pending.paths) content.files.push_back(utf8ToWideText(path));
-    // With none named, not a promise that no file goes.
-    const std::wstring what = pending.paths.empty()       ? L"Emby names no file that goes with it."
-                              : pending.paths.size() == 1 ? L"Emby deletes this file from its disk."
-                                                          : L"Emby deletes these " + std::to_wstring(pending.paths.size()) +
-                                                                L" files from its disk.";
-    content.warning = what + L" This can't be undone.";
+    content.warning = deletionWarning(pending.paths, pending.fresh.path) + L" This can't be undone.";
     return content;
 }
 
