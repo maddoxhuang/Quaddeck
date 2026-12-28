@@ -232,6 +232,9 @@ void App::updateAutoHideControls(POINT cursor) {
     // below the strips.
     const bool onCapsuleSpot = inside && capsuleRevealWanted(barLayout_, static_cast<float>(local.x),
                                                              static_cast<float>(local.y), 8.0F * uiScale_);
+    // A narrow video's volume standing in front of the capsule's place is
+    // not the capsule: a pointer moving on it wakes and keeps nothing.
+    const bool onStandingVolume = inside && standingVolumeAt(local) >= 0;
     const ULONGLONG now = GetTickCount64();
     // An open menu or sync panel holds the bar and the pointer.
     if (panelMenu_ || syncPanel_) {
@@ -273,7 +276,7 @@ void App::updateAutoHideControls(POINT cursor) {
         pressedCaptionItem_ >= 0 || hotCaptionItem_ >= 0 || onShownCaption) {
         controlsLastInteraction_ = now;
     }
-    if (moved && !editing && (inInteractiveBand || inCaptionBand || onCapsuleSpot)) {
+    if (moved && !editing && (inCaptionBand || (!onStandingVolume && (inInteractiveBand || onCapsuleSpot)))) {
         controlsLastInteraction_ = now;
         setControlsVisible(true);
     }
@@ -389,15 +392,20 @@ bool App::paneDragHasTarget() const {
     return visible > 1;
 }
 
-// The widths of a pane's longest time, whole and short, at the scale drawn
-// now; the overlay keeps a string's width while it is asked for every
-// frame. Until the overlay can measure they are 0, and the layout gives the
-// time its full room.
-void App::measurePaneTime(std::size_t pane, const std::wstring& whole, const std::wstring& shortened) {
+// The widths of a pane's longest time, whole and short, and what the word
+// `waiting` before them adds, at the scale drawn now; the overlay keeps a
+// string's width while it is asked for every frame. Until the overlay can
+// measure they are 0, and the layout gives the time its full room.
+void App::measurePaneTime(std::size_t pane, const std::wstring& whole, const std::wstring& shortened,
+                          const std::wstring& waiting) {
     if (pane >= kMaxPanes) return;
+    // Its rail starts where the time on the rail's line ends: while either
+    // is dragged neither may move under the pointer.
+    if (controlDrag_ != ControlDrag::None && dragPane_ == static_cast<int>(pane)) return;
     const bool ready = overlay_.ready();
     timeTextWidths_[pane] = ready ? overlay_.measureText(whole, OverlayTextStyle::Small, uiScale_) : 0.0F;
     timeShortTextWidths_[pane] = ready ? overlay_.measureText(shortened, OverlayTextStyle::Small, uiScale_) : 0.0F;
+    timeWaitTextWidths_[pane] = ready ? overlay_.measureText(waiting, OverlayTextStyle::Small, uiScale_) : 0.0F;
 }
 
 void App::refreshChromeGeometry(const RECT& client) {
@@ -441,6 +449,7 @@ void App::refreshChromeGeometry(const RECT& client) {
         options.pillTextWidth = pillWidths_[pane];
         options.timeTextWidth = timeTextWidths_[pane];
         options.timeShortTextWidth = timeShortTextWidths_[pane];
+        options.timeWaitTextWidth = timeWaitTextWidths_[pane];
         // The only video wears no strip: its tag and its repeat, close and
         // Solo are the right-click menu's, its rail, time, volume, sound,
         // subtitles and pause the bar's. Sound and pause come back while
@@ -504,6 +513,16 @@ OverlayHit App::hitTestAt(POINT local) const {
     return hit;
 }
 
+// The pane whose open volume, standing over its own rail, is at a point of
+// the window and up, -1 for none (PaneChromeLayout::volumeOverRail).
+int App::standingVolumeAt(POINT local) const {
+    PaneArray<bool> up{};
+    for (std::size_t pane = 0; pane < kMaxPanes; ++pane) {
+        up[pane] = paneTimelineWanted_[pane] && paneTimelineAlpha_[pane] > 0.05F;
+    }
+    return standingVolumeHit(static_cast<float>(local.x), static_cast<float>(local.y), paneChrome_, activePanes(), up);
+}
+
 void App::updateHoverControls() {
     POINT cursor{};
     GetCursorPos(&cursor);
@@ -540,6 +559,9 @@ void App::updateHoverControls(POINT cursor) {
     refreshChromeGeometry(client);
 
     const bool barUp = dockProgress_ > 0.05F;
+    // A narrow video's volume standing over its rail lies in front of the
+    // capsule: on it the pointer is on that video's strip, not on the bar.
+    const int standingVolume = pointerInsidePlayer ? standingVolumeAt(local) : -1;
     // The bar's footprint is its row and the margin beneath it; the scrim
     // above the row is still the video. The capsule's is the capsule and its
     // volume: beside it, beneath it, the strips are the panes'.
@@ -547,7 +569,7 @@ void App::updateHoverControls(POINT cursor) {
     for (const auto& item : barLayout_.items) {
         onCapsule = onCapsule || item.contains(static_cast<float>(local.x), static_cast<float>(local.y));
     }
-    const bool overBar = barUp && barLayout_.row.visible() && pointerInsidePlayer &&
+    const bool overBar = barUp && barLayout_.row.visible() && pointerInsidePlayer && standingVolume < 0 &&
                          (barLayout_.capsule ? onCapsule : static_cast<float>(local.y) >= barLayout_.row.y);
     const bool overCaption = captionAlpha() > 0.05F && pointerInsidePlayer &&
                              captionLayout_.row.contains(static_cast<float>(local.x), static_cast<float>(local.y));
@@ -609,6 +631,11 @@ void App::updateHoverControls(POINT cursor) {
     } else if (panelMenu_ || syncPanel_) {
         panelHit = sheetTakesPointer() ? PanelHit{PanelHitKind::Sheet, -1, -1} : PanelHit{};
     }
+    // Nor does a row of the sheet light under a rail or a volume dragged
+    // across it.
+    if (draggingRailOrVolume() && panelHit.kind != PanelHitKind::None && panelHit.kind != PanelHitKind::Outside) {
+        panelHit = PanelHit{PanelHitKind::Sheet, -1, -1};
+    }
     // The docked browser's edge takes the pointer from the sheet and the
     // picture either side of it: neither lights while it is under the
     // pointer or dragged, and the edge does (OverlayPanelScene::edgeHot).
@@ -627,12 +654,19 @@ void App::updateHoverControls(POINT cursor) {
         const PaneChromeLayout& chrome = paneChrome_[pane];
         bool controls = chrome.timeline.visible() || chrome.volume.visible();
         for (const auto& chip : chrome.chips) controls = controls || chip.visible();
+        // A pointer resting on the volume standing over the pane's rail
+        // holds it up, as a lit key holds the bar: folded under a still
+        // pointer, the next press there would be the picture's or, in front
+        // of the capsule, one of its keys'. Only with QuadDeck's own window
+        // under the pointer, as for that key.
+        const bool resting = standingVolume == index && !overSheet && !overCaption && !panelMenu_ && !syncPanel_ &&
+                             pointerOnPlayer(cursor, false);
         // The pane's strip is up under the pointer, and held up by a drag or
         // a press on it, or a menu opened from it or over its pane.
         const bool held = ((controlDrag_ == ControlDrag::PaneSeek || controlDrag_ == ControlDrag::PaneVolume ||
                             controlDrag_ == ControlDrag::LoopPoint) &&
                            dragPane_ == index) ||
-                          pressedChipPane_ == index || pressedPillPane_ == index ||
+                          pressedChipPane_ == index || pressedPillPane_ == index || resting ||
                           (panelMenu_ && !panelMenu_->inSheet && panelMenu_->pane == index);
         paneTimelineWanted_[pane] = paneTimelineRevealWanted(
             active[pane] && controls, pointerFresh, pointerInsidePlayer, playerForeground, held,
@@ -648,10 +682,13 @@ void App::updateHoverControls(POINT cursor) {
     }
     if (controlDrag_ == ControlDrag::PanelScrollbar) hotPanelKind_ = PanelHitKind::Scrollbar;
 
-    // Hot states. A drag keeps its own target hot regardless of the pointer.
+    // Hot states. A drag keeps its own target hot regardless of the pointer,
+    // and nothing else lights then, nor does another volume open: dragged up
+    // from its rail, the pointer crosses the capsule's keys and the strips
+    // beside it on the way.
     const OverlayHit hit = panelMenu_ ? panelMenuAnchorHit()
                          : syncPanel_ ? OverlayHit{OverlayHitKind::BarItem, -1, static_cast<int>(BarItem::Sync)}
-                         : pointerInsidePlayer && !overSheet ? hitTestAt(local) : OverlayHit{};
+                         : pointerInsidePlayer && !overSheet && !dragTakesPointer() ? hitTestAt(local) : OverlayHit{};
     int hotBar = -1;
     int hotCaption = -1;
     int hotChipPane = -1;
@@ -737,8 +774,9 @@ void App::updateHoverControls(POINT cursor) {
     // a capsule stands on it. Its rail reaches the speaker, so the pointer
     // crosses no gap between them.
     int wantPaneVolume = controlDrag_ == ControlDrag::PaneVolume ? dragPane_ : hotVolume;
+    // Not for a picture dragged across the speaker to swap its video.
     if (wantPaneVolume < 0 && hotChipPane >= 0 && hotChip == static_cast<int>(PaneChip::Audio) &&
-        audioPaneEnabled(static_cast<std::size_t>(hotChipPane))) {
+        audioPaneEnabled(static_cast<std::size_t>(hotChipPane)) && !(draggingPane_ && !bottomTimelineVisible())) {
         wantPaneVolume = hotChipPane;
     }
     if (wantVolume != volumeOpen_ || wantPaneVolume != paneVolumeOpen_) {
@@ -751,6 +789,15 @@ void App::updateHoverControls(POINT cursor) {
     if (hotChanged) hotSince_ = now;
     tooltipText_.clear();
     tooltipAnchor_ = {};
+    // With its volume standing over its rail the speaker's name goes above
+    // that, not over its foot and its 0 % mark; and under the speaker where
+    // there is no room above.
+    const auto standOnVolume = [&](int pane) {
+        const PaneChromeLayout& chrome = paneChrome_[static_cast<std::size_t>(pane)];
+        if (!chrome.volumeOverRail) return;
+        const OverlayRect& speaker = chrome[PaneChip::Audio];
+        tooltipAnchor_ = {speaker.x, chrome.volume.y, speaker.width, speaker.bottom() - chrome.volume.y};
+    };
     if (controlDrag_ == ControlDrag::None && pressedBarItem_ < 0 && pressedCaptionItem_ < 0 &&
         !pressedEmptyOpen_ && !pressedEmptyEmby_ && !panelMenu_ && !syncPanel_ && now - hotSince_ >= kTooltipDelayMs) {
         if (overSheet) {
@@ -807,6 +854,7 @@ void App::updateHoverControls(POINT cursor) {
             }
             tooltipAnchor_ = paneChrome_[static_cast<std::size_t>(hotChipPane)]
                 .chips[static_cast<std::size_t>(hotChip)];
+            if (static_cast<PaneChip>(hotChip) == PaneChip::Audio) standOnVolume(hotChipPane);
         } else if (hotPill >= 0) {
             // Alone (Solo) it has no pane beside it to swap with.
             tooltipText_ = paneDragHasTarget() ? L"Video menu  ·  drag the picture to swap panes" : L"Video menu";
@@ -814,6 +862,7 @@ void App::updateHoverControls(POINT cursor) {
         } else if (hotVolume >= 0) {
             tooltipText_ = L"This video's volume";
             tooltipAnchor_ = paneChrome_[static_cast<std::size_t>(hotVolume)].volume;
+            standOnVolume(hotVolume);
         }
     }
 }
@@ -921,17 +970,29 @@ void App::buildOverlayScene() {
             : seeking ? dragFraction_
             : railFraction(static_cast<float>(lastLocalPointer_.x), barLayout_[BarItem::Seek],
                            kBarSeekInset * uiScale_);
-        const float x = barLoopPoint >= 0 || seeking
+        float x = barLoopPoint >= 0 || seeking
             ? railPointX(barLayout_[BarItem::Seek], kBarSeekInset * uiScale_, fraction)
             : static_cast<float>(lastLocalPointer_.x);
+        if (seeking && fineSeek_.used) {
+            // The mark goes by parts of a pixel then: drawn on whole ones,
+            // or the time over it would shimmer.
+            x = std::round(x);
+            scene.seek01 = railFraction(x, barLayout_[BarItem::Seek], kBarSeekInset * uiScale_);
+        }
         scene.seekHoverX = x;
         if (barLoopPoint >= 0) {
             scene.seekHoverText = (barLoopPoint == 1 ? L"Loop B  " : L"Loop A  ") +
                 formatTime(loopSecondsOnRail(barLoopShown, barLoopPoint == 1 ? barLoopEnd : barLoopA));
         } else {
-            scene.seekHoverText = (singleLoadedPane() < 0 ? L"All: " : L"") + formatTime(fraction * shownDuration);
-            // One video's own rail names the chapter there too.
-            if (barShown.pane >= 0) {
+            scene.seekHoverText = (singleLoadedPane() < 0 ? L"All: " : L"") +
+                (seeking ? draggedTimeText(fraction * shownDuration, shownDuration, barLayout_[BarItem::Seek],
+                                           kBarSeekInset * uiScale_)
+                         : formatTime(fraction * shownDuration));
+            // One video's own rail names the chapter there too, but for a
+            // fine step, which says itself instead.
+            if (seeking && fineSeek_.step > 0) {
+                scene.seekHoverText += fineSeekNote();
+            } else if (barShown.pane >= 0) {
                 scene.seekHoverText +=
                     paneChapterNote(static_cast<std::size_t>(barShown.pane), fraction * shownDuration);
             }
@@ -1009,6 +1070,7 @@ void App::buildOverlayScene() {
     scene.subtitlesOn = subtitlesSwitchedOn(singleLoadedPane());
     scene.subtitleLocale = subtitleLocale();
 
+    bool railBlockShown = false;
     for (std::size_t pane = 0; pane < kMaxPanes; ++pane) {
         OverlayPaneScene& out = scene.panes[pane];
         out = {};
@@ -1120,11 +1182,15 @@ void App::buildOverlayScene() {
             out.timeText = waiting +
                 (!paneChrome_[pane].timeShort ? timeAndLengthText(shown, sourceDuration, remainingTime_)
                  : remainingTime_ ? remainingTimeText(shown, sourceDuration) : formatTime(shown));
-            // Its longest, the duration twice, for the room it takes on a
-            // capsule: the time never reads longer, so nothing after it moves.
+            // Too narrow for both, the word stands for the time.
+            if (!isActive && paneChrome_[pane].waitAlone) out.timeText = L"wait";
+            // Its longest, the duration twice and the minus of the time
+            // left, whichever is shown, for the room it takes: the time
+            // never reads longer, so nothing moves as it counts, nor when a
+            // click on it changes what it counts.
             const std::wstring whole = formatTime(sourceDuration);
-            const std::wstring left = remainingTime_ ? L"\x2212" : L"";
-            measurePaneTime(pane, waiting + whole + L" / " + left + whole, waiting + left + whole);
+            const std::wstring left = L"\x2212" + whole;
+            measurePaneTime(pane, whole + L" / " + left, left, waiting);
             // Over the rail, where the pointer is on it or drags it: the time
             // there, and what a seek there reaches -- this video or all.
             const OverlayRect& rail = paneChrome_[pane].timeline;
@@ -1137,25 +1203,43 @@ void App::buildOverlayScene() {
                     : railFraction(static_cast<float>(lastLocalPointer_.x), rail, inset);
                 const double target = fraction * sourceDuration;
                 out.railX = railPointX(rail, inset, fraction);
+                if (dragging && fineSeek_.used) {
+                    // On whole pixels, as on the bar's rail.
+                    out.railX = std::round(out.railX);
+                    out.position01 = railFraction(out.railX, rail, inset);
+                }
+                const std::wstring time = dragging ? draggedTimeText(target, sourceDuration, rail, inset)
+                                                   : formatTime(target);
+                const bool fineStep = dragging && fineSeek_.step > 0;
                 out.railText = ownLoopPoint >= 0
                     ? (ownLoopPoint == 1 ? L"Loop B  " : L"Loop A  ") +
                           formatTime(ownLoopPoint == 1 ? ownLoopEnd : ownLoopA)
                     : (paneSeekAffectsAll(pane, target) ? std::wstring(L"All linked  ")
                                                         : paneLabel(pane) + L" only  ") +
-                          formatTime(target) + paneChapterNote(pane, target);
-                // Above that, the picture there, kept inside the pane.
+                          time + (fineStep ? fineSeekNote() : paneChapterNote(pane, target));
+                if (fineStep) {
+                    // Wider than the pane it does without what the seek
+                    // reaches, then without the word.
+                    const float room = uncoveredCell(pane).width - RailBlockMetrics{}.bubblePadding * uiScale_;
+                    if (smallTextWidth(out.railText) > room) out.railText = time + fineSeekNote();
+                    if (smallTextWidth(out.railText) > room) out.railText = time + fineSeekNote(true);
+                }
+                // Above that, the picture there, kept inside the part of the
+                // pane a docked browser leaves free, and both clear of the
+                // "All" capsule while it is up.
                 bool previewShown = false;
                 auto picture = requestSeekPreview(pane, target, previewShown);
+                const RailBlockLayout block = layOutRailBlock(
+                    pane, out.railX, out.railText,
+                    previewShown ? std::optional<float>(sources_[pane]->videoDisplayAspect()) : std::nullopt);
+                out.railBubble = block.bubble;
+                out.railGround = block.ground;
                 if (previewShown) {
-                    const float s = uiScale_;
-                    const OverlayRect cell = overlayRect(out.cell);
-                    PaneArray<float> aspect{};
-                    aspect[0] = sources_[pane]->videoDisplayAspect();
-                    out.railPreview = {seekPreviewRects(aspect, 1, out.railX, rail.y - 26.0F * s, cell.x + 6.0F * s,
-                                                        cell.right() - 6.0F * s,
-                                                        std::max(cell.y, captionInset()) + 6.0F * s, s)[0],
-                                       std::move(picture), out.position, static_cast<int>(pane)};
+                    out.railPreview = {block.picture, std::move(picture), out.position, static_cast<int>(pane)};
                 }
+                railBlockPane_ = static_cast<int>(pane);
+                railBlockReached_ = block.reached;
+                railBlockShown = true;
             }
             // Its opening or its credits, while it plays them: the
             // button that skips them, clear of the strip and the bar.
@@ -1171,7 +1255,15 @@ void App::buildOverlayScene() {
             }
         } else {
             out.timeText = L"\x2014";
-            measurePaneTime(pane, out.timeText, out.timeText);
+            // Not open yet, its length unknown. A strip with a rail keeps the
+            // room of a video over an hour, so opening it moves nothing on a
+            // narrow one, or brings back a button; a capsule closes up.
+            if (paneChrome_[pane].timeline.visible()) {
+                const std::wstring hours = L"0:00:00";
+                measurePaneTime(pane, hours + L" / \x2212" + hours, L"\x2212" + hours, L"");
+            } else {
+                measurePaneTime(pane, out.timeText, out.timeText, L"");
+            }
         }
         out.subtitlesOn = subtitlesSwitchedOn(static_cast<int>(pane));
         out.railHot = hotRailPane_ == static_cast<int>(pane);
@@ -1188,6 +1280,11 @@ void App::buildOverlayScene() {
         out.dragSource = draggingPane_ && dragSourcePane_ == static_cast<int>(pane);
         out.dropTarget = draggingPane_ && dropTargetPane_ == static_cast<int>(pane) &&
                          dropTargetPane_ != dragSourcePane_;
+    }
+    // Off the rail, or with its strip gone, the next one starts at the rail.
+    if (!railBlockShown) {
+        railBlockPane_ = -1;
+        railBlockReached_ = 0.0F;
     }
 
     scene.notice = noticeText_;
@@ -1313,6 +1410,44 @@ void App::showNotice(const std::wstring& text, ULONGLONG milliseconds) {
     noticeText_ = text;
     noticeUntil_ = GetTickCount64() + milliseconds;
     noticeLevel_ = -1.0F;
+}
+
+std::wstring App::draggedTimeText(double target, double duration, const OverlayRect& rail, float inset) const {
+    const float length = rail.width - 2.0F * inset;
+    const bool tenths = fineSeek_.used && length > 0.0F &&
+                        duration / (static_cast<double>(length) * fineSeekDivisor(fineSeek_.step)) < 1.0;
+    return tenths ? formatTimeTenths(target) : formatTime(target);
+}
+
+std::wstring App::fineSeekNote(bool shortened) const {
+    if (fineSeek_.step <= 0) return {};
+    return std::wstring(L"  \x00B7  ") + (shortened ? L"1/" : L"Fine 1/") +
+           std::to_wstring(fineSeekDivisor(fineSeek_.step));
+}
+
+float App::smallTextWidth(const std::wstring& text) {
+    return overlay_.ready() ? overlay_.measureText(text, OverlayTextStyle::Small, uiScale_)
+                            : 6.0F * uiScale_ * static_cast<float>(text.size());
+}
+
+OverlayRect App::uncoveredCell(std::size_t pane) const {
+    OverlayRect cell = overlayRect(chromeCells_[pane]);
+    cell.width = std::min(cell.right(), videoAreaWidth(scene_.width)) - cell.x;
+    return cell;
+}
+
+RailBlockLayout App::layOutRailBlock(std::size_t pane, float x, const std::wstring& text,
+                                     std::optional<float> pictureAspect) {
+    RailBlockOptions options;
+    options.x = x;
+    options.textWidth = smallTextWidth(text);
+    options.withPicture = pictureAspect.has_value();
+    options.pictureAspect = pictureAspect.value_or(0.0F);
+    options.top = std::max(chromeCells_[pane].y, captionInset());
+    options.capsule = barLayout_.capsule ? barLayout_.row : OverlayRect{};
+    options.capsuleShown = dockProgress_;
+    options.reached = railBlockPane_ == static_cast<int>(pane) ? railBlockReached_ : 0.0F;
+    return railBlockLayout(uncoveredCell(pane), paneChrome_[pane].timeline, options, uiScale_);
 }
 
 std::shared_ptr<const SeekThumbnail> App::requestSeekPreview(std::size_t pane, double seconds, bool& shown) {
@@ -1732,13 +1867,13 @@ void App::movePaneLoopPoint(std::size_t pane, bool pointB, double seconds) {
 // is on the deck, so an F6 file still moves with the master clock and lands
 // on a keyframe as one video does; an Emby stream, a paused pane and a time
 // the clock cannot reach (a point ahead of the pane's offset) move the pane.
-void App::seekBarTimelinePane(std::size_t pane, double target) {
+void App::seekBarTimelinePane(std::size_t pane, double target, SeekStyle style) {
     if (pane >= sources_.size() || !sources_[pane]) return;
     if (localPanes_[pane] && !sourcePaused_[pane] &&
         linkedTimelineCanReachSourceTime(target, syncAdjustments_[pane])) {
         seekAbsolute(timelineForSourceTime(
             target, startDelays_[pane], syncAdjustments_[pane], playbackRates_[pane]),
-            SeekStyle::Fast);
+            style);
         return;
     }
     seekPaneTo(pane, target);
@@ -1747,26 +1882,46 @@ void App::seekBarTimelinePane(std::size_t pane, double target) {
 // ---------------------------------------------------------------------------
 // Input
 
+bool App::draggingRailOrVolume() const {
+    return controlDrag_ == ControlDrag::MasterSeek || controlDrag_ == ControlDrag::PaneSeek ||
+           controlDrag_ == ControlDrag::LoopPoint || controlDrag_ == ControlDrag::Volume ||
+           controlDrag_ == ControlDrag::PaneVolume;
+}
+
+// A rail or a volume dragged has the pointer to itself: pulled up for a fine
+// seek it crosses the capsule, a volume beside the rail, other videos'
+// strips, the browser. Among videos on their own clocks so has whatever
+// else is dragged; elsewhere the pointer goes on lighting what the sheet's
+// edge, say, is dragged across, as it always has.
+bool App::dragTakesPointer() const {
+    return draggingRailOrVolume() || (controlDrag_ != ControlDrag::None && !bottomTimelineVisible());
+}
+
 void App::beginControlDrag(ControlDrag kind, int pane, POINT local) {
     controlDrag_ = kind;
     dragPane_ = pane;
+    fineSeek_ = {};
     SetCapture(videoWindow_);
     updateControlDrag(local);
 }
 
 void App::updateControlDrag(POINT local) {
     const float x = static_cast<float>(local.x);
+    const float y = static_cast<float>(local.y);
     switch (controlDrag_) {
     case ControlDrag::MasterSeek:
-        dragFraction_ = railFraction(x, barLayout_[BarItem::Seek], kBarSeekInset * uiScale_);
+        dragFraction_ = fineSeekShare(fineSeek_, dragFraction_, x, y, barLayout_[BarItem::Seek],
+                                      kBarSeekInset * uiScale_, barTime().duration, uiScale_);
         break;
     case ControlDrag::PaneSeek:
         // The pane's own rail goes when the other videos do and this one is
         // left alone; the drag then keeps where it was, and its release
         // seeks there, rather than read the start from an empty rail.
         if (dragPane_ >= 0 && paneChrome_[static_cast<std::size_t>(dragPane_)].timeline.visible()) {
-            dragFraction_ = railFraction(
-                x, paneChrome_[static_cast<std::size_t>(dragPane_)].timeline, kRailInset * uiScale_);
+            const auto pane = static_cast<std::size_t>(dragPane_);
+            dragFraction_ = fineSeekShare(fineSeek_, dragFraction_, x, y, paneChrome_[pane].timeline,
+                                          kRailInset * uiScale_, sources_[pane] ? sources_[pane]->duration() : 0.0,
+                                          uiScale_);
         }
         break;
     case ControlDrag::LoopPoint: {
@@ -1846,6 +2001,9 @@ void App::endControlDrag(bool commit) {
     const double loopRailSeconds = loopPoint >= 0 && loopRail.shown ? draggedLoopPoint(
         loopPoint == 1, static_cast<double>(dragFraction_) * loopRail.duration, loopRail.a, loopRail.end,
         loopRail.duration) : 0.0;
+    // Fine at some point, it chose its time to the tenth of a second. Only
+    // one video's own seeks on the bar's rail land anywhere but exactly.
+    const SeekStyle style = std::exchange(fineSeek_, {}).used ? SeekStyle::Exact : SeekStyle::Fast;
     controlDrag_ = ControlDrag::None;
     dragPane_ = -1;
     if (GetCapture() == videoWindow_) ReleaseCapture();
@@ -1871,13 +2029,13 @@ void App::endControlDrag(bool commit) {
             break;
         } else if (shown.pane >= 0) {
             if (shown.duration > 0.0) {
-                seekBarTimelinePane(static_cast<std::size_t>(shown.pane), dragFraction_ * shown.duration);
+                seekBarTimelinePane(static_cast<std::size_t>(shown.pane), dragFraction_ * shown.duration, style);
             }
             break;
         }
         if (duration_ > 0.0) {
             // Coarse positioning, so the same fast style the pane rails use.
-            seekAbsolute(dragFraction_ * duration_, SeekStyle::Fast);
+            seekAbsolute(dragFraction_ * duration_, style);
         }
         break;
     case ControlDrag::PaneSeek:
@@ -2345,9 +2503,19 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             pressedSkipPane_ = hit.pane;
             SetCapture(videoWindow_);
             return 0;
-        case OverlayHitKind::PaneVolume:
+        case OverlayHitKind::PaneVolume: {
+            // The foot of a volume standing over its pane's rail is where
+            // the rail is: a press below the 0 % mark, likely meant for the
+            // rail, does nothing rather than silence the video. A drag begun
+            // higher still goes down to 0 %.
+            const PaneChromeLayout& chrome = paneChrome_[static_cast<std::size_t>(hit.pane)];
+            if (chrome.volumeOverRail &&
+                static_cast<float>(local.y) > uprightVolumePill(chrome).bottom() - kRailInset * uiScale_) {
+                return 0;
+            }
             beginControlDrag(ControlDrag::PaneVolume, hit.pane, local);
             return 0;
+        }
         case OverlayHitKind::PaneTime:
             toggleRemainingTime();
             return 0;

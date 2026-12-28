@@ -422,6 +422,12 @@ inline std::wstring formatTime(double seconds) {
     return length > 0 ? std::wstring(text, static_cast<std::size_t>(length)) : std::wstring();
 }
 
+// The same with tenths of a second, "1:12:34.5", cut off as the seconds are.
+inline std::wstring formatTimeTenths(double seconds) {
+    const auto tenths = static_cast<long long>(std::max(0.0, seconds) * 10.0);
+    return formatTime(static_cast<double>(tenths / 10)) + L"." + std::to_wstring(tenths % 10);
+}
+
 // The time left after `position`, counted down with a minus: "−9:18". In
 // the whole seconds the two times show, so 0:42 of 10:00 leaves 9:18 and
 // the two always add up. The media's own seconds, not the playing speed's.

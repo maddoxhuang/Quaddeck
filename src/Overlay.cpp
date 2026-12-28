@@ -814,6 +814,7 @@ void Overlay::draw(IDXGISurface* surface, const OverlayScene& scene, bool transp
     drawPanes(scene);
     drawProgressLines(scene);
     drawBar(scene);
+    drawPanesInFront(scene);
     drawCaptionBand(scene);
     drawEmptyHint(scene);
     drawPanel(scene);
@@ -1162,7 +1163,8 @@ void Overlay::drawPanes(const OverlayScene& scene) {
                        pane.pressedChip == static_cast<int>(chip), chips[chip].toggled,
                        idle ? stripAlpha * 0.45F : stripAlpha, s, chips[chip].dimmed, pane.position);
             }
-            if (chrome.volume.visible()) {
+            // Standing over the rail it waits for the bar (drawPanesInFront).
+            if (chrome.volume.visible() && !chrome.volumeOverRail) {
                 const bool emphasised = pane.volumeHot || pane.volumeDragging;
                 if (chrome.volumeUpright) {
                     // Standing on the speaker, as the bar's popup: a pill
@@ -1191,18 +1193,45 @@ void Overlay::drawPanes(const OverlayScene& scene) {
             text(pane.label, OverlayTextStyle::BodyBold, chrome.pill, withAlpha(kText, tagAlpha),
                  DWRITE_TEXT_ALIGNMENT_CENTER, true);
         }
-        // Over the rail at the pointer: where a seek lands and what it reaches.
-        if (stripAlpha > 0.0F && chrome.timeline.visible() && pane.seekable && !pane.railText.empty()) {
-            const float width = measureText(pane.railText, OverlayTextStyle::Small, s) + 16.0F * s;
-            const float height = 22.0F * s;
-            OverlayRect bubble{pane.railX - width * 0.5F, chrome.timeline.y - height, width, height};
-            bubble.x = std::clamp(bubble.x, cell.x, std::max(cell.x, cell.right() - width));
-            fillRound(bubble, height * 0.5F, withAlpha(kPillFill, stripAlpha));
-            strokeRound(bubble, height * 0.5F, withAlpha(paneColor(pane.position, 0.8F), stripAlpha),
-                        std::max(1.0F, s));
-            text(pane.railText, OverlayTextStyle::Small, bubble, withAlpha(kText, stripAlpha));
+    }
+}
+
+// What of a pane's strip lies in front of the "All" capsule, drawn after
+// it. The volume of a narrow video, standing on its speaker over its own
+// rail: on the capsule's ground with nothing showing through, neither the
+// rail nor the capsule's keys behind it. And over the rail at the pointer
+// where a seek lands and what it reaches, with the picture there: clear of
+// the capsule where the pane has the height, on a nearly opaque ground
+// over it where not (railBlockLayout).
+void Overlay::drawPanesInFront(const OverlayScene& scene) {
+    const float s = scene.scale;
+    for (const auto& pane : scene.panes) {
+        const float stripAlpha = std::clamp(pane.timelineAlpha, 0.0F, 1.0F);
+        if (!pane.active || stripAlpha <= 0.0F) continue;
+        if (pane.chrome.volumeOverRail) {
+            const OverlayRect pill = uprightVolumePill(pane.chrome);
+            const float radius = pill.width * 0.5F;
+            D2D1_COLOR_F ground = kCapsuleFill;
+            ground.a = 1.0F;
+            const bool emphasised = pane.volumeHot || pane.volumeDragging;
+            fillRound(pill, radius, withAlpha(ground, stripAlpha));
+            strokeRound(pill, radius, withAlpha(kCapsuleEdge, stripAlpha), std::max(1.0F, s));
+            verticalRail(pill, 12.0F * s, (emphasised ? 5.0F : 4.0F) * s, pane.volume01, 6.0F * s, stripAlpha,
+                         pane.position);
         }
-        if (stripAlpha > 0.0F) seekPreview(pane.railPreview, stripAlpha, s);
+        if (pane.chrome.timeline.visible() && pane.seekable && !pane.railText.empty() && pane.railBubble.visible()) {
+            // As opaque as the frame of the picture above it (seekPreview).
+            const D2D1_COLOR_F framed = rgba(15, 19, 26, 0.94F);
+            const float share = std::clamp(pane.railGround, 0.0F, 1.0F);
+            D2D1_COLOR_F ground = blend(kPillFill, framed, share);
+            ground.a += (framed.a - kPillFill.a) * share;
+            const float radius = pane.railBubble.height * 0.5F;
+            fillRound(pane.railBubble, radius, withAlpha(ground, stripAlpha));
+            strokeRound(pane.railBubble, radius, withAlpha(paneColor(pane.position, 0.8F), stripAlpha),
+                        std::max(1.0F, s));
+            text(pane.railText, OverlayTextStyle::Small, pane.railBubble, withAlpha(kText, stripAlpha));
+        }
+        seekPreview(pane.railPreview, stripAlpha, s);
     }
 }
 

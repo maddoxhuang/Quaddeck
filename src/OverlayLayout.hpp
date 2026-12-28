@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstddef>
 #include <initializer_list>
+#include <utility>
 
 namespace quaddeck {
 
@@ -570,7 +571,9 @@ inline constexpr std::array<bool, kPaneChipCount> kEveryPaneChip{true, true, tru
 // it -- that one, a pane too short for its rail, the only video's -- has no
 // scrim: it is one capsule from the left of the row, the tag, pause and
 // time, then sound, subtitles, repeat, Solo and close, the volume standing
-// up over the speaker as the bar's does.
+// up over the speaker as the bar's does. In a pane too narrow for its
+// buttons and the time to stand as wide as that, they stand closer, and a
+// time the row still cannot hold goes to the left end of the rail's line.
 struct PaneChromeLayout {
     // The "V2" tag at the left end of the row. The only video has none.
     OverlayRect pill;
@@ -579,14 +582,31 @@ struct PaneChromeLayout {
     std::array<OverlayRect, kPaneChipCount> chips{};
     // The video's volume rail, unfolded to the left of its speaker while
     // asked for, only for a video being heard. `volumeUpright` on a row
-    // with no scrim: a popup standing on the speaker, reaching down to it.
+    // with no scrim, and in a pane too narrow for it to lie in: a popup
+    // standing on the speaker, reaching down to it. `volumeOverRail` in the
+    // latter: it stands over the pane's own seek rail and may reach over the
+    // "All" capsule, so it lies in front of both, asked first and drawn
+    // last. `volumeFoot` is how much of its foot is there for the pointer
+    // alone where no capsule's edge says so (uprightVolumePill).
     OverlayRect volume;
     bool volumeUpright{};
+    bool volumeOverRail{};
+    float volumeFoot{};
     // Where its time reads; `timeShort` when only the current time fits.
+    // `timeOnRail`: that stands at the left end of the rail's line, the row
+    // having no room for it. `waitAlone`: the row is too narrow for the word
+    // a video waiting for its start puts before its time, so the word stands
+    // in the time's place, and nothing moves once the video starts.
     OverlayRect time;
     bool timeShort{};
-    // The seek rail's hit band, above the row.
+    bool timeOnRail{};
+    bool waitAlone{};
+    // The seek rail's hit band, above the row: across the pane, or from the
+    // time at its left end. `timelineGap` is its first part after that time,
+    // where a press does nothing: everything left of the drawn line is 0 %,
+    // so a press that just missed the time would restart the video.
     OverlayRect timeline;
+    OverlayRect timelineGap;
     // The rail and the row: a press there on none of the controls is the
     // strip's, not the picture's. Only with a rail, or, for a tagged video
     // whose rail is the bar's, the row as far as its capsule reaches.
@@ -611,36 +631,53 @@ struct PaneChromeMetrics {
     float pillChipGap{8.0F};
     // Between the left of the row and its right.
     float groupGap{12.0F};
+    // How close they come where the row cannot hold everything at the gaps
+    // above; the two ends of the row then come as near as two buttons.
+    float chipGapTight{4.0F};
+    float pillChipGapTight{6.0F};
     float volumeWidth{96.0F};
     float timeWidth{120.0F};
     float timeShortWidth{60.0F};
     float railBand{22.0F};
+    // Between a time on the rail's line and what a press seeks by.
+    float railTimeGap{8.0F};
     // How far the scrim reaches above the rail.
     float bandRise{28.0F};
     // The room between the caption's strip and the bottom the bar leaves
     // that the row needs, and the row and the rail with some picture.
     float minimumHeightForRow{40.0F};
     float minimumHeightForRail{96.0F};
+    // The room after the time's measured text.
+    float timeTextTrail{2.0F};
     // A row with no scrim: how far its capsule reaches beyond what it
-    // holds, the room after the time's measured text, and the volume
-    // standing over the speaker, as the bar's -- folded where the pane
-    // leaves it less than `volumePopupMinimum` above the speaker.
+    // holds, and the volume standing over the speaker, as the bar's --
+    // folded where the pane leaves it less than `volumePopupMinimum` above
+    // the speaker.
     float capsulePaddingX{5.0F};
     float capsulePaddingY{4.0F};
-    float timeTextTrail{2.0F};
     float volumePopupWidth{28.0F};
     float volumePopupHeight{120.0F};
     float volumePopupMinimum{48.0F};
+    // The widest pane whose volume stands under a scrim too. Wider, it lies
+    // beside the speaker, where it always finds its room; up to here it
+    // would at some widths and not at others, by how long the video is, so
+    // the limit is the same whatever the time's text.
+    float volumeUprightUpTo{380.0F};
 };
 
 struct PaneChromeOptions {
     // The measured width of the tag's text.
     float pillTextWidth{};
     // The measured widths of the time's longest text, with and without its
-    // duration. On a row with no scrim the time takes only that, so the
-    // buttons after it stand beside it; 0, not yet measured, its full room.
+    // duration. On a row with no scrim, and on any row too narrow to hold
+    // everything at its usual gaps, the time takes only that; 0, not yet
+    // measured, its full room.
     float timeTextWidth{};
     float timeShortTextWidth{};
+    // What the word of a video waiting for its start adds to them, 0 for
+    // one that is not: shown where the row has room for it, never a reason
+    // for anything to leave the row.
+    float timeWaitTextWidth{};
     bool withPill{true};
     bool withTime{true};
     bool withTimeline{true};
@@ -656,12 +693,15 @@ struct PaneChromeOptions {
     std::array<bool, kPaneChipCount> chipsShown = kEveryPaneChip;
 };
 
-// Lay a pane's strip out. Where the row is too narrow for everything,
-// things leave it in a fixed order -- Solo, repeat, the duration, the time,
-// close, subtitles, sound, pause -- each still in the pane's menu; the tag
-// stays. Under a scrim the volume, unfolded, takes the time's room before
-// it stays folded; on a row with no scrim it takes none, standing over the
-// speaker.
+// Lay a pane's strip out. Where the row is too narrow for everything, what
+// it holds stands closer first and the time takes only its text's room.
+// Where even that is too wide, things leave it in a fixed order -- Solo,
+// repeat, the duration, the time, close, subtitles, sound, pause -- each
+// button still in the pane's menu; the tag stays. The time does not leave a
+// strip with a rail while that rail keeps half the pane: it goes to the left
+// end of the rail's line. Under a scrim the volume, unfolded, takes the
+// time's room before it stays folded; in a narrow pane and on a row with no
+// scrim it takes none, standing over the speaker.
 inline PaneChromeLayout paneChromeLayout(const RectF& cell, float scale, const PaneChromeOptions& options = {},
                                          const PaneChromeMetrics& metrics = {}) {
     PaneChromeLayout result;
@@ -705,25 +745,31 @@ inline PaneChromeLayout paneChromeLayout(const RectF& cell, float scale, const P
     widths[Pill] = std::min(std::max(std::max(0.0F, options.pillTextWidth) + metrics.pillPadding * s * 2.0F,
                                      pillHeight),
                             cell.width - margin * 2.0F);
-    // Under a scrim the time has its room; on a capsule, once measured, the
+    // The row as it stands with room to spare. Under a scrim the time has
+    // its room then; on a capsule and on a narrow row, once measured, the
     // room of its longest text, so the buttons after it do not move as it
     // counts.
-    const auto timeWidth = [&](bool shortened) {
+    bool narrow = false;
+    const auto timeWidth = [&](bool shortened, bool withWait) {
         const float measured = shortened ? options.timeShortTextWidth : options.timeTextWidth;
-        if (!scrim && measured > 0.0F) return measured + metrics.timeTextTrail * s;
+        if ((!scrim || narrow) && measured > 0.0F) {
+            return measured + (withWait ? std::max(0.0F, options.timeWaitTextWidth) : 0.0F) + metrics.timeTextTrail * s;
+        }
         return (shortened ? metrics.timeShortWidth : metrics.timeWidth) * s;
     };
-    widths[Time] = timeWidth(false);
+    widths[Time] = timeWidth(false, true);
     widths[Volume] = metrics.volumeWidth * s;
     constexpr std::array<Slot, 3> left{Pill, Pause, Time};
     constexpr std::array<Slot, 6> right{Volume, Audio, Subtitles, Repeat, Solo, Close};
     // The capsule's order: the left end's, then the right end's buttons.
     constexpr std::array<Slot, 8> capsuleOrder{Pill, Pause, Time, Audio, Subtitles, Repeat, Solo, Close};
-    // The tag stands a little further from what follows it than buttons
-    // from each other.
-    const auto gapAfter = [&](int previous) {
-        return (previous == Pill ? metrics.pillChipGap : metrics.chipGap) * s;
-    };
+    // Between buttons, and between the row's two ends at the least. The tag
+    // stands a little further from what follows it than buttons from each
+    // other.
+    float gap = metrics.chipGap * s;
+    float tagGap = metrics.pillChipGap * s;
+    float endsGap = metrics.groupGap * s;
+    const auto gapAfter = [&](int previous) { return previous == Pill ? tagGap : gap; };
     const auto required = [&] {
         if (!scrim) {
             float width = 0.0F;
@@ -747,37 +793,65 @@ inline PaneChromeLayout paneChromeLayout(const RectF& cell, float scale, const P
         float rightWidth = 0.0F;
         for (const Slot slot : right) {
             if (!present[slot]) continue;
-            if (rightWidth > 0.0F) rightWidth += metrics.chipGap * s;
+            if (rightWidth > 0.0F) rightWidth += gap;
             rightWidth += widths[slot];
         }
-        const float between = leftWidth > 0.0F && rightWidth > 0.0F ? metrics.groupGap * s : 0.0F;
+        const float between = leftWidth > 0.0F && rightWidth > 0.0F ? endsGap : 0.0F;
         return margin * 2.0F + leftWidth + between + rightWidth;
     };
-    // Time is there twice: first the duration goes, then the time. The tag
-    // stays, cut to the pane.
     const bool volumeAsked = present[Volume];
     present[Volume] = false;
     const auto shortenTime = [&] {
         result.timeShort = true;
-        widths[Time] = timeWidth(true);
+        widths[Time] = timeWidth(true, false);
     };
-    constexpr std::array<Slot, 8> leaveOrder{Solo, Repeat, Time, Time, Close, Subtitles, Audio, Pause};
-    for (const Slot slot : leaveOrder) {
-        if (required() <= cell.width) break;
-        if (slot == Time && present[Time] && !result.timeShort) {
-            shortenTime();
-            continue;
+    // Everything asked for fits as it stands with room to spare, or it does
+    // without the word of a waiting video, which then stands alone.
+    if (required() > cell.width) {
+        result.waitAlone = true;
+        widths[Time] = timeWidth(false, false);
+        narrow = required() > cell.width;
+    }
+    if (narrow) {
+        // Closer first, and what leaves is decided at the closest. Time is
+        // there twice: first the duration goes, then the time. The tag
+        // stays, cut to the pane.
+        const float loose = gap;
+        gap = metrics.chipGapTight * s;
+        tagGap = metrics.pillChipGapTight * s;
+        endsGap = gap;
+        widths[Time] = timeWidth(false, false);
+        constexpr std::array<Slot, 8> leaveOrder{Solo, Repeat, Time, Time, Close, Subtitles, Audio, Pause};
+        for (const Slot slot : leaveOrder) {
+            if (required() <= cell.width) break;
+            if (slot == Time && present[Time]) {
+                if (!result.timeShort) {
+                    shortenTime();
+                    continue;
+                }
+                result.timeOnRail = scrim && cell.width - margin - widths[Time] >= cell.width * 0.5F;
+            }
+            present[slot] = false;
         }
-        present[slot] = false;
+        // What is left then stands as far apart as the row allows, up to the
+        // usual gap, in whole pixels so that equal gaps look equal.
+        const auto held = std::count(present.begin(), present.end(), true);
+        const float spare = held > 1 ? (cell.width - required()) / static_cast<float>(held - 1) : 0.0F;
+        const float wider = std::max(gap, std::floor(std::min(loose, gap + spare) + 0.01F));
+        tagGap += wider - gap;
+        gap = wider;
     }
     // Under a scrim the volume is fitted to what is left, so that unfolding
     // it moves no button the pointer may be on: the time, at the other end
     // of the row, makes room for it, shortened and then gone; where even
-    // that is not enough it stays folded.
-    if (scrim && volumeAsked && present[Audio]) {
+    // that is not enough it stays folded. In a narrow pane it stands.
+    const bool volumeStands = !scrim || cell.width <= metrics.volumeUprightUpTo * s;
+    if (!volumeStands && volumeAsked && present[Audio]) {
         const bool timeWas = present[Time];
         const bool shortWas = result.timeShort;
         const float widthWas = widths[Time];
+        // On a narrow row the ends come as near as they may.
+        if (narrow) endsGap = metrics.chipGapTight * s;
         present[Volume] = true;
         if (required() > cell.width && present[Time] && !result.timeShort) shortenTime();
         if (required() > cell.width) present[Time] = false;
@@ -788,7 +862,16 @@ inline PaneChromeLayout paneChromeLayout(const RectF& cell, float scale, const P
             widths[Time] = widthWas;
         }
     }
-    if (!present[Time]) result.timeShort = false;
+    if (result.timeOnRail) {
+        // The rail's band starts after it, its line where the band's inset
+        // puts it; the strip and the scrim keep the pane's width.
+        result.time = {cell.x + margin, result.timeline.y, widths[Time], result.timeline.height};
+        result.timelineGap = {result.time.right(), result.timeline.y, metrics.railTimeGap * s, result.timeline.height};
+        result.timeline.width = result.timeline.right() - result.time.right();
+        result.timeline.x = result.time.right();
+    } else if (!present[Time]) {
+        result.timeShort = false;
+    }
 
     const auto chipBox = [&](PaneChip chip) -> OverlayRect& { return result.chips[static_cast<std::size_t>(chip)]; };
     const auto place = [&](Slot slot, const OverlayRect& box) {
@@ -798,13 +881,27 @@ inline PaneChromeLayout paneChromeLayout(const RectF& cell, float scale, const P
         case Time: result.time = box; break;
         // It reaches the speaker, so the pointer on its way from one to the
         // other never falls through a gap and folds it away.
-        case Volume: result.volume = {box.x, box.y, box.width + metrics.chipGap * s, box.height}; break;
+        case Volume: result.volume = {box.x, box.y, box.width + gap, box.height}; break;
         case Audio: chipBox(PaneChip::Audio) = box; break;
         case Subtitles: chipBox(PaneChip::Subtitles) = box; break;
         case Repeat: chipBox(PaneChip::Repeat) = box; break;
         case Solo: chipBox(PaneChip::Solo) = box; break;
         default: chipBox(PaneChip::Close) = box; break;
         }
+    };
+
+    // Standing on the speaker, as the bar's does, the volume takes no room
+    // from the row; inside the pane, or not at all.
+    const auto standVolume = [&] {
+        if (!volumeStands || !volumeAsked || !present[Audio]) return;
+        const OverlayRect& speaker = chipBox(PaneChip::Audio);
+        const float width = std::min(metrics.volumePopupWidth * s, speaker.width);
+        const float popupTop = std::max(top, speaker.y - metrics.volumePopupHeight * s);
+        if (speaker.y - popupTop < metrics.volumePopupMinimum * s) return;
+        result.volume = {speaker.x + (speaker.width - width) * 0.5F, popupTop, width, speaker.y - popupTop};
+        result.volumeUpright = true;
+        result.volumeOverRail = scrim;
+        if (scrim) result.volumeFoot = metrics.capsulePaddingY * s;
     };
 
     const float start = cell.x + margin;
@@ -834,17 +931,7 @@ inline PaneChromeLayout paneChromeLayout(const RectF& cell, float scale, const P
             const float to = beyondTag ? result.capsule.right() : x;
             result.strip = {from, rowTop, to - from, bottom - rowTop};
         }
-        // The volume stands on the speaker, as the bar's does, taking no
-        // room from the row; inside the pane, or not at all.
-        if (volumeAsked && present[Audio]) {
-            const OverlayRect& speaker = chipBox(PaneChip::Audio);
-            const float width = std::min(metrics.volumePopupWidth * s, speaker.width);
-            const float popupTop = std::max(top, speaker.y - metrics.volumePopupHeight * s);
-            if (speaker.y - popupTop >= metrics.volumePopupMinimum * s) {
-                result.volume = {speaker.x + (speaker.width - width) * 0.5F, popupTop, width, speaker.y - popupTop};
-                result.volumeUpright = true;
-            }
-        }
+        standVolume();
         return result;
     }
     for (const Slot slot : left) {
@@ -860,18 +947,19 @@ inline PaneChromeLayout paneChromeLayout(const RectF& cell, float scale, const P
         if (!present[slot]) continue;
         rightEdge -= widths[slot];
         place(slot, {rightEdge, rowTop, widths[slot], rowHeight});
-        rightEdge -= metrics.chipGap * s;
+        rightEdge -= gap;
     }
+    standVolume();
     return result;
 }
 
 // The upright volume as drawn and dragged: its popup down to the capsule's
-// top edge. The rest, the capsule's edge over the speaker, is there only so
-// the pointer climbing from the speaker crosses no gap.
+// top edge, or as far above the speaker where there is no capsule. The rest
+// is there only so the pointer climbing from the speaker crosses no gap.
 inline OverlayRect uprightVolumePill(const PaneChromeLayout& chrome) {
     if (!chrome.volumeUpright || !chrome.volume.visible()) return {};
     const float bottom = chrome.capsule.visible() ? std::min(chrome.volume.bottom(), chrome.capsule.y)
-                                                  : chrome.volume.bottom();
+                                                  : chrome.volume.bottom() - chrome.volumeFoot;
     return {chrome.volume.x, chrome.volume.y, chrome.volume.width, std::max(0.0F, bottom - chrome.volume.y)};
 }
 
@@ -890,6 +978,84 @@ inline float railPointX(const OverlayRect& rail, float inset, float share) {
     const float right = rail.right() - std::max(0.0F, inset);
     if (right <= left) return left;
     return left + (right - left) * std::clamp(share, 0.0F, 1.0F);
+}
+
+// ---------------------------------------------------------------------------
+// Fine seeking
+
+// Near its rail a seek drag takes the time from the pointer's place along
+// it. Pulled up, the same way sideways moves the time 4, then 16, then 64
+// times less, so that a second of a long video can be met on a short rail.
+// All in 96-DPI pixels above the rail's top edge.
+struct FineSeekMetrics {
+    std::array<float, 3> above{64.0F, 112.0F, 160.0F};
+    std::array<int, 3> divisors{4, 16, 64};
+    // How much lower a step is left than it is entered, so that an unsteady
+    // hand does not go back and forth over its edge.
+    float leave{6.0F};
+    // What the steps need above the rail. With less between the rail and the
+    // window's top they all move closer, in proportion.
+    float room{168.0F};
+    // A pixel worth less than this in a step is fine enough: the next step
+    // would only feel stuck.
+    double enough{0.1};
+};
+
+// A seek drag's step -- 0 at the rail, 1 to 3 above it -- and whether it has
+// had one since the press; `x` is where the pointer was last. As made, a
+// drag at its rail.
+struct FineSeek {
+    int step{};
+    bool used{};
+    float x{};
+};
+
+// How many times less than at the rail the time moves in a step.
+inline int fineSeekDivisor(int step, const FineSeekMetrics& metrics = {}) {
+    return step <= 0 ? 1 : metrics.divisors[static_cast<std::size_t>(std::min(step, 3) - 1)];
+}
+
+// The steps a rail has where one of its pixels is worth `secondsPerPixel`,
+// at 96 DPI: 0 to 3.
+inline int fineSeekSteps(double secondsPerPixel, const FineSeekMetrics& metrics = {}) {
+    int steps = 0;
+    while (steps < 3 && secondsPerPixel / fineSeekDivisor(steps, metrics) >= metrics.enough) ++steps;
+    return steps;
+}
+
+// The step of a pointer at `y`, from the step it was in.
+inline int fineSeekStep(float y, const OverlayRect& rail, int step, int steps, float scale,
+                        const FineSeekMetrics& metrics = {}) {
+    const float s = std::max(0.0F, scale);
+    if (s <= 0.0F || rail.y <= 0.0F) return 0;
+    const float fit = std::min(1.0F, rail.y / (metrics.room * s));
+    int now = 0;
+    for (int next = 1; next <= std::min(steps, 3); ++next) {
+        const float edge = metrics.above[static_cast<std::size_t>(next - 1)] - (next <= step ? metrics.leave : 0.0F);
+        if (rail.y - y >= edge * fit * s) now = next;
+    }
+    return now;
+}
+
+// A seek drag's share of its rail with the pointer at `x`, `y`, `share`
+// being the one before; `duration` is what the whole rail stands for. Until
+// it has been pulled up into a step that is the pointer's place on the
+// rail. From then on it goes by the way moved sideways, at the slower of the
+// steps moved between, so moving up or down changes nothing, nor does
+// reaching or leaving a step: the mark keeps its distance from the pointer
+// until the button is let go, at the rail again too.
+inline float fineSeekShare(FineSeek& drag, float share, float x, float y, const OverlayRect& rail, float inset,
+                           double duration, float scale, const FineSeekMetrics& metrics = {}) {
+    const float length = rail.width - 2.0F * std::max(0.0F, inset);
+    const double worth = length > 0.0F && duration > 0.0 ? duration * scale / length : 0.0;
+    const int before = drag.step;
+    drag.step = fineSeekStep(y, rail, before, fineSeekSteps(worth, metrics), scale, metrics);
+    drag.used = drag.used || drag.step > 0;
+    const float moved = x - std::exchange(drag.x, x);
+    if (!drag.used) return railFraction(x, rail, inset);
+    if (length <= 0.0F) return share;
+    const int slower = std::max(fineSeekDivisor(before, metrics), fineSeekDivisor(drag.step, metrics));
+    return std::clamp(share + moved / length / static_cast<float>(slower), 0.0F, 1.0F);
 }
 
 // ---------------------------------------------------------------------------
@@ -1030,6 +1196,130 @@ inline PaneArray<OverlayRect> seekPreviewRects(const PaneArray<float>& aspects, 
     return pictures;
 }
 
+// What stands over a pane's own rail where it is pointed at or dragged: the
+// bubble with the time there and, above it, the picture there. At the rail
+// the "All" capsule would hide most of both while it is up, so over the
+// capsule they stand above it instead, the rail and the capsule staying
+// where they are. `reached` is how far they have come up, 0 at the rail to
+// 1 clear of the capsule. Where the pane is too low for that they stay at
+// the rail and lie in front of the capsule, their ground `ground` of the
+// way from the bubble's own to nearly opaque.
+struct RailBlockLayout {
+    OverlayRect bubble;
+    // Not visible where none was asked for or none finds room.
+    OverlayRect picture;
+    float reached{};
+    float ground{};
+};
+
+struct RailBlockOptions {
+    // Where on the rail they point, the rail's own x.
+    float x{};
+    // The measured width of the bubble's text.
+    float textWidth{};
+    // The picture's shape, width over height (seekPreviewRects).
+    bool withPicture{};
+    float pictureAspect{};
+    // The highest anything of the pane may stand: its top, or the bottom of
+    // the caption's strip over it.
+    float top{};
+    // The capsule as laid out this frame, whether it shows or not, and how
+    // far it has come in. Not visible: there is none.
+    OverlayRect capsule{};
+    float capsuleShown{};
+    // `reached` of the frame before while the pointer has not left the
+    // rail since, else 0. Up once, they stay up: the capsule goes sooner
+    // under a resting pointer than the strip does, and they must not drop
+    // under it.
+    float reached{};
+};
+
+// 96-DPI metrics of the bubble and of its way over the capsule.
+struct RailBlockMetrics {
+    float bubbleHeight{22.0F};
+    // Beside the text, both sides together.
+    float bubblePadding{16.0F};
+    // From the bubble's top to the picture's bottom.
+    float pictureGap{4.0F};
+    // From the picture to the pane's sides, and from either to its top.
+    float side{6.0F};
+    // Above the capsule.
+    float clear{4.0F};
+    // Sideways of the capsule: from where they begin to rise, and how near
+    // it they are all the way up -- as near as it must come to a pane to
+    // concern it at all.
+    float risesWithin{48.0F};
+    float upWithin{8.0F};
+    // They count as at least this wide, so that a longer text -- a fine
+    // step's -- moves nothing.
+    float leastWidth{200.0F};
+};
+
+// `pane` is the part of the pane a docked browser leaves free. How far up
+// they are follows from the mark's place, with no clock of its own.
+inline RailBlockLayout railBlockLayout(const OverlayRect& pane, const OverlayRect& rail,
+                                       const RailBlockOptions& options, float scale,
+                                       const RailBlockMetrics& metrics = {}) {
+    const float s = std::max(0.0F, scale);
+    if (!pane.visible() || !rail.visible() || s <= 0.0F) return {};
+    const auto standing = [&](float lift) {
+        RailBlockLayout block;
+        const float width = std::max(0.0F, options.textWidth) + metrics.bubblePadding * s;
+        const float x = std::clamp(options.x - width * 0.5F, pane.x, std::max(pane.x, pane.right() - width));
+        block.bubble = {x, rail.y - metrics.bubbleHeight * s - lift, width, metrics.bubbleHeight * s};
+        if (options.withPicture) {
+            PaneArray<float> aspects{};
+            aspects[0] = options.pictureAspect;
+            block.picture = seekPreviewRects(
+                aspects, 1, options.x, rail.y - (metrics.bubbleHeight + metrics.pictureGap) * s - lift,
+                pane.x + metrics.side * s, pane.right() - metrics.side * s, options.top + metrics.side * s, s)[0];
+        }
+        return block;
+    };
+    RailBlockLayout block = standing(0.0F);
+    const OverlayRect& capsule = options.capsule;
+    if (!capsule.visible()) return block;
+    // At another height they are clear of it where they are: a pane that
+    // does not reach the window's bottom.
+    const float top = block.picture.visible() ? block.picture.y : block.bubble.y;
+    if (block.bubble.bottom() <= capsule.y || top >= capsule.bottom()) return block;
+
+    // What they take up sideways, at least `leastWidth` of the pane.
+    const float least = metrics.leastWidth * s;
+    float left = std::clamp(options.x - least * 0.5F, pane.x, std::max(pane.x, pane.right() - least));
+    float right = std::min(left + least, pane.right());
+    for (const OverlayRect* box : {&block.bubble, &block.picture}) {
+        if (!box->visible()) continue;
+        left = std::min(left, box->x);
+        right = std::max(right, box->right());
+    }
+    // A pane the capsule is not over, nor next to, is left alone.
+    const bool concerned = capsule.x - std::max(right, pane.right()) < metrics.upWithin * s &&
+                           std::min(left, pane.x) - capsule.right() < metrics.upWithin * s;
+    float reached = std::clamp(options.reached, 0.0F, 1.0F);
+    if (concerned) {
+        const float away = std::max({0.0F, capsule.x - right, left - capsule.right()});
+        const float t = std::clamp((metrics.risesWithin * s - away) / ((metrics.risesWithin - metrics.upWithin) * s),
+                                   0.0F, 1.0F);
+        reached = std::max(reached, std::clamp(options.capsuleShown, 0.0F, 1.0F) * t * t * (3.0F - 2.0F * t));
+    }
+    block.reached = reached;
+    if (reached <= 0.0F) return block;
+
+    // Up, the picture may be smaller for want of room, down to half; a pane
+    // lower than that keeps both at the rail.
+    const float whole = std::max(0.0F, block.bubble.bottom() - (capsule.y - metrics.clear * s));
+    const RailBlockLayout above = standing(whole);
+    if (above.bubble.y < options.top + metrics.side * s ||
+        (block.picture.visible() && above.picture.height < block.picture.height * 0.5F)) {
+        block.ground = reached;
+        return block;
+    }
+    block = standing(whole * reached);
+    block.reached = reached;
+    return block;
+}
+
 // ---------------------------------------------------------------------------
 // Hit testing
 
@@ -1060,18 +1350,33 @@ struct OverlayHit {
     int item{-1};
 };
 
-// The bar wins over the panes beneath it. Within a pane the strip's buttons
-// and volume win over its tag, and the tag over the rail; the rest of the
-// strip is its own, not the picture's. `barActive` is false while the bar is
-// hidden, so its invisible row does not swallow clicks; `chromeActive` is the
-// same for each pane's tag and `stripActive` for the rest of its strip.
+// The bar wins over the panes beneath it, but for a volume standing over a
+// narrow pane's rail, which reaches higher than the "All" capsule and lies
+// in front of it. Within a pane the strip's buttons and volume win over its
+// tag, and the tag over the rail; the rest of the strip is its own, not the
+// picture's. `barActive` is false while the bar is hidden, so its invisible
+// row does not swallow clicks; `chromeActive` is the same for each pane's tag
+// and `stripActive` for the rest of its strip.
 //
 // A pane's strip is up while the pointer is over the pane, moving, in the
 // foreground player, and not over the bar, the caption or the sheet -- or
-// while it is `held`: a drag or a press on it, or a menu opened from it.
+// while it is `held`: a drag or a press on it, a menu opened from it, or a
+// pointer resting on its volume standing over its rail.
 inline bool paneTimelineRevealWanted(bool eligible, bool fresh, bool inside, bool foreground,
                                      bool held, bool overPane, bool occluded) {
     return eligible && (held || (fresh && inside && foreground && overPane && !occluded));
+}
+
+// The pane whose open volume, standing over its own rail, is at a point, -1
+// for none: that volume lies in front of everything else on the picture.
+inline int standingVolumeHit(float px, float py, const PaneArray<PaneChromeLayout>& chrome,
+                             const PaneArray<bool>& active, const PaneArray<bool>& stripActive) {
+    for (std::size_t pane = 0; pane < kMaxPanes; ++pane) {
+        if (active[pane] && stripActive[pane] && chrome[pane].volumeOverRail && chrome[pane].volume.contains(px, py)) {
+            return static_cast<int>(pane);
+        }
+    }
+    return -1;
 }
 
 inline OverlayHit overlayHitTest(
@@ -1080,6 +1385,10 @@ inline OverlayHit overlayHitTest(
     const PaneArray<PaneChromeLayout>& chrome, const PaneArray<bool>& chromeActive,
     const PaneArray<RectF>& cells, const PaneArray<bool>& active,
     const PaneArray<bool>* stripActive = nullptr) {
+    if (const int pane = standingVolumeHit(px, py, chrome, active, stripActive ? *stripActive : chromeActive);
+        pane >= 0) {
+        return {OverlayHitKind::PaneVolume, pane, -1};
+    }
     if (barActive) {
         for (std::size_t i = 0; i < kBarItemCount; ++i) {
             if (bar.items[i].contains(px, py)) {
@@ -1109,6 +1418,8 @@ inline OverlayHit overlayHitTest(
             return {OverlayHitKind::PanePill, index, -1};
         }
         if (strip) {
+            // Between a time on the rail's line and the rail: nobody's.
+            if (chrome[pane].timelineGap.contains(px, py)) return {};
             if (chrome[pane].timeline.contains(px, py)) return {OverlayHitKind::PaneTimeline, index, -1};
             // Between its controls: neither a click on the picture nor the
             // start of a drag to swap.

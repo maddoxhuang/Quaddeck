@@ -256,14 +256,15 @@ void App::seekAbsolute(double position, SeekStyle style, bool keepEmbyPhotos) {
         // still being decoded. Dependency frames in between stay hidden, so
         // this never becomes a visible fast-forward.
         // The only video lands on a keyframe: instant, as PotPlayer does.
-        // A set of videos seeks exactly, or they would not stay in step.
+        // A set of videos seeks exactly, or they would not stay in step, and
+        // so does a drag that chose its time finely.
         // A paused pane keeps its held frame exactly; a keyframe landing
         // would move the clock to where it was paused.
         if (style == SeekStyle::Fast && keyframeSeek_ && singleLoadedPane() == static_cast<int>(index) &&
             !sourcePaused_[index]) {
             sources_[index]->requestKeyframeSeek(mapped, direction);
         } else {
-            sources_[index]->requestSeek(mapped, style == SeekStyle::Fast);
+            sources_[index]->requestSeek(mapped, style != SeekStyle::Synchronized);
         }
         const auto audioStatus = sources_[index]->audioDecodeStatus();
         audio_.flush(index, audioStatus.generation);

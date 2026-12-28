@@ -105,9 +105,13 @@ struct OverlayPaneScene {
     // The row's time.
     std::wstring timeText;
     // Over the rail while it is pointed at or dragged: the time there and
-    // what a seek reaches, centred on `railX`.
+    // what a seek reaches, centred on `railX` in `railBubble`
+    // (railBlockLayout), whose ground is `railGround` of the way to nearly
+    // opaque.
     std::wstring railText;
     float railX{};
+    OverlayRect railBubble{};
+    float railGround{};
     // Its subtitle switch: lines shown and one chosen.
     bool subtitlesOn{};
     int hotChip{-1};
@@ -614,6 +618,7 @@ private:
     // `clear` (transparent) to `dark`.
     void fillScrim(const OverlayRect& band, float clear, float dark, float alpha);
     void drawPanes(const OverlayScene& scene);
+    void drawPanesInFront(const OverlayScene& scene);
     void drawProgressLines(const OverlayScene& scene);
     void progressLine(const OverlayProgressLine& line, float scale);
     void seekPreview(const OverlaySeekPreview& preview, float alpha, float scale);

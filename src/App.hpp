@@ -63,8 +63,12 @@ namespace quaddeck {
 // Fast keeps the clock running: each pane shows the nearest keyframe at once
 // and converges on the exact position as it decodes. Panes disagree for a
 // moment afterwards, which is the price of the timeline responding
-// immediately to a drag.
-enum class SeekStyle { Synchronized, Fast };
+// immediately to a drag. The only video, playing from a file, stays on the
+// keyframe where that is chosen (`keyframeSeek_`).
+//
+// Exact is Fast without that last: a drag that used a fine step (FineSeek)
+// chose its time to the tenth of a second and lands on it.
+enum class SeekStyle { Synchronized, Fast, Exact };
 
 // The one-line boxes typed into where the sheet draws them
 // (AppTextFields.cpp): the Emby browser's search and the Emby sign-in's
@@ -137,8 +141,10 @@ private:
     float paneSubtitleClearance(std::size_t pane, bool settled = false) const;
     float paneSkipClearance(std::size_t pane) const;
     void refreshChromeGeometry(const RECT& client);
-    void measurePaneTime(std::size_t pane, const std::wstring& whole, const std::wstring& shortened);
+    void measurePaneTime(std::size_t pane, const std::wstring& whole, const std::wstring& shortened,
+                         const std::wstring& waiting);
     OverlayHit hitTestAt(POINT local) const;
+    int standingVolumeAt(POINT local) const;
     void buildOverlayScene();
     // PanelScroll drags the sheet's content; PanelScrollbar drags its thumb;
     // SheetEdge drags the docked browser's left edge (sheetEdgeAt).
@@ -148,6 +154,8 @@ private:
         None, MasterSeek, PaneSeek, Volume, PaneVolume, PanelSlider, PanelScroll, PanelScrollbar, SheetEdge,
         LoopPoint
     };
+    bool draggingRailOrVolume() const;
+    bool dragTakesPointer() const;
     void beginControlDrag(ControlDrag kind, int pane, POINT local);
     void updateControlDrag(POINT local);
     void endControlDrag(bool commit);
@@ -2305,12 +2313,28 @@ private:
     // while that is still before the loop's end, and starts over from A
     // once B is behind it; however many times it has gone round.
     void movePaneLoopPoint(std::size_t pane, bool pointB, double seconds);
-    void seekBarTimelinePane(std::size_t pane, double target);
+    void seekBarTimelinePane(std::size_t pane, double target, SeekStyle style = SeekStyle::Fast);
     void seekPaneTo(std::size_t pane, double target, bool forceIndependent = false);
     void toggleControls();
     // A click on a time, the bar's or a strip's: every one shows the time
     // left instead of the length, or the length again.
     void toggleRemainingTime();
+    // The time a seek's drag is at, for the bubble over the rail: in tenths
+    // once it has been pulled up and a pixel of the rail is worth less than
+    // a second as it is dragged now.
+    std::wstring draggedTimeText(double target, double duration, const OverlayRect& rail, float inset) const;
+    // The step it is in, for the bubble, in the place of a chapter's name:
+    // "  ·  Fine 1/4", or without the word where it is short of room. Empty
+    // at the rail.
+    std::wstring fineSeekNote(bool shortened = false) const;
+    float smallTextWidth(const std::wstring& text);
+    // A pane less what a docked browser covers of it.
+    OverlayRect uncoveredCell(std::size_t pane) const;
+    // Where the bubble saying `text` and the picture there, `pictureAspect`
+    // its shape and none without one, stand over a pane's own rail at `x`
+    // this frame.
+    RailBlockLayout layOutRailBlock(std::size_t pane, float x, const std::wstring& text,
+                                    std::optional<float> pictureAspect);
     // The picture over a rail for a pane's video at `seconds` of its own,
     // asked of its thumbnailer, made for the video the pane plays now: the
     // newest it has decoded, which may be of where the pointer was a moment
@@ -3129,11 +3153,13 @@ private:
     PaneArray<RectF> chromeCells_{};
     PaneArray<std::wstring> pillLabels_{};
     PaneArray<float> pillWidths_{-1.0F, -1.0F, -1.0F, -1.0F, -1.0F};
-    // The widths of each pane's longest time text, whole and short, as the
-    // scene last measured them: the room the time takes on a capsule
+    // The widths of each pane's longest time text, whole and short, and of
+    // the word a waiting video puts before it, as the scene last measured
+    // them: the room the time takes on a capsule and on a narrow row
     // (measurePaneTime).
     PaneArray<float> timeTextWidths_{};
     PaneArray<float> timeShortTextWidths_{};
+    PaneArray<float> timeWaitTextWidths_{};
     // A pane's tag fades with paneChromeAlpha_, the rest of its strip --
     // rail, buttons, time -- with paneTimelineAlpha_.
     PaneArray<float> paneChromeAlpha_{};
@@ -3141,7 +3167,8 @@ private:
     PaneArray<float> paneTimelineAlpha_{};
     PaneArray<bool> paneTimelineWanted_{};
     bool volumeOpen_{};
-    // The pane whose volume rail is unfolded beside its speaker, -1 none.
+    // The pane whose volume rail is unfolded beside its speaker, or stands
+    // on it, -1 none.
     int paneVolumeOpen_{-1};
     int hotBarItem_{-1};
     int pressedBarItem_{-1};
@@ -3157,6 +3184,10 @@ private:
     int hotSkipPane_{-1};
     int pressedSkipPane_{-1};
     int hotRailPane_{-1};
+    // The pane whose rail had its bubble shown last frame, -1 for none, and
+    // how far that had come up over the "All" capsule (railBlockLayout).
+    int railBlockPane_{-1};
+    float railBlockReached_{};
     int hotVolumePane_{-1};
     bool seekHot_{};
     ULONGLONG hotSince_{};
@@ -3167,6 +3198,9 @@ private:
     ControlDrag controlDrag_{ControlDrag::None};
     int dragPane_{-1};
     float dragFraction_{};
+    // How far up from its rail a seek's drag has been pulled (MasterSeek and
+    // PaneSeek); at the rail, never pulled up, before and after each.
+    FineSeek fineSeek_{};
     // A loop point's drag: which point (0 A, 1 B), whose loop it took (-1
     // the shared time's), how far from the point's mark the pointer took
     // it, and whether it has moved since. The point under the pointer on
