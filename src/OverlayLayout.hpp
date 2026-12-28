@@ -850,8 +850,6 @@ inline PaneChromeLayout paneChromeLayout(const RectF& cell, float scale, const P
         const bool timeWas = present[Time];
         const bool shortWas = result.timeShort;
         const float widthWas = widths[Time];
-        // On a narrow row the ends come as near as they may.
-        if (narrow) endsGap = metrics.chipGapTight * s;
         present[Volume] = true;
         if (required() > cell.width && present[Time] && !result.timeShort) shortenTime();
         if (required() > cell.width) present[Time] = false;
@@ -1002,12 +1000,14 @@ struct FineSeekMetrics {
 };
 
 // A seek drag's step -- 0 at the rail, 1 to 3 above it -- and whether it has
-// had one since the press; `x` is where the pointer was last. As made, a
-// drag at its rail.
+// had one since the press; `x` is where the pointer was last. `loose`: what
+// the rail stands for got another length during the drag (fineSeekRescaled).
+// As made, a drag at its rail.
 struct FineSeek {
     int step{};
     bool used{};
     float x{};
+    bool loose{};
 };
 
 // How many times less than at the rail the time moves in a step.
@@ -1039,23 +1039,36 @@ inline int fineSeekStep(float y, const OverlayRect& rail, int step, int steps, f
 
 // A seek drag's share of its rail with the pointer at `x`, `y`, `share`
 // being the one before; `duration` is what the whole rail stands for. Until
-// it has been pulled up into a step that is the pointer's place on the
-// rail. From then on it goes by the way moved sideways, at the slower of the
+// it has been pulled up into a step, or is loose, that is the pointer's place
+// on the rail. From then on it goes by the way moved sideways, at the slower of the
 // steps moved between, so moving up or down changes nothing, nor does
 // reaching or leaving a step: the mark keeps its distance from the pointer
-// until the button is let go, at the rail again too.
+// until the button is let go, at the rail again too. While the length is not
+// known -- the video being opened again -- the step stays the one it was.
 inline float fineSeekShare(FineSeek& drag, float share, float x, float y, const OverlayRect& rail, float inset,
                            double duration, float scale, const FineSeekMetrics& metrics = {}) {
     const float length = rail.width - 2.0F * std::max(0.0F, inset);
     const double worth = length > 0.0F && duration > 0.0 ? duration * scale / length : 0.0;
     const int before = drag.step;
-    drag.step = fineSeekStep(y, rail, before, fineSeekSteps(worth, metrics), scale, metrics);
+    if (duration > 0.0) drag.step = fineSeekStep(y, rail, before, fineSeekSteps(worth, metrics), scale, metrics);
     drag.used = drag.used || drag.step > 0;
     const float moved = x - std::exchange(drag.x, x);
-    if (!drag.used) return railFraction(x, rail, inset);
+    if (!drag.used && !drag.loose) return railFraction(x, rail, inset);
     if (length <= 0.0F) return share;
     const int slower = std::max(fineSeekDivisor(before, metrics), fineSeekDivisor(drag.step, metrics));
     return std::clamp(share + moved / length / static_cast<float>(slower), 0.0F, 1.0F);
+}
+
+// The share of the same time once the rail stands for `now` seconds instead
+// of `before`, and counts `later` more at the same moment: a drag keeps the
+// time it chose, not its place. Its mark is then no longer under the pointer,
+// so from there the drag goes by the way moved, as after a step; where the
+// place is the same in both, as at the very start, it is not.
+inline float fineSeekRescaled(FineSeek& drag, float share, double before, double now, double later = 0.0) {
+    if (before <= 0.0 || now <= 0.0) return share;
+    const auto same = static_cast<float>(std::clamp((share * before + later) / now, 0.0, 1.0));
+    drag.loose = drag.loose || same != share;
+    return same;
 }
 
 // ---------------------------------------------------------------------------
@@ -1361,10 +1374,34 @@ struct OverlayHit {
 // A pane's strip is up while the pointer is over the pane, moving, in the
 // foreground player, and not over the bar, the caption or the sheet -- or
 // while it is `held`: a drag or a press on it, a menu opened from it, or a
-// pointer resting on its volume standing over its rail.
+// pointer resting on its upright volume.
 inline bool paneTimelineRevealWanted(bool eligible, bool fresh, bool inside, bool foreground,
                                      bool held, bool overPane, bool occluded) {
     return eligible && (held || (fresh && inside && foreground && overPane && !occluded));
+}
+
+// A name tip's box: over the middle of what it names, or under it where there
+// is no room above; within the window's sides.
+inline OverlayRect tooltipBox(const OverlayRect& anchor, float width, float sceneWidth, float scale) {
+    const float height = 24.0F * scale;
+    const float gap = 6.0F * scale;
+    const float edge = 4.0F * scale;
+    OverlayRect box{anchor.x + (anchor.width - width) * 0.5F, anchor.y - height - gap, width, height};
+    box.x = std::clamp(box.x, edge, std::max(edge, sceneWidth - width - edge));
+    if (box.y < edge) box.y = anchor.bottom() + gap;
+    return box;
+}
+
+// The pane whose open upright volume is at a point, -1 for none: one over its
+// own rail or a Linked strip's on its capsule.
+inline int uprightVolumeHit(float px, float py, const PaneArray<PaneChromeLayout>& chrome,
+                            const PaneArray<bool>& active, const PaneArray<bool>& stripActive) {
+    for (std::size_t pane = 0; pane < kMaxPanes; ++pane) {
+        if (active[pane] && stripActive[pane] && chrome[pane].volumeUpright && chrome[pane].volume.contains(px, py)) {
+            return static_cast<int>(pane);
+        }
+    }
+    return -1;
 }
 
 // The pane whose open volume, standing over its own rail, is at a point, -1

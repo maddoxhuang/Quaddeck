@@ -145,6 +145,7 @@ private:
                          const std::wstring& waiting);
     OverlayHit hitTestAt(POINT local) const;
     int standingVolumeAt(POINT local) const;
+    int uprightVolumeAt(POINT local) const;
     void buildOverlayScene();
     // PanelScroll drags the sheet's content; PanelScrollbar drags its thumb;
     // SheetEdge drags the docked browser's left edge (sheetEdgeAt).
@@ -157,6 +158,15 @@ private:
     bool draggingRailOrVolume() const;
     bool dragTakesPointer() const;
     void beginControlDrag(ControlDrag kind, int pane, POINT local);
+    // How long what the dragged seek rail stands for is, 0 while not known;
+    // and the offset of the one video that has the bar's rail for its own,
+    // none where the rail is another.
+    double seekDragLength() const;
+    std::optional<double> seekDragOrigin() const;
+    // A seek's drag keeps the time it chose when those change, and is called
+    // off once none of the videos it was begun on is there: a file opened in
+    // their place is not sought at the old one's time.
+    void followSeekDrag();
     void updateControlDrag(POINT local);
     void endControlDrag(bool commit);
     void activateBarItem(BarItem item);
@@ -1901,6 +1911,20 @@ private:
     // A scan or a read that comes back finds its pane by the serial it left
     // with: a swap may have moved the pane, new media retired the serial.
     std::optional<std::size_t> subtitlePaneWithSerial(std::uint64_t serial) const;
+    // The video a pane has, to find it again by: its serial, 0 for none, the
+    // pane, and the path it plays from.
+    struct PaneVideo {
+        std::uint64_t serial{};
+        std::size_t pane{};
+        std::wstring path;
+    };
+    PaneVideo paneVideo(std::size_t pane) const;
+    // The pane that has it now; none once it closed or another took its
+    // place. Opened again where it was -- a list of one that loops, a set
+    // that repeats -- it is the same video under a new serial; and it is
+    // still there while its server is asked for it again and the pane has no
+    // source.
+    std::optional<std::size_t> paneOfVideo(const PaneVideo& video) const;
     // What reading a file of the pane's video found when it could not be
     // shown (Lines when it was not tried or could be), and the record of a
     // read: a file that reads now forgets its failure.
@@ -2262,7 +2286,7 @@ private:
     void setSourceAutoRepeat(std::size_t pane, bool enabled);
     void realignPaneAfterMappingChange(
         std::size_t pane, double timeline, double previousMappedTime);
-    void seekFromSourceBar(std::size_t pane, double target);
+    void seekFromSourceBar(std::size_t pane, double target, SeekStyle style = SeekStyle::Fast);
     bool paneSeekAffectsAll(std::size_t pane, double target) const;
     // The chapters of the video a pane plays, where its server names some
     // worth showing; none for any other pane.
@@ -2994,7 +3018,11 @@ private:
     // them, leaving them empty while it is open, and hands them back for its
     // command alone: a command from no menu acts on the pane as it is, and
     // an output's command from no menu chooses nothing.
+    // The video itself (paneVideo) goes with them, none in an empty pane: a file
+    // can end under the open menu and the next take its pane, and what is
+    // about one video is not done to another.
     struct PaneMenuSnapshot {
+        PaneVideo video;
         std::vector<SubtitleOption> subtitleOptions;
         int subtitlePane{-1};
         std::uint64_t subtitleSerial{};
@@ -3215,6 +3243,20 @@ private:
     // How far up from its rail a seek's drag has been pulled (MasterSeek and
     // PaneSeek); at the rail, never pulled up, before and after each.
     FineSeek fineSeek_{};
+    // What that drag was begun on (followSeekDrag): the videos of its rail,
+    // the length its share is of, and the offset of the one that has the
+    // bar's rail for its own (seekDragOrigin).
+    struct SeekDragSubject {
+        PaneArray<PaneVideo> videos{};
+        double length{};
+        std::optional<double> origin;
+        // The time last kept through a change of those, and the share that
+        // stands for it: a rail that does not reach it stands at its end,
+        // and the next one that does has it again.
+        double kept{};
+        float shown{-1.0F};
+    };
+    SeekDragSubject seekDrag_{};
     // A loop point's drag: which point (0 A, 1 B), whose loop it took (-1
     // the shared time's), how far from the point's mark the pointer took
     // it, and whether it has moved since. The point under the pointer on

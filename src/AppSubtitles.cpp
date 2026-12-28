@@ -551,6 +551,20 @@ std::optional<std::size_t> App::subtitlePaneWithSerial(std::uint64_t serial) con
     return std::nullopt;
 }
 
+App::PaneVideo App::paneVideo(std::size_t pane) const {
+    if (!paneLogicallyLoaded(pane)) return {};
+    return {subtitleSerial_[pane], pane, paths_[pane]};
+}
+
+std::optional<std::size_t> App::paneOfVideo(const PaneVideo& video) const {
+    if (video.serial == 0) return std::nullopt;
+    if (const auto pane = subtitlePaneWithSerial(video.serial)) {
+        return sources_[*pane] || !paths_[*pane].empty() ? pane : std::nullopt;
+    }
+    if (video.path.empty() || paths_[video.pane] != video.path) return std::nullopt;
+    return video.pane;
+}
+
 void App::loadSubtitleFile(std::size_t pane, const std::filesystem::path& file) {
     if (pane >= sources_.size()) return;
     if (subtitleSerial_[pane] == 0) subtitleSerial_[pane] = ++subtitleSerialCounter_;

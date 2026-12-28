@@ -1506,12 +1506,8 @@ void Overlay::drawNotice(const OverlayScene& scene) {
 void Overlay::drawTooltip(const OverlayScene& scene) {
     if (scene.tooltip.empty() || !scene.tooltipAnchor.visible()) return;
     const float s = scene.scale;
-    const float height = 24.0F * s;
     const float width = measureText(scene.tooltip, OverlayTextStyle::Small, s) + 16.0F * s;
-    OverlayRect box{scene.tooltipAnchor.x + (scene.tooltipAnchor.width - width) * 0.5F,
-                    scene.tooltipAnchor.y - height - 6.0F * s, width, height};
-    box.x = std::clamp(box.x, 4.0F * s, std::max(4.0F * s, scene.width - width - 4.0F * s));
-    if (box.y < 4.0F * s) box.y = scene.tooltipAnchor.bottom() + 6.0F * s;
+    const OverlayRect box = tooltipBox(scene.tooltipAnchor, width, scene.width, s);
     fillRound(box, 6.0F * s, rgba(10, 12, 16, 0.9F));
     strokeRound(box, 6.0F * s, kPillEdge, std::max(1.0F, s));
     text(scene.tooltip, OverlayTextStyle::Small, box, kText);

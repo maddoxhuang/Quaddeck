@@ -217,16 +217,19 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
     menu.separator();
     menu.check(CmdFullscreen, L"Fullscreen", fullscreen_, shortcut(KeyAction::Fullscreen));
     menu.option(CmdSettings, L"Settings...", false, shortcut(KeyAction::Settings));
-    // The pane's lists as they were listed go with the menu, for its command.
+    // The pane's lists as they were listed go with the menu, for its command,
+    // and the video it is about.
+    PaneMenuSnapshot listed = takePaneMenuSnapshot();
+    if (pane >= 0) listed.video = paneVideo(static_cast<std::size_t>(pane));
     openWindowMenu(std::move(menu), anchor,
-                   [this, snapshot = takePaneMenuSnapshot(), pane](unsigned command) {
+                   [this, snapshot = std::move(listed), pane](unsigned command) {
                        runPaneMenuCommand(snapshot, command, pane);
                    },
                    pane);
 }
 
 App::PaneMenuSnapshot App::takePaneMenuSnapshot() {
-    PaneMenuSnapshot snapshot{std::move(subtitleMenuOptions_), subtitleMenuPane_, subtitleMenuSerial_,
+    PaneMenuSnapshot snapshot{{}, std::move(subtitleMenuOptions_), subtitleMenuPane_, subtitleMenuSerial_,
                               std::move(audioMenuTracks_), audioMenuPane_, audioMenuSerial_,
                               std::move(embyFavoriteMenuOffer_), std::move(embyDeleteMenuOffer_),
                               std::move(chapterMenuStarts_), chapterMenuPane_, chapterMenuSerial_,
@@ -250,7 +253,55 @@ void App::clearPaneMenuSnapshot() {
     audioMenuOutputs_.clear();
 }
 
+namespace {
+
+constexpr const wchar_t* kVideoChanged = L"The video changed while the menu was open; choose again";
+
+// The menu's lines about the one video it was opened on, other than those
+// that keep what they listed themselves: its subtitles, audio tracks and
+// chapters, and its marks on its server. Replace is the pane's, whatever
+// plays there.
+bool aboutTheMenusVideo(unsigned command) {
+    switch (command) {
+    case CmdClosePane:
+    case CmdSelectAudio:
+    case CmdPaneMute:
+    case CmdResetPaneOffset:
+    case CmdTogglePanePause:
+    case CmdTogglePaneRepeat:
+    case CmdToggleSolo:
+    case CmdToggleExpanded:
+    case CmdPreviousFile:
+    case CmdNextFile:
+    case CmdPaneLoopSetA:
+    case CmdPaneLoopSetB:
+    case CmdPaneLoopToggle:
+    case CmdPaneLoopClear:
+    case CmdZoomIn:
+    case CmdZoomOut:
+    case CmdZoomReset:
+    case CmdAudioEarlier:
+    case CmdAudioLater:
+    case CmdAudioDelayReset:
+        return true;
+    default:
+        return (command >= CmdSpeed025 && command <= CmdSpeed200) ||
+               (command >= CmdViewFit && command <= CmdViewStretch);
+    }
+}
+
+}  // namespace
+
 void App::runPaneMenuCommand(const PaneMenuSnapshot& snapshot, unsigned command, int pane) {
+    if (snapshot.video.serial != 0 && aboutTheMenusVideo(command)) {
+        // A swap moved the video; another file, or none, has its pane now.
+        const auto now = paneOfVideo(snapshot.video);
+        if (!now) {
+            showNotice(kVideoChanged);
+            return;
+        }
+        pane = static_cast<int>(*now);
+    }
     subtitleMenuOptions_ = snapshot.subtitleOptions;
     subtitleMenuPane_ = snapshot.subtitlePane;
     subtitleMenuSerial_ = snapshot.subtitleSerial;
@@ -312,7 +363,7 @@ std::optional<std::size_t> App::menuCommandPane(int menuPane, std::uint64_t menu
     if (menuPane != pane || subtitleSerial_[index] == menuSerial) return index;
     // A swap moves the serial with the video.
     if (const auto found = subtitlePaneWithSerial(menuSerial)) return found;
-    showNotice(L"The video changed while the menu was open; choose again");
+    showNotice(kVideoChanged);
     return std::nullopt;
 }
 
