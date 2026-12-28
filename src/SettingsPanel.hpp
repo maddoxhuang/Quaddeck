@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -142,6 +143,8 @@ enum class SettingId {
     EmbyReplaceCancel,
     // F5 > General's switch "Each folder keeps its own sort and All videos".
     OwnFolderSorts,
+    // F5 > General's switch for the browsers' "External subs" button.
+    ExternalSubtitleFilter,
     // F5 > General's switch for deleting from the Emby server.
     EmbyDeleteAllowed,
     // F5 > General's button clearing the Emby pictures kept on disk.
@@ -540,7 +543,15 @@ struct PanelListRun {
     int perLine{1};
     float tileWidth{220.0F};
     float tileAspect{16.0F / 9.0F};
+    // A list narrowed to some of its entries names them here instead, in
+    // rising order: entry i is (*params)[paramsAt + i], and firstParam and
+    // paramStep say nothing.
+    std::shared_ptr<const std::vector<int>> params;
+    std::size_t paramsAt{};
 
+    int paramOf(std::size_t entry) const {
+        return params ? (*params)[paramsAt + entry] : firstParam + static_cast<int>(entry) * paramStep;
+    }
     std::size_t rowCount() const {
         if (kind != PanelRowKind::Tiles) return entries;
         const auto line = static_cast<std::size_t>(std::max(1, perLine));
@@ -550,8 +561,16 @@ struct PanelListRun {
     // Everything but where it starts.
     bool sameShape(const PanelListRun& other) const {
         return entries == other.entries && kind == other.kind && id == other.id && firstParam == other.firstParam &&
-               paramStep == other.paramStep && (kind != PanelRowKind::Tiles ||
+               paramStep == other.paramStep && sameParams(other) && (kind != PanelRowKind::Tiles ||
                (perLine == other.perLine && tileWidth == other.tileWidth && tileAspect == other.tileAspect));
+    }
+    // Asked with `entries` known to be equal.
+    bool sameParams(const PanelListRun& other) const {
+        if (!params || !other.params) return !params && !other.params;
+        if (params == other.params && paramsAt == other.paramsAt) return true;
+        const auto first = params->begin() + static_cast<std::ptrdiff_t>(paramsAt);
+        return std::equal(first, first + static_cast<std::ptrdiff_t>(entries),
+                          other.params->begin() + static_cast<std::ptrdiff_t>(other.paramsAt));
     }
     // Its `index`-th row, bare: kind, id and the params of its entries; a
     // Tiles row also its tiles' size and one empty title per tile.
@@ -561,7 +580,7 @@ struct PanelListRun {
         row.id = id;
         row.contentPending = true;
         if (kind != PanelRowKind::Tiles) {
-            row.param = firstParam + static_cast<int>(index) * paramStep;
+            row.param = paramOf(index);
             return row;
         }
         const auto line = static_cast<std::size_t>(std::max(1, perLine));
@@ -572,7 +591,7 @@ struct PanelListRun {
         row.options.resize(end > start ? end - start : 0);
         row.tileParams.reserve(row.options.size());
         for (std::size_t entry = start; entry < end; ++entry) {
-            row.tileParams.push_back(firstParam + static_cast<int>(entry) * paramStep);
+            row.tileParams.push_back(paramOf(entry));
         }
         return row;
     }
@@ -599,11 +618,20 @@ inline std::vector<PanelRow> panelRowsWithRuns(std::vector<PanelRow> rows, const
 inline std::optional<std::size_t> panelListRowOf(const std::vector<PanelListRun>& runs, SettingId id, int param) {
     for (const auto& run : runs) {
         if (run.id != id || run.paramStep == 0) continue;
-        const long long offset = static_cast<long long>(param) - run.firstParam;
-        if (offset % run.paramStep != 0) continue;
-        const long long entry = offset / run.paramStep;
-        if (entry < 0 || static_cast<unsigned long long>(entry) >= run.entries) continue;
-        const auto index = static_cast<std::size_t>(entry);
+        std::size_t index = 0;
+        if (run.params) {
+            const auto first = run.params->begin() + static_cast<std::ptrdiff_t>(run.paramsAt);
+            const auto last = first + static_cast<std::ptrdiff_t>(run.entries);
+            const auto found = std::lower_bound(first, last, param);
+            if (found == last || *found != param) continue;
+            index = static_cast<std::size_t>(found - first);
+        } else {
+            const long long offset = static_cast<long long>(param) - run.firstParam;
+            if (offset % run.paramStep != 0) continue;
+            const long long entry = offset / run.paramStep;
+            if (entry < 0 || static_cast<unsigned long long>(entry) >= run.entries) continue;
+            index = static_cast<std::size_t>(entry);
+        }
         if (run.kind != PanelRowKind::Tiles) return run.at + index;
         return run.at + index / static_cast<std::size_t>(std::max(1, run.perLine));
     }

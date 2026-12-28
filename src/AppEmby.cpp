@@ -128,6 +128,11 @@ void App::embyConfigure(const emby::Session& session) {
         // Those out are dropped by the account serial when they come.
         embySubtitleQuestions_.clear();
         embySubtitleQuestionsOut_ = 0;
+        embyExternal_.clear();
+        embyExternalAsked_.clear();
+        embyExternalOut_.clear();
+        embyExternalFailures_ = 0;
+        embyExternalList_.reset();
         // So is a shape question; the shapes go with the pictures below.
         embyShapeQuestionOut_ = false;
         // A favorite change still out was the old account's; its answer is

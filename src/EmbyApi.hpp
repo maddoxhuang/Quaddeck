@@ -128,6 +128,8 @@ struct Item {
     // stored (Width/Height) and as shown (AspectRatio), 0 where not said;
     // `streamsRead` once a reply carried MediaStreams at all.
     bool streamsRead{};
+    // One of them is a text subtitle in a file of its own.
+    bool externalSubtitle{};
     float storedAspect{};
     float displayAspect{};
     // Optional information for a detail page; list replies often omit it.
@@ -1086,6 +1088,23 @@ inline std::vector<std::vector<std::string>> subtitleBatches(const std::vector<s
     return batches;
 }
 
+// The streams of the videos named.
+inline std::string mediaStreamsPath(const std::string& userId, const std::vector<std::string>& ids) {
+    std::string list;
+    for (const auto& id : ids) list += (list.empty() ? "" : ",") + id;
+    return "/Users/" + urlEncode(userId) + "/Items?Ids=" + urlEncode(list) +
+           "&Fields=MediaStreams&EnableImages=false&EnableUserData=false&Limit=" +
+           std::to_string(std::max<std::size_t>(1, ids.size()));
+}
+
+// Of the videos with text subtitles, those that have them in files: no query
+// the server takes tells them from streams inside, so the streams
+// themselves are asked for (Item::externalSubtitle), and only of videos
+// known to have text subtitles.
+inline std::string externalSubtitlesPath(const std::string& userId, const std::vector<std::string>& ids) {
+    return mediaStreamsPath(userId, ids);
+}
+
 // --- the shape of a video ------------------------------------------------------
 
 // The server takes a video's picture from its frame as stored, so a video
@@ -1095,11 +1114,7 @@ inline std::vector<std::vector<std::string>> subtitleBatches(const std::vector<s
 // whole list runs to megabytes (above), so the videos whose pictures are
 // on the screen are asked about by id, a screenful at a time.
 inline std::string videoShapesPath(const std::string& userId, const std::vector<std::string>& ids) {
-    std::string list;
-    for (const auto& id : ids) list += (list.empty() ? "" : ",") + id;
-    return "/Users/" + urlEncode(userId) + "/Items?Ids=" + urlEncode(list) +
-           "&Fields=MediaStreams&EnableImages=false&EnableUserData=false&Limit=" +
-           std::to_string(std::max<std::size_t>(1, ids.size()));
+    return mediaStreamsPath(userId, ids);
 }
 
 // A stream's AspectRatio as the server words it -- "9:16", "16:9",
@@ -1670,6 +1685,15 @@ inline void videoShapeFromStreams(Item& item, const json& streams) {
     }
 }
 
+// Whether one of `streams` is a subtitle file the player would show: text,
+// and outside the video. A picture subtitle's file is not shown.
+inline bool hasExternalTextSubtitle(const json& streams) {
+    return streams.is_array() && std::any_of(streams.begin(), streams.end(), [](const json& stream) {
+        return stream.is_object() && str(stream, "Type") == "Subtitle" && flag(stream, "IsExternal") &&
+               (flag(stream, "IsTextSubtitleStream") || isTextSubtitleCodec(str(stream, "Codec")));
+    });
+}
+
 inline void metadataTechnicalInfo(Item& item, const json& streams) {
     if (!streams.is_array()) return;
     const auto append = [](std::string& text, const std::string& part) {
@@ -1781,6 +1805,7 @@ inline void itemDetailsFromJson(Item& item, const json& j) {
     if (const auto streams = j.find("MediaStreams"); streams != j.end()) {
         metadataTechnicalInfo(item, *streams);
         videoShapeFromStreams(item, *streams);
+        item.externalSubtitle = hasExternalTextSubtitle(*streams);
     }
     item.chapters = chaptersFromJson(j);
     if (item.chapters.empty()) {

@@ -82,6 +82,9 @@ struct AppSettings {
     bool ownFolderSorts{};
     FolderSorts folderSorts;
     FolderFlats folderFlats;
+    // Whether the browsers offer to list only the videos with external
+    // subtitles; that it is on is embyBrowser's externalSubtitles.
+    bool externalSubtitleFilter{};
     // Whether a right-click offers to delete a video from the Emby server.
     bool embyDelete{};
     // Never RepeatList: that is InOrder with the list looping.
@@ -231,7 +234,9 @@ inline bool readStyle(std::wistream& input, StyleState& state) {
 // line's.
 // 32 adds the `soloaudio` line: whether a video shown alone among several
 // becomes the one heard.
-inline constexpr int kAppSettingsVersion = 32;
+// 33 adds the `subtitlefilter` line: whether the browsers offer to list only
+// the videos with external subtitles, and whether they do.
+inline constexpr int kAppSettingsVersion = 33;
 
 // The keys of the actions whose keys differ from their defaults, as
 // keyBindingsFrom takes them; nothing for keys that are not a table.
@@ -344,6 +349,8 @@ inline bool writeAppSettings(std::wostream& output, const AppSettings& state) {
     output << L"folderflats " << state.folderFlats.keys.size() << L'\n';
     for (const auto& key : state.folderFlats.keys) output << L"folderflat " << utf8ToWideText(key) << L'\n';
     output << L"soloaudio " << state.soloAudio << L'\n';
+    output << L"subtitlefilter " << state.externalSubtitleFilter << L' '
+           << (state.externalSubtitleFilter && browser.externalSubtitles) << L'\n';
     return writeStyle(output, state.style);
 }
 
@@ -363,6 +370,7 @@ inline bool readAppSettings(std::wistream& input, AppSettings& state) {
     state.ownFolderSorts = false;
     state.folderSorts = FolderSorts{};
     state.folderFlats = FolderFlats{};
+    state.externalSubtitleFilter = false;
     state.embyDelete = false;
     state.playOrder = PlayOrder::InOrder;
     state.loopList = false;
@@ -621,6 +629,12 @@ inline bool readAppSettings(std::wistream& input, AppSettings& state) {
     // Older files predate the switch: the sound stays where it was chosen.
     if (version >= 32) {
         if (!(input >> key) || key != L"soloaudio" || !(input >> state.soloAudio)) return false;
+    }
+    // Older files predate the filter: not offered, every video listed.
+    if (version >= 33) {
+        bool on{};
+        if (!(input >> key) || key != L"subtitlefilter" || !(input >> state.externalSubtitleFilter >> on)) return false;
+        state.embyBrowser.externalSubtitles = state.externalSubtitleFilter && on;
     }
     if (!readStyle(input, state.style) || !std::isfinite(state.volume)) return false;
     state.decode = static_cast<DecodeMode>(std::clamp(decode, 0, 2));

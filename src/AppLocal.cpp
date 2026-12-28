@@ -253,7 +253,26 @@ bool App::localListCovers(const std::wstring& path) const {
 }
 
 bool App::localListHolds(const std::wstring& path) const {
-    return !localList_.empty() && localListCovers(path) && localEntryIndex(localList_, path) >= 0;
+    if (!localListCovers(path)) return false;
+    return localEntryIndex(localList_, path) >= 0 ||
+           (externalSubtitlesOnly() && localEntryIndex(localEntries_, path) >= 0);
+}
+
+bool App::localFolderHasVideos() const {
+    return !localList_.empty() || (externalSubtitlesOnly() && !localEntries_.empty());
+}
+
+std::vector<LocalEntry> App::localWalk(const std::wstring& path) const {
+    if (!externalSubtitlesOnly() || localEntryIndex(localList_, path) >= 0) return localList_;
+    auto entries = localEntries_;
+    orderLocalFolder(entries, localDirectory_);
+    return entries;
+}
+
+void App::orderLocalFolder(std::vector<LocalEntry>& entries, const std::wstring& folder) const {
+    const auto sort = localFolderSort(folder);
+    orderLocalEntries(entries, emby::sortKeyFromIndex(sort.sort), sort.descending,
+                      sessionSeed_ ^ std::hash<std::wstring>{}(folder));
 }
 
 void App::listLocalFolder(const std::wstring& directory, bool force) {
@@ -382,7 +401,7 @@ void App::requestSiblingFolder(const std::wstring& path) {
     const std::wstring directory = localDirectory(path);
     if (directory.empty()) return;
     // The F6 list of the same folder, read or being read, answers instead.
-    if (sameLocalDirectory(directory, localDirectory_) && (!localList_.empty() || localListLoading_)) return;
+    if (sameLocalDirectory(directory, localDirectory_) && (localFolderHasVideos() || localListLoading_)) return;
     // Only the folders the panes are in are kept.
     std::erase_if(siblingFolders_, [&](const SiblingFolder& folder) {
         if (sameLocalDirectory(folder.directory, directory)) return false;
@@ -440,9 +459,9 @@ void App::applyLocalProbes(std::uint64_t serial, std::wstring directory,
 void App::orderLocalList() {
     const auto previous = std::move(localList_);
     localList_ = localEntries_;
-    const auto sort = localFolderSort(localDirectory_);
-    orderLocalEntries(localList_, emby::sortKeyFromIndex(sort.sort), sort.descending,
-                      sessionSeed_ ^ std::hash<std::wstring>{}(localDirectory_));
+    orderLocalFolder(localList_, localDirectory_);
+    // After the order, so a shuffle is the same with the filter and without.
+    if (externalSubtitlesOnly()) std::erase_if(localList_, [](const LocalEntry& entry) { return !entry.subtitleFile; });
     const bool sameOrder = previous.size() == localList_.size() &&
         std::equal(previous.begin(), previous.end(), localList_.begin(), [](const LocalEntry& left, const LocalEntry& right) {
             return left.path == right.path;
@@ -550,15 +569,19 @@ bool App::localFolderFlat(const std::wstring& folder) const {
 }
 
 void App::localToolbarAction(int part) {
-    if (part < 0 || part > 2) return;
-    // Thumbnails and All videos are buttons of their own and switch at once;
-    // the row saves them (activatePanelRow).
+    if (part < 0 || part > 3) return;
+    // Thumbnails, All videos and External subs are buttons of their own and
+    // switch at once; the row saves them (activatePanelRow).
     if (part == 0) {
         localSetView(embyBrowser_.view == 0 ? 1 : 0);
         return;
     }
     if (part == 2) {
         localSetFlat(!localFolderFlat(localDirectory_));
+        return;
+    }
+    if (part == 3) {
+        setExternalSubtitlesOnly(!embyBrowser_.externalSubtitles);
         return;
     }
     const auto key = emby::sortKeyFromIndex(localFolderSort(localDirectory_).sort);
@@ -647,7 +670,7 @@ void App::localPlayItem(const std::wstring& path, const std::vector<LocalEntry>&
             !emby::isLocator(legacyPath) && legacyPath.find(L"://") == std::wstring::npos) {
             LocalPanePlayback legacy;
             if (localListHolds(legacyPath)) {
-                legacy.queue = localList_;
+                legacy.queue = localWalk(legacyPath);
             } else {
                 // The old folder can be an unavailable share. Capture its
                 // sole known item immediately, then enumerate off the UI
@@ -1090,7 +1113,7 @@ void App::processExternalFiles() {
         const auto queueSort = emby::sortKeyFromIndex(folderSort.sort);
         const bool queueDescending = folderSort.descending;
         if (queueCached) {
-            queue = localList_;
+            queue = localWalk(path);
         } else {
             queue.push_back(LocalEntry{path});
         }
@@ -1385,6 +1408,10 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
         // lit while they are on, as the Emby browser's filters do.
         PanelRow& toolbar = add.buttons(SettingId::LocalToolbar, {L"Thumbnails", sort + L" \x25BE", L"All videos"});
         toolbar.buttonsOn = {embyBrowser_.view != 0, false, localFolderFlat(localDirectory_)};
+        if (externalSubtitleFilter_) {
+            toolbar.options.push_back(L"External subs");
+            toolbar.buttonsOn.push_back(externalSubtitlesOnly());
+        }
         toolbar.toolbar = true;
     }
     // The folder, the way around and the view stay under the header while
@@ -1404,20 +1431,28 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
         retry.id = SettingId::LocalRetry;
         retry.options = {L"Retry"};
         rows.push_back(std::move(retry));
+    } else if (localList_.empty() && localFolderHasVideos()) {
+        add.note(localListFlat_ ? L"No video in this folder or its subfolders has external subtitles."
+                                : L"No video in this folder has external subtitles.");
     } else if (nothing) add.note(localListFlat_ ? L"No videos in this folder or its subfolders." : L"No videos in this folder.");
     if (!nothing) {
         std::wstring count;
         if (folders > 0) count = std::to_wstring(folders) + (folders == 1 ? L" folder" : L" folders");
         if (!localList_.empty()) {
             if (!count.empty()) count += L"  \x00B7  ";
-            count += std::to_wstring(localList_.size()) + (localList_.size() == 1 ? L" video" : L" videos");
+            // Narrowed, how many of the folder's it lists.
+            const std::size_t videos = externalSubtitlesOnly() ? localEntries_.size() : localList_.size();
+            if (externalSubtitlesOnly()) count += std::to_wstring(localList_.size()) + L" of ";
+            count += std::to_wstring(videos) + (videos == 1 ? L" video" : L" videos");
             if (localListFlat_) count += L", subfolders included";
         }
         add.note(std::move(count));
-        if (localListCapped_) {
-            add.note(L"Only the first " + std::to_wstring(kLocalFlatLimit) +
-                     L" are listed. Open a folder further in for the rest.");
-        }
+    }
+    // Narrowed, also of a list that shows none: the rest were not looked at.
+    if (localListCapped_ && (!nothing || localFolderHasVideos())) {
+        add.note(L"Only the first " + std::to_wstring(kLocalFlatLimit) +
+                 (externalSubtitlesOnly() ? L" were checked." : L" are listed.") +
+                 L" Open a folder further in for the rest.");
     }
     // What the folder says above its list is about all of it: a list on
     // cards (browserListOnCards) has it on none.

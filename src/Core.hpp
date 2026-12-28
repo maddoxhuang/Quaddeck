@@ -100,6 +100,9 @@ struct EmbyBrowserPrefs {
     bool unplayed{};
     bool flat{};         // every video under a folder, subfolders flattened
     bool favorites{};    // only the account's favorites under the page
+    // Only the videos with a subtitle file of their own, in F6 and Emby
+    // alike; never on while F5 > General's switch does not offer it.
+    bool externalSubtitles{};
     // A title chosen on a person's page opens its information page, where
     // its library has them; off, it plays at once whatever its library says.
     bool personDetails{true};

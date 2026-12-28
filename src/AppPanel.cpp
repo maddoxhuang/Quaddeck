@@ -450,6 +450,9 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
         rows.back().description = L"Emby and F6 folders show the sort last chosen in them, and All videos only where "
                                   L"it was turned on in them. A folder never sorted shows the sort chosen last. While "
                                   L"this is off, every folder shows the sort and All videos chosen last.";
+        add.toggle(SettingId::ExternalSubtitleFilter, -1, L"Filter by external subtitles", externalSubtitleFilter_);
+        rows.back().description = L"Adds an External subs button to the F6 and Emby toolbars. While it is lit, only "
+                                  L"videos with a subtitle file beside them are listed; folders stay.";
         add.toggle(SettingId::EmbyDeleteAllowed, -1, L"Delete videos from the Emby server", embyDeleteEnabled_);
         rows.back().description = L"Right-click one in the browser. Emby deletes the files from its disk. A favorite, "
                                   L"and an episode of a favorite series or season, is never deleted.";
@@ -1509,6 +1512,11 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         setOwnFolderSorts(!ownFolderSorts_);
         showNotice(ownFolderSorts_ ? L"Each folder keeps its own sort and All videos"
                                    : L"Every folder shows the sort and All videos chosen last");
+        break;
+    case SettingId::ExternalSubtitleFilter:
+        setExternalSubtitleFilter(!externalSubtitleFilter_);
+        showNotice(externalSubtitleFilter_ ? L"External subs is on the F6 and Emby toolbars"
+                                           : L"External subs is off the toolbars; every video is listed");
         break;
     case SettingId::EmbyDeleteAllowed:
         embyDeleteEnabled_ = !embyDeleteEnabled_;

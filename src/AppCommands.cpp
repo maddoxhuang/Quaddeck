@@ -801,10 +801,10 @@ bool App::siblingFiles(const std::wstring& path, std::vector<std::wstring>& file
     const std::wstring directory = localDirectory(path);
     if (directory.empty()) return true;
     std::vector<LocalEntry> entries;
-    if (localListCovers(path) && !localList_.empty()) {
+    if (localListCovers(path) && localFolderHasVideos()) {
         // The list the sheet shows is the list that is walked, every video
         // under its folder when it lists those.
-        entries = localList_;
+        entries = localWalk(path);
     } else {
         // Read and found empty counts as unread: the share may be back.
         const auto found = std::find_if(siblingFolders_.begin(), siblingFolders_.end(),
@@ -813,9 +813,7 @@ bool App::siblingFiles(const std::wstring& path, std::vector<std::wstring>& file
             });
         if (found == siblingFolders_.end()) return false;
         entries = found->entries;
-        const auto sort = localFolderSort(directory);
-        orderLocalEntries(entries, emby::sortKeyFromIndex(sort.sort), sort.descending,
-                          sessionSeed_ ^ std::hash<std::wstring>{}(directory));
+        orderLocalFolder(entries, directory);
     }
     // File names rather than whole paths: the stored path came from a dialog
     // or a drop and need not be spelled the way the directory listing is.
@@ -848,7 +846,9 @@ bool App::playlistPlace(std::size_t pane, int& position, std::size_t& count) con
     if (localListCovers(path) && !localList_.empty()) {
         count = localList_.size();
         position = localEntryIndex(localList_, path);
-        return true;
+        // Left out by the external subtitle filter, it is walked through
+        // the whole folder (localWalk), as siblingFiles says below.
+        if (position >= 0 || !externalSubtitlesOnly()) return true;
     }
     std::vector<std::wstring> files;
     if (!siblingFiles(path, files, position)) return false;

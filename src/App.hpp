@@ -240,6 +240,14 @@ private:
     static LocalProbe probeLocalFile(const std::wstring& path, const std::atomic<std::uint64_t>& token,
                                      std::uint64_t serial);
     void orderLocalList();
+    // `entries`, as read from `folder`, in the order that folder shows.
+    void orderLocalFolder(std::vector<LocalEntry>& entries, const std::wstring& folder) const;
+    // Whether the F6 folder was read and holds videos, listed or left out
+    // by the external subtitle filter.
+    bool localFolderHasVideos() const;
+    // What is walked from a video of the F6 folder: the list shown, or for
+    // a video the external subtitle filter leaves out of it the whole folder.
+    std::vector<LocalEntry> localWalk(const std::wstring& path) const;
     // What a browser list row's marks come from besides its own entry,
     // gathered once a frame: the items and files being played, and whether
     // a search still reads (its items take no press until it is whole). An
@@ -893,11 +901,20 @@ private:
     // The switch "Each folder keeps its own sort and All videos": the lists
     // shown, or hidden to be shown again, follow at once.
     void setOwnFolderSorts(bool on);
+    // Only the videos with a subtitle file of their own are listed, in F6
+    // and on the Emby pages that take it: chosen with the toolbars'
+    // "External subs", which F5 > General's switch offers. Turned off, the
+    // switch lists every video again.
+    bool externalSubtitlesOnly() const { return externalSubtitleFilter_ && embyBrowser_.externalSubtitles; }
+    void setExternalSubtitleFilter(bool offered);
+    void setExternalSubtitlesOnly(bool on);
     // The list on screen becomes the list being played when it holds the
     // playing item and is the page that item was chosen from, or when
     // nothing was chosen from a list at all; in its own order only where the
     // viewer sorted that list (queueReorderSerial, PlaybackQueue::sortedHere).
-    void embyAdoptPlaylist();
+    // `reply`: the list is the server's answer just come, whose order a
+    // list sorted here takes; not when only what is listed of it changed.
+    void embyAdoptPlaylist(bool reply = true);
     // The playable part of `list` becomes the list being played, the entry
     // at `chosen` (an index into `list`, -1 for none) the one playing.
     void embyTakePlaylist(const std::vector<emby::Item>& list, int chosen, std::size_t pane,
@@ -1056,6 +1073,36 @@ private:
     void embySubtitlesArrived(std::uint64_t account, const std::vector<std::string>& asked,
                               const EmbyClient::Response& response);
     bool embyHasSubtitles(const emby::Item& item) const;
+    // Whether the page can list only the videos with external subtitles --
+    // one of videos, not of series, seasons, box sets or playlists alone --
+    // and whether the one shown does. Its folders stay listed.
+    bool embyPageTakesExternal(const EmbyPage& page) const;
+    bool embyListsExternalOnly() const;
+    // Which of embyItems_ such a page lists, and what is not known yet. The
+    // list itself stays whole, so paging, refreshing and Back are the same
+    // with the filter and without it.
+    struct EmbyExternalList {
+        std::shared_ptr<const std::vector<int>> shown;
+        // The entries that are no folders, all of them and those listed.
+        std::size_t videos{}, listed{};
+        // Videos whose answer is on its way, and those not answered for.
+        std::size_t checking{}, unanswered{};
+        // The list it was made of.
+        const emby::Item* data{};
+        std::size_t size{};
+    };
+    const EmbyExternalList& embyExternalList() const;
+    // `list` as the page lists it, `index` following its entry: `list`
+    // itself unless it is the page's and narrowed, then `narrowed`.
+    const std::vector<emby::Item>* embyListAsShown(const std::vector<emby::Item>* list, std::size_t& index,
+                                                   std::vector<emby::Item>& narrowed) const;
+    // Asks which of the page's videos with text subtitles have them in
+    // files, a batch at a time, while the page lists only those.
+    void embyAskExternals();
+    void embyExternalsArrived(std::uint64_t account, const std::vector<std::string>& asked,
+                              const EmbyClient::Response& response, const std::optional<emby::ItemList>& list);
+    // What could not be asked is asked again.
+    void embyRetryExternals();
     // Favorites: an item marked or unmarked for this account, the server's
     // answer applied to every copy of the item QuadDeck holds -- lists,
     // the information page, the panes and their queues -- once it comes.
@@ -2347,6 +2394,8 @@ private:
     bool ownFolderSorts_{};
     FolderSorts folderSorts_;
     FolderFlats folderFlats_;
+    // F5 > General: whether the toolbars offer "External subs".
+    bool externalSubtitleFilter_{};
     std::optional<EmbyDetails> embyDetails_;
     std::uint64_t embyDetailsSerial_{}, embyDetailChildrenSerial_{}, embyAccountSerial_{};
     // The libraries each film and series was seen in, and how many titles
@@ -2542,6 +2591,16 @@ private:
     // report never waits on the one queue behind a long list's worth.
     std::deque<std::vector<std::string>> embySubtitleQuestions_;
     std::size_t embySubtitleQuestionsOut_{};
+    // Whether a video's text subtitles are in files of their own, by item
+    // id; the ids asked about since the last Refresh by hand, answered or
+    // not; those whose question is out; and how many questions failed since
+    // they were last retried: after a few no more are sent.
+    std::unordered_map<std::string, bool> embyExternal_;
+    std::unordered_set<std::string> embyExternalAsked_;
+    std::unordered_set<std::string> embyExternalOut_;
+    int embyExternalFailures_{};
+    // embyExternalList's, made again once reset.
+    mutable std::optional<EmbyExternalList> embyExternalList_;
     // Whether a question for the shape of the videos in view is out: one
     // at a time, the next screenful asked once it is answered.
     bool embyShapeQuestionOut_{};

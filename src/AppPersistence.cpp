@@ -156,6 +156,7 @@ AppSettings App::captureAppSettings() const {
     state.ownFolderSorts = ownFolderSorts_;
     state.folderSorts = folderSorts_;
     state.folderFlats = folderFlats_;
+    state.externalSubtitleFilter = externalSubtitleFilter_;
     state.embyDelete = embyDeleteEnabled_;
     state.playOrder = playOrder_;
     state.loopList = loopList_;
@@ -326,6 +327,7 @@ bool App::loadAppSettings() {
     ownFolderSorts_ = state.ownFolderSorts;
     folderSorts_ = state.folderSorts;
     folderFlats_ = state.folderFlats;
+    externalSubtitleFilter_ = state.externalSubtitleFilter;
     embyDeleteEnabled_ = state.embyDelete;
     playOrder_ = state.playOrder;
     loopList_ = state.loopList;

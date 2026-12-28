@@ -118,7 +118,8 @@ void App::embyAddItem(int param) {
     if (embyLoading_ && !embyPages_.empty() && embyPages_.back().kind == EmbyPage::Kind::Search) return;
     std::size_t index = 0;
     std::string page;
-    const auto* list = embyParamList(param, index, &page);
+    std::vector<emby::Item> narrowed;
+    const auto* list = embyListAsShown(embyParamList(param, index, &page), index, narrowed);
     if (!list) return;
     const auto item = (*list)[index];
     if (!emby::isPlayableVideo(item)) return;

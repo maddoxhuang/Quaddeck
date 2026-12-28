@@ -293,7 +293,8 @@ bool App::embyTryOpenDetails(const emby::Item& item, int param) {
     // shelves. A param that names nothing leaves the page's.
     std::size_t chosen = 0;
     std::string sourcePage;
-    if (const auto* source = embyParamList(param, chosen, &sourcePage)) {
+    std::vector<emby::Item> narrowed;
+    if (const auto* source = embyListAsShown(embyParamList(param, chosen, &sourcePage), chosen, narrowed)) {
         detail.sourceItems = *source;
         detail.sourceChosen = static_cast<int>(chosen);
         detail.sourcePage = std::move(sourcePage);

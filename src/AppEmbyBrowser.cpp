@@ -47,6 +47,10 @@ constexpr std::size_t kEmbyImageQueue = 24;
 constexpr std::size_t kSubtitleQuestionsAtOnce = 2;
 // Videos one shape question names: more than a screenful of tiles.
 constexpr std::size_t kEmbyShapeBatch = 48;
+// Videos one question about external subtitles names, each answered with
+// all its streams; and how many may fail before no more are sent.
+constexpr std::size_t kEmbyExternalBatch = 48;
+constexpr int kEmbyExternalFailureLimit = 3;
 constexpr const char* kEmbyListFields = emby::kBrowserItemFields;
 // The home page's shelves: how many episodes Next up names, how many of a
 // library's latest, and of how many libraries -- each is a request. Next up
@@ -277,6 +281,16 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
         listedRows += run.rowCount();
         listRuns.push_back(run);
     };
+    // `entries` of the page's own list as it is shown, from the `first`th:
+    // narrowed to external subtitles, the run names the entries left.
+    const bool externalOnly = embyListsExternalOnly();
+    const auto pageListing = [&](std::size_t from, std::size_t entries, bool upright) {
+        if (entries == 0) return;
+        listing(entries, externalOnly ? 0 : static_cast<int>(from), 1, upright);
+        if (!externalOnly) return;
+        listRuns.back().params = embyExternalList().shown;
+        listRuns.back().paramsAt = from;
+    };
 
     if (!emby_.session().signedIn()) {
         // The sign-in page: the sheet stays the browser and its boxes are
@@ -378,6 +392,10 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
                                                                                           emby_.session().serverId,
                                                                                           libraryId, libraryType),
                                  filterOffered && embyPages_.back().filter.any()};
+        if (externalSubtitleFilter_ && embyPageTakesExternal(embyPages_.back())) {
+            rows.back().options.push_back(L"External subs");
+            rows.back().buttonsOn.push_back(externalOnly);
+        }
     }
     // Navigation and the compact arrangement stay available while the list scrolls.
     for (auto& row : rows) row.pinned = true;
@@ -421,17 +439,39 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
         // The results under their sections, as the server's own clients
         // show a search and a person's titles; embySearchArrived and
         // embyListParsed put each section's together.
+        const auto* only = externalOnly ? embyExternalList().shown.get() : nullptr;
+        const std::size_t shown = only ? only->size() : embyItems_.size();
+        const auto groupAt = [&](std::size_t place) {
+            return emby::searchGroup(embyItems_[only ? static_cast<std::size_t>((*only)[place]) : place]);
+        };
         std::size_t start = 0;
-        while (start < embyItems_.size()) {
-            const auto group = emby::searchGroup(embyItems_[start]);
+        while (start < shown) {
+            const auto group = groupAt(start);
             std::size_t end = start + 1;
-            while (end < embyItems_.size() && emby::searchGroup(embyItems_[end]) == group) ++end;
+            while (end < shown && groupAt(end) == group) ++end;
             add.header(searchGroupTitle(group) + L"  \x00B7  " + std::to_wstring(end - start));
-            listing(end - start, static_cast<int>(start), 1, posters);
+            pageListing(start, end - start, posters);
             start = end;
         }
     } else {
-        listing(embyItems_.size(), 0, 1, !home && posters);
+        pageListing(0, externalOnly ? embyExternalList().shown->size() : embyItems_.size(), !home && posters);
+    }
+    // Said under the list, so nothing being read moves as answers come.
+    if (externalOnly && !embyItems_.empty() && !embyLoading_) {
+        const auto& external = embyExternalList();
+        const auto say = [&](std::wstring text, bool alert) {
+            add.note(std::move(text));
+            rows.back().alert = alert;
+            rows.back().offCard = true;
+        };
+        if (external.checking > 0) {
+            say(L"Checking " + videoCountText(external.checking) + L" for external subtitles\x2026", false);
+        } else if (external.shown->empty() && external.unanswered == 0) {
+            say(L"No video here has external subtitles.", false);
+        }
+        if (external.unanswered > 0) {
+            say(videoCountText(external.unanswered) + L" not checked for external subtitles. \x21BB asks again.", true);
+        }
     }
     if (home) {
         for (std::size_t shelf = 1; shelf < embyShelves_.size(); ++shelf) {
@@ -474,6 +514,10 @@ std::wstring App::embyListCountText() const {
     if (embyPages_.size() <= 1 || embyPages_.back().kind == EmbyPage::Kind::Search || embyItems_.empty()) return {};
     const auto held = static_cast<int>(embyItems_.size());
     if (embyPageIsPaged() && embyTotal_ > held) return std::to_wstring(embyTotal_) + L" items";
+    if (embyListsExternalOnly()) {
+        const auto& external = embyExternalList();
+        return std::to_wstring(external.listed) + L" of " + videoCountText(external.videos);
+    }
     // A flag of each entry, not its type's name: this runs every frame, over
     // lists of thousands.
     return videoCountText(static_cast<std::size_t>(std::count_if(
@@ -735,9 +779,13 @@ std::string App::embySearchPath(const std::string& parentId, const std::string& 
 }
 
 void App::embyToolbarAction(int part) {
-    if (!emby_.session().signedIn() || embyDetails_ || embyPages_.empty() || part < 0 || part > 6) return;
+    if (!emby_.session().signedIn() || embyDetails_ || embyPages_.empty() || part < 0 || part > 7) return;
     if (part == 6) {
         embyOpenFilterMenu();
+        return;
+    }
+    if (part == 7) {
+        if (embyPageTakesExternal(embyPages_.back())) setExternalSubtitlesOnly(!embyBrowser_.externalSubtitles);
         return;
     }
     const auto account = embyAccountSerial_;
@@ -1128,6 +1176,40 @@ void App::setOwnFolderSorts(bool on) {
     }
 }
 
+void App::setExternalSubtitleFilter(bool offered) {
+    if (offered == externalSubtitleFilter_) return;
+    // Turned off, every video is listed again, and is when it is next
+    // turned on: the button that would say otherwise is gone.
+    if (!offered) setExternalSubtitlesOnly(false);
+    externalSubtitleFilter_ = offered;
+}
+
+void App::setExternalSubtitlesOnly(bool on) {
+    if (!externalSubtitleFilter_ || on == embyBrowser_.externalSubtitles) return;
+    embyBrowser_.externalSubtitles = on;
+    orderLocalList();
+    // Both lists from their tops, the one shown and the one hidden. Under a
+    // chooser of a pane to replace, the place the chooser puts back.
+    localListScroll_ = 0.0F;
+    if (localPendingPlay_) {
+        const auto& pending = *localPendingPlay_;
+        if (!pending.external ||
+            (pending.sheetOpen && pending.browserOpen && pending.browserSource == BrowserSource::Local)) {
+            localPendingPlay_->scroll = 0.0F;
+        }
+    } else if (settingsOpen_ && embyBrowserOpen_ && browserSource_ == BrowserSource::Local) {
+        settingsScroll_ = 0.0F;
+    }
+    embyExternalList_.reset();
+    if (embyPages_.empty() || !embyPageTakesExternal(embyPages_.back())) return;
+    embyListPlace() = 0.0F;
+    if (on) {
+        embyRetryExternals();
+        embyAskSubtitles(embyItems_, false);
+    }
+    embyAdoptPlaylist(false);
+}
+
 void App::embyRetireHiddenList() {
     ++embyRequestSerial_;
     embyItems_.clear();
@@ -1294,18 +1376,22 @@ void App::sortListBy(int sort) {
     scheduleAppSettingsSave();
 }
 
-void App::embyAdoptPlaylist() {
+void App::embyAdoptPlaylist(bool reply) {
     const std::string page = embyPages_.empty() ? std::string() : embyPageKey(embyPages_.back());
     // The order the page's answer is in: a list a key sorted here in it,
     // on this page or another, shown or hidden, takes it as exact.
     const auto shown = embyPages_.empty() ? lastChosenSort() : embyPageSort(embyPages_.back());
     const auto shownKey = emby::sortKeyFromIndex(shown.sort);
+    std::vector<emby::Item> narrowed;
+    std::size_t none = embyItems_.size();
+    const auto& listed = *embyListAsShown(&embyItems_, none, narrowed);
     for (std::size_t pane = 0; pane < embyPanes_.size(); ++pane) {
         if (!embyPaneAccountMatches(pane)) continue;
         auto& slot = *embyPanes_[pane];
-        const bool explicitOrder = (slot.queueReorderSerial != 0 && slot.queueReorderSerial == embyRequestSerial_) ||
-                                   (!shown.ownOrder && emby::sortedHereAs(slot.queue, shownKey, shown.descending));
-        if (emby::adoptQueue(slot.queue, embyItems_, slot.itemId, page, explicitOrder)) slot.queueReorderSerial = 0;
+        const bool explicitOrder =
+            reply && ((slot.queueReorderSerial != 0 && slot.queueReorderSerial == embyRequestSerial_) ||
+                      (!shown.ownOrder && emby::sortedHereAs(slot.queue, shownKey, shown.descending)));
+        if (emby::adoptQueue(slot.queue, listed, slot.itemId, page, explicitOrder)) slot.queueReorderSerial = 0;
     }
 }
 
@@ -1736,6 +1822,7 @@ bool App::embyRestoreKeptList() {
     embyReturnPlace_.reset();
     const std::string pressed = embyPressedItem();
     embyItems_ = std::move(kept->items);
+    embyExternalList_.reset();
     embyKeepPressOn(pressed);
     embyTotal_ = kept->total;
     embyListReply_ = kept->reply;
@@ -1888,6 +1975,10 @@ void App::embyRefreshShown() {
     // What has subtitles is asked again with it: a file put beside a video
     // shows once the server has found it.
     embySubtitlesAgain_ = true;
+    // So is which of them are files; the answers held are shown meanwhile.
+    embyExternalAsked_.clear();
+    embyExternalFailures_ = 0;
+    embyExternalList_.reset();
     // Asked by hand, the list is read again whatever came back, and the
     // home page's latest with it.
     embyListReply_.reset();
@@ -2074,6 +2165,9 @@ void App::embyLoadMoreNearEnd() {
     if (embyItems_.empty() || embyTotal_ <= static_cast<int>(embyItems_.size())) return;
     if (embyPages_.back().kind == EmbyPage::Kind::Season &&
         embyItems_.size() >= static_cast<std::size_t>(kEmbyEpisodeAutoLimit)) return;
+    // Narrowed to external subtitles a list is short however much of it has
+    // come, and its end always near: past what comes whole, Show more asks.
+    if (embyListsExternalOnly() && embyItems_.size() >= static_cast<std::size_t>(kEmbyWholeLimit)) return;
     if (!emby_.session().signedIn()) return;
     // Within a sheet's height of the list's end: the next page is there by
     // the time the scroll reaches it. Or while a video played from this list
@@ -2085,7 +2179,7 @@ void App::embyLoadMoreNearEnd() {
         // can lack the video for good: watched since it was taken,
         // unmarked, never matching. Chased, the list would be fetched to
         // its end for it.
-        if ((embyBrowser_.unplayed && embyPageAcceptsFilters()) || embyListsFavoritesOnly() ||
+        if ((embyBrowser_.unplayed && embyPageAcceptsFilters()) || embyListsFavoritesOnly() || embyListsExternalOnly() ||
             (embyPageTakesFilter() && shown.filter.any())) {
             return false;
         }
@@ -2163,6 +2257,7 @@ void App::embyRequestPage(int startIndex, bool inPlace, std::optional<EmbyReturn
         // and a Refresh this request overtakes leaves nothing for the next
         // list to ask again.
         embySubtitlesAgain_ = false;
+        if (!more) embyRetryExternals();
         embyNote_.clear();
         embyNoteError_ = false;
         // In place nothing says "Loading", and a further page says so under
@@ -2306,6 +2401,7 @@ void App::embySearchArrived(std::uint64_t serial, const std::shared_ptr<EmbySear
     // in, which is also the order it plays in.
     emby::sortItems(embyItems_, search->sortKey, embyBrowser_.descending);
     emby::groupSearchResults(embyItems_);
+    embyExternalList_.reset();
     embyAdoptPlaylist();
     embyAskSubtitles(embyItems_, true);
     embyTotal_ = static_cast<int>(embyItems_.size());
@@ -2505,7 +2601,9 @@ void App::embyListParsed(std::uint64_t serial, int startIndex, const EmbyClient:
         // As the server held it when asked, the changes made by then with it.
         embyListUpTo_ = embyListAskingUpTo_;
     }
+    embyExternalList_.reset();
     embyKeepPressOn(pressed);
+    embyAskExternals();
     embyTotal_ = std::max(total, static_cast<int>(embyItems_.size()));
     // A page that has come back says nothing of the failure before it.
     embyNoteError_ = false;
@@ -2560,7 +2658,9 @@ void App::embyAskSubtitles(const std::vector<emby::Item>& items, bool again) {
         for (const auto& id : batch) embySubtitleAsking_.insert(id);
         embySubtitleQuestions_.push_back(std::move(batch));
     }
+    embyExternalList_.reset();
     embyAskNextSubtitles();
+    embyAskExternals();
 }
 
 void App::embyAskNextSubtitles() {
@@ -2587,6 +2687,7 @@ void App::embyDropSubtitleQuestions() {
         for (const auto& id : batch) embySubtitleAsking_.erase(id);
     }
     embySubtitleQuestions_.clear();
+    embyExternalList_.reset();
 }
 
 void App::embySubtitlesArrived(std::uint64_t account, const std::vector<std::string>& asked,
@@ -2594,6 +2695,7 @@ void App::embySubtitlesArrived(std::uint64_t account, const std::vector<std::str
     if (account != embyAccountSerial_) return;
     for (const auto& id : asked) embySubtitleAsking_.erase(id);
     if (embySubtitleQuestionsOut_ != 0) --embySubtitleQuestionsOut_;
+    embyExternalList_.reset();
     embyAskNextSubtitles();
     const auto list = response.ok ? emby::parseItems(response.body) : std::nullopt;
     if (!list) {
@@ -2607,13 +2709,165 @@ void App::embySubtitlesArrived(std::uint64_t account, const std::vector<std::str
     }
     std::unordered_set<std::string> subtitled;
     for (const auto& item : list->items) subtitled.insert(item.id);
-    for (const auto& id : asked) embySubtitled_[id] = subtitled.contains(id);
+    for (const auto& id : asked) {
+        const bool has = subtitled.contains(id);
+        bool& known = embySubtitled_[id];
+        // Subtitles it did not have before: whether they are files is asked
+        // whatever was said of it then.
+        if (has && !known) embyExternalAsked_.erase(id);
+        known = has;
+    }
+    embyAskExternals();
 }
 
 bool App::embyHasSubtitles(const emby::Item& item) const {
     if (!emby::isPlayableVideo(item)) return false;
     const auto known = embySubtitled_.find(item.id);
     return known != embySubtitled_.end() && known->second;
+}
+
+// ---------------------------------------------------------------------------
+// Only the videos with external subtitles
+
+bool App::embyPageTakesExternal(const EmbyPage& page) const {
+    switch (page.kind) {
+    case EmbyPage::Kind::Folder:
+    case EmbyPage::Kind::Playlist:
+    case EmbyPage::Kind::Season:
+    case EmbyPage::Kind::Favorites:
+    case EmbyPage::Kind::Person: return true;
+    case EmbyPage::Kind::Search: return !page.term.empty();
+    case EmbyPage::Kind::Library:
+        if (page.collectionType == "boxsets" || page.collectionType == "playlists") return false;
+        // Its favorites can be episodes; else it lists its series.
+        return page.collectionType != "tvshows" || embyBrowser_.favorites;
+    default: return false;
+    }
+}
+
+bool App::embyListsExternalOnly() const {
+    return externalSubtitlesOnly() && embyPages_.size() > 1 && embyPageTakesExternal(embyPages_.back());
+}
+
+const App::EmbyExternalList& App::embyExternalList() const {
+    if (embyExternalList_ && embyExternalList_->data == embyItems_.data() &&
+        embyExternalList_->size == embyItems_.size()) {
+        return *embyExternalList_;
+    }
+    EmbyExternalList list;
+    list.data = embyItems_.data();
+    list.size = embyItems_.size();
+    std::vector<int> shown;
+    for (std::size_t index = 0; index < embyItems_.size(); ++index) {
+        const auto& item = embyItems_[index];
+        if (item.isFolder) {
+            shown.push_back(static_cast<int>(index));
+            continue;
+        }
+        ++list.videos;
+        if (!emby::isPlayableVideo(item)) continue;
+        const auto subtitled = embySubtitled_.find(item.id);
+        if (subtitled == embySubtitled_.end()) {
+            ++(embySubtitleAsking_.contains(item.id) ? list.checking : list.unanswered);
+            continue;
+        }
+        if (!subtitled->second) continue;
+        if (const auto external = embyExternal_.find(item.id); external != embyExternal_.end()) {
+            if (!external->second) continue;
+            ++list.listed;
+            shown.push_back(static_cast<int>(index));
+        } else if (embyExternalOut_.contains(item.id) ||
+                   (!embyExternalAsked_.contains(item.id) && embyExternalFailures_ < kEmbyExternalFailureLimit)) {
+            ++list.checking;
+        } else {
+            ++list.unanswered;
+        }
+    }
+    list.shown = std::make_shared<const std::vector<int>>(std::move(shown));
+    embyExternalList_ = std::move(list);
+    return *embyExternalList_;
+}
+
+const std::vector<emby::Item>* App::embyListAsShown(const std::vector<emby::Item>* list, std::size_t& index,
+                                                    std::vector<emby::Item>& narrowed) const {
+    if (list != &embyItems_ || !embyListsExternalOnly()) return list;
+    const auto& shown = *embyExternalList().shown;
+    const auto place = std::lower_bound(shown.begin(), shown.end(), static_cast<int>(index));
+    // An entry no longer listed is taken with the whole list.
+    if (index < list->size() && (place == shown.end() || static_cast<std::size_t>(*place) != index)) return list;
+    index = static_cast<std::size_t>(place - shown.begin());
+    narrowed.reserve(shown.size());
+    for (const int entry : shown) narrowed.push_back((*list)[static_cast<std::size_t>(entry)]);
+    return &narrowed;
+}
+
+void App::embyRetryExternals() {
+    embyExternalFailures_ = 0;
+    std::erase_if(embyExternalAsked_, [&](const std::string& id) {
+        return !embyExternal_.contains(id) && !embyExternalOut_.contains(id);
+    });
+    embyExternalList_.reset();
+}
+
+void App::embyAskExternals() {
+    if (!embyExternalOut_.empty() || embyExternalFailures_ >= kEmbyExternalFailureLimit || !embyListsExternalOnly()) {
+        return;
+    }
+    const auto session = emby_.session();
+    if (!session.signedIn()) return;
+    std::vector<std::string> ids;
+    for (const auto& item : embyItems_) {
+        if (!embyHasSubtitles(item) || !embyExternalAsked_.insert(item.id).second) continue;
+        ids.push_back(item.id);
+        if (ids.size() >= kEmbyExternalBatch) break;
+    }
+    if (ids.empty()) return;
+    embyExternalOut_.insert(ids.begin(), ids.end());
+    embyExternalList_.reset();
+    const std::string path = emby::externalSubtitlesPath(session.userId, ids);
+    emby_.request("GET", path, "",
+                  [this, account = embyAccountSerial_, asked = std::move(ids)](EmbyClient::Response& response) {
+        if (account != embyAccountSerial_) return;
+        if (!response.ok) {
+            embyExternalsArrived(account, asked, response, std::nullopt);
+            return;
+        }
+        // Read off this thread: a video with a hundred subtitle files names
+        // each, and a batch can run to megabytes.
+        std::string body = std::move(response.body);
+        std::thread([queue = mainQueue_, this, account, asked, status = response, body = std::move(body)] {
+            auto list = emby::parseItems(body);
+            queue->post([this, account, asked, status, list = std::move(list)] {
+                embyExternalsArrived(account, asked, status, list);
+            });
+        }).detach();
+    });
+}
+
+void App::embyExternalsArrived(std::uint64_t account, const std::vector<std::string>& asked,
+                               const EmbyClient::Response& response, const std::optional<emby::ItemList>& list) {
+    if (account != embyAccountSerial_) return;
+    embyExternalOut_.clear();
+    embyExternalList_.reset();
+    if (!list) {
+        // The page says how many were not checked; a 401 is the list's to
+        // report.
+        ++embyExternalFailures_;
+        if (response.status != 401) {
+            appendDiagnostic("Emby: could not ask which of " + std::to_string(asked.size()) +
+                             " videos have external subtitles: " +
+                             (response.ok ? std::string("unreadable reply") : response.error));
+        }
+    } else {
+        std::unordered_set<std::string> external;
+        for (const auto& item : list->items) {
+            if (item.externalSubtitle) external.insert(item.id);
+        }
+        for (const auto& id : asked) embyExternal_[id] = external.contains(id);
+        // A video playing from this page goes on to those found since.
+        if (embyListsExternalOnly()) embyAdoptPlaylist(false);
+    }
+    embyAskExternals();
 }
 
 // ---------------------------------------------------------------------------
@@ -2880,7 +3134,8 @@ void App::embyActivateItem(int param) {
         // server's order.
         std::size_t index = 0;
         std::string page;
-        const auto* list = embyParamList(param, index, &page);
+        std::vector<emby::Item> narrowed;
+        const auto* list = embyListAsShown(embyParamList(param, index, &page), index, narrowed);
         if (!list) return;
         embyRequestPlay(entry, emby::takeQueue(*list, static_cast<int>(index), page));
         return;
