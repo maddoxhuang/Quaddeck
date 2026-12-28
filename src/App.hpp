@@ -597,8 +597,9 @@ private:
     bool settingsWindowShortcut(WPARAM key, LPARAM lParam, bool alt);
     // The settings window by the keyboard (AppSettingsKeys.cpp): from Tab on
     // a ring stands round a page's name or a control (SettingsWindow::ring),
-    // and Tab, the arrows, Enter, Space and Esc are its own; every other key
-    // is the player's as before. True for a key the ring took. An open list,
+    // and Tab, the arrows, Home, End, Page Up, Page Down, Enter, Space and
+    // Esc are its own, and on a number the digits; every other key is the
+    // player's as before. True for a key the ring took. An open list,
     // a number being typed, the search box and a waiting key box have the
     // keys before it.
     bool settingsRingKey(WPARAM key, LPARAM lParam, bool alt);
@@ -608,8 +609,9 @@ private:
     void settingsRingKeyUp(WPARAM key);
     // A file dialog or a message a key press opened, on the ring's control
     // or a list's line or as the player's shortcut for it, has closed: it is
-    // the player's, so Windows gave the player the keyboard. The settings
-    // window has it back, or the ring's next key would be the player's.
+    // the player's, so Windows gave the player the keyboard, as the player
+    // took it going to fullscreen or back. The settings window has it back,
+    // or the ring's next key would be the player's.
     void keepSettingsKeyboard();
     // Any other key drops what Enter or Space went down on.
     void settingsRingOtherKey(WPARAM key);
@@ -2467,6 +2469,10 @@ private:
                            std::chrono::steady_clock::time_point now);
     void publishPreferredSizes(const PaneArray<float>& aspects);
     void updateTitle();
+    // The Alt key of fullscreen, for whichever window it came to, before any
+    // sees it (run); not while a key box waits for it or the window asking
+    // to delete holds the player.
+    bool takeFullscreenAltKey(const MSG& message);
     void toggleFullscreen();
     void beginSynchronizedSeek(double position, bool showKeyframePreview, bool resume);
     // The start of a barrier, the seek's or the resume's: the one before it
@@ -3432,8 +3438,11 @@ private:
         int pressedPart{-1};
         // What the pressed row was, so a release on a row rebuilt beneath the
         // pointer does not act on another.
+        // The caption too: the Keys page's one button becomes another as a
+        // key box's wait ends (panelPressCaption).
         SettingId pressedId{SettingId::None};
         int pressedParam{-1};
+        std::wstring pressedCaption;
         // A press that may become a drag of the content: where it started
         // and the scroll then. The thumb drag keeps where it was grabbed.
         bool pressArmed{};
@@ -3501,7 +3510,9 @@ private:
         int dragPane{-1};
         float dragFraction{};
         // The drop-down open: the row it hangs from, by its place, id and
-        // param; its lines and their card, in the list window's own
+        // param, and for a row about one video the pane that video is in,
+        // the param being its place on the screen, which is another video's
+        // once one closes; its lines and their card, in the list window's own
         // coordinates, the card that window's whole client; the line lit and
         // the one pressed; and where the list window stands, in screen
         // pixels (in this window's client with no window).
@@ -3512,6 +3523,7 @@ private:
             int row{-1};
             SettingId id{SettingId::None};
             int param{-1};
+            int pane{-1};
             bool editMenu{};
             POINT at{};
             std::vector<PanelMenuItem> items;

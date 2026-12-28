@@ -40,7 +40,11 @@ bool App::settingsRingKey(WPARAM key, LPARAM lParam, bool alt) {
     if (!settings.ring) {
         // Tab starts it, and does no more than show it: on the page's name,
         // or on the first result where a search's stand in the page's place.
+        // Tab moved to Back or to the settings' own key closes the window as
+        // that key does; Shift+Tab is the ring's then.
         if (key != VK_TAB) return false;
+        if (const auto owner = keyChordOwner(keyBindings_, keyChordOf(key, alt));
+            owner && (owner->first == KeyAction::Back || owner->first == KeyAction::Settings)) return false;
         if (repeat) return true;
         settings.ringKey = key;
         settings.ringKeyActs = true;
@@ -392,7 +396,7 @@ void App::keepSettingsRingVideo() {
     // Only on the pages that show one video's card at a time.
     if (settingsTab_ != SettingsTab::Audio && settingsTab_ != SettingsTab::Subtitles) return;
     auto& ring = *settings.ring;
-    if (ring.video < 0 || ring.pane < 0 || !sources_[static_cast<std::size_t>(ring.pane)]) return;
+    if (ring.video < 0 || ring.pane < 0 || !paneLogicallyLoaded(static_cast<std::size_t>(ring.pane))) return;
     const int position = static_cast<int>(positionForPane(static_cast<std::size_t>(ring.pane)));
     if (position == ring.video) return;
     ring.video = position;
@@ -406,6 +410,7 @@ void App::swapSettingsRingPanes(int first, int second) {
     };
     if (settingsWindow_.ring) swapped(settingsWindow_.ring->pane);
     if (settingsWindow_.ringPress) swapped(settingsWindow_.ringPress->pane);
+    if (settingsWindow_.dropDown) swapped(settingsWindow_.dropDown->pane);
 }
 
 void App::followSettingsRing() {
@@ -419,8 +424,10 @@ void App::followSettingsRing() {
         if (row.id != SettingId::SubtitlePane && row.label != ring.label) return false;
         if (row.id == SettingId::SettingsVideo) return true;
         if (row.video >= 0) {
+            // Still its video while the graphics device is made anew, when
+            // no pane has a source for a moment.
             return ring.pane >= 0 && settingsRingPane(row, -1) == ring.pane &&
-                   sources_[static_cast<std::size_t>(ring.pane)] != nullptr;
+                   paneLogicallyLoaded(static_cast<std::size_t>(ring.pane));
         }
         // A result's param is only its place among them.
         return ring.pane < 0 && (row.id == SettingId::SettingsSearchResult || row.param == ring.param);

@@ -102,15 +102,8 @@ int App::run(HINSTANCE instance, int showCommand, const std::vector<std::wstring
                 break;
             }
             // Route these application-wide gestures here so they work
-            // whichever HWND has focus: the Alt key of fullscreen, unless a
-            // key box waits for it or the window asking to delete holds the
-            // player.
-            if (message.message == WM_SYSKEYDOWN && (message.lParam & (1LL << 29)) &&
-                !(message.lParam & (1LL << 30)) && !capturingKey() && !embyDeleteWindow_.open &&
-                keyActionFor(keyBindings_, keyChordOf(message.wParam, true)) == KeyAction::Fullscreen) {
-                toggleFullscreen();
-                continue;
-            }
+            // whichever HWND has focus.
+            if (takeFullscreenAltKey(message)) continue;
             if (message.message == WM_MOUSEWHEEL) {
                 // The window asking to delete holds the player: the wheel
                 // scrolls it while the pointer is on it, and is nothing
@@ -1340,6 +1333,19 @@ LRESULT App::frameHitTest(POINT screen) const {
     case WindowFrameHit::TopRight: return HTTOPRIGHT;
     default: return HTCLIENT;
     }
+}
+
+bool App::takeFullscreenAltKey(const MSG& message) {
+    if (message.message != WM_SYSKEYDOWN || !(message.lParam & (1LL << 29)) || (message.lParam & (1LL << 30)) ||
+        capturingKey() || embyDeleteWindow_.open ||
+        keyActionFor(keyBindings_, keyChordOf(message.wParam, true)) != KeyAction::Fullscreen) {
+        return false;
+    }
+    toggleFullscreen();
+    // Pressed in the settings window with its ring there, not in the player
+    // while the ring waits: that window goes on having the keys.
+    if (settingsWindow_.ring && message.hwnd == settingsWindow_.window) keepSettingsKeyboard();
+    return true;
 }
 
 void App::toggleFullscreen() {

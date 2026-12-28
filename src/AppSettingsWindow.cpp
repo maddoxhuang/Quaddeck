@@ -884,6 +884,7 @@ void App::settingsWindowPress(POINT local) {
             const auto& row = settings.rows[static_cast<std::size_t>(hit.row)];
             settings.pressedId = row.id;
             settings.pressedParam = panelRowParam(row, hit.part);
+            settings.pressedCaption = panelPressCaption(row, hit.kind, hit.part);
         }
         settings.pressArmed = true;
         break;
@@ -1176,6 +1177,7 @@ void App::settingsWindowMove(POINT local, bool leftDown) {
             settings.pressedRow = settings.pressedPart = -1;
             settings.pressedId = SettingId::None;
             settings.pressedParam = -1;
+            settings.pressedCaption.clear();
             settings.drag = SettingsWindow::Drag::Scroll;
             settingsWindowMove(local, leftDown);
             return;
@@ -1212,6 +1214,7 @@ void App::settingsWindowRelease(POINT local) {
     const int part = settings.pressedPart;
     const SettingId id = settings.pressedId;
     const int param = settings.pressedParam;
+    const std::wstring caption = std::move(settings.pressedCaption);
     // A press on no control -- the blank, a heading, a row's label, a greyed
     // row -- is armed with no kind (settingsWindowPress, Sheet).
     const bool sheetPress = settings.pressArmed && kind == PanelHitKind::None;
@@ -1219,6 +1222,7 @@ void App::settingsWindowRelease(POINT local) {
     settings.pressedRow = settings.pressedPart = -1;
     settings.pressedId = SettingId::None;
     settings.pressedParam = -1;
+    settings.pressedCaption.clear();
     settings.pressArmed = false;
     if (settings.window && GetCapture() == settings.window) ReleaseCapture();
     // Let go without having become a scroll, it is a click too, and ends a
@@ -1227,13 +1231,18 @@ void App::settingsWindowRelease(POINT local) {
     // nothing: the box the first click made wait goes on waiting.
     if (sheetPress) keyCapture_.reset();
     if (kind == PanelHitKind::None || spun) return;
+    // The rows as they are now, not as last painted: a key may have come
+    // since, or no frame at all while the graphics device is away.
+    refreshSettingsRing();
     const PanelHit hit = settingsWindowHitAt(local);
     if (hit.kind != kind || hit.row != row || hit.part != part) return;
-    // The rows are built again every frame; the same number must still be
-    // the same row.
+    // The same number must still be the same row, and say what it said:
+    // Clear this key and Reset all keys to the defaults are one button,
+    // before and after a key box's wait.
     if (row >= 0 && row < static_cast<int>(settings.rows.size())) {
         const auto& current = settings.rows[static_cast<std::size_t>(row)];
-        if (current.id != id || panelRowParam(current, part) != param) return;
+        if (current.id != id || panelRowParam(current, part) != param ||
+            panelPressCaption(current, kind, part) != caption) return;
     }
     activateSettingsHit(hit);
 }
@@ -1252,6 +1261,7 @@ void App::settingsWindowCancelPress() {
     settings.pressedRow = settings.pressedPart = -1;
     settings.pressedId = SettingId::None;
     settings.pressedParam = -1;
+    settings.pressedCaption.clear();
     settings.pressArmed = false;
     if (settings.window && GetCapture() == settings.window) ReleaseCapture();
 }
@@ -1336,6 +1346,7 @@ void App::openSettingsDropDown(int row) {
     open.row = row;
     open.id = source.id;
     open.param = source.param;
+    open.pane = settingsRingPane(source, -1);
     open.highlighted = source.selected;
     // Its window, the first time; with none -- no renderer -- the list is
     // state alone.
@@ -1367,11 +1378,14 @@ void App::layoutSettingsDropDown() {
     auto& open = *settings.dropDown;
     const auto& layout = settings.layout;
     // Its row: a drop-down Choice for a list, the spin box being typed for
-    // its menu, which goes with the typing.
+    // its menu, which goes with the typing. A video's is that video's,
+    // whatever its place is now; with the video gone the list goes.
     open.row = -1;
     for (std::size_t i = 0; i < settings.rows.size() && i < layout.rows.size(); ++i) {
         const auto& row = settings.rows[i];
-        if (row.id != open.id || row.param != open.param) continue;
+        if (row.id != open.id) continue;
+        if (open.pane < 0 ? row.param != open.param
+                          : settingsRingPane(row, -1) != open.pane) continue;
         if (open.editMenu ? row.spinBox : row.kind == PanelRowKind::Choice && row.dropDown) {
             open.row = static_cast<int>(i);
             break;
@@ -1410,6 +1424,18 @@ void App::layoutSettingsDropDown() {
             if (pressed >= menu.items.size() || pressed >= open.items.size() ||
                 menu.items[pressed].label != open.items[pressed].label) {
                 open.pressed = -1;
+            }
+        }
+        // The lit line too is what it says, not its place: Enter takes it.
+        // One gone leaves none lit. Among lines that read the same, the one
+        // with as many of them over it.
+        if (open.highlighted >= 0 && static_cast<std::size_t>(open.highlighted) < open.items.size()) {
+            const auto lit = open.items.begin() + open.highlighted;
+            const auto reads = [&](const PanelMenuItem& item) { return item.label == lit->label; };
+            auto over = std::count_if(open.items.begin(), lit, reads);
+            open.highlighted = -1;
+            for (std::size_t i = 0; i < menu.items.size() && open.highlighted < 0; ++i) {
+                if (reads(menu.items[i]) && over-- == 0) open.highlighted = static_cast<int>(i);
             }
         }
         open.items = std::move(menu.items);
@@ -1653,9 +1679,12 @@ bool App::settingsWindowShortcut(WPARAM key, LPARAM lParam, bool alt) {
         return true;
     }
     const bool taken = runShortcut(key, lParam, alt);
-    // These two open a dialog, as a press on `Load…` does. With no ring the
-    // keys are the player's anyway.
-    if (settingsWindow_.ring && (action == KeyAction::OpenFiles || action == KeyAction::SubtitleLoad)) {
+    // The first two open a dialog, as a press on `Load…` does, and
+    // fullscreen brings the player to the front (with an Alt key it is taken
+    // before it comes here, by takeFullscreenAltKey). With no ring the keys
+    // are the player's anyway.
+    if (settingsWindow_.ring && (action == KeyAction::OpenFiles || action == KeyAction::SubtitleLoad ||
+                                 action == KeyAction::Fullscreen)) {
         keepSettingsKeyboard();
     }
     return taken;

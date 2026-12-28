@@ -2627,11 +2627,11 @@ inline PanelRing panelRingRound(const PanelLayout& layout, const std::vector<Pan
 }
 
 // Whether the ring's control is on the screen: its middle within the
-// content. A key does nothing to one the wheel took away but show it again.
+// content; the ring stands on no pinned row (panelRingStopsAt). A key does
+// nothing to one the wheel took away but show it again.
 inline bool panelRingInView(const PanelLayout& layout, const std::vector<PanelRow>& rows, const PanelRingStop& stop) {
     const OverlayRect box = panelRingControl(layout, rows, stop);
     if (!box.visible()) return false;
-    if (static_cast<std::size_t>(stop.row) < layout.pinnedRows) return true;
     const float middle = box.y + box.height * 0.5F;
     return middle >= layout.content.y && middle <= layout.content.bottom();
 }
@@ -2670,7 +2670,6 @@ inline std::optional<PanelRingStop> panelRingFirstInView(const PanelLayout& layo
     }
     return partly ? partly : panelRingStep(rows, std::nullopt, 1);
 }
-
 
 // About one view further up or down, for the page keys: the farthest stop
 // whose middle is within the content's height of this one's, but at least
