@@ -3543,6 +3543,7 @@ private:
     SettingId pressedPanelId_{SettingId::None};
     int pressedPanelParam_{-1};
     std::wstring pressedPanelCaption_;
+    std::uint64_t pressedEmbyCloseSerial_{};
     // The menu that is open, the sheet's drop-down or one over the picture:
     // its items, what it hangs from -- the row and box of the sheet
     // (SettingId::None at a point), or a bar button, a pane's number or a

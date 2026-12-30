@@ -1871,8 +1871,17 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         embyNavigate(hit.part);
         break;
     case SettingId::EmbyItem:
-        if (hit.kind == PanelHitKind::Add) embyAddItem(panelRowParam(row, hit.part));
-        else embyActivateItem(panelRowParam(row, hit.part));
+        if (hit.kind == PanelHitKind::Trailing) {
+            if (!panelEntryClosesVideo(row)) break;
+            const auto* item = embyParamItem(row.param);
+            const auto target = paneForPosition(static_cast<std::size_t>(row.playingPosition));
+            if (item && emby::isPlayableVideo(*item) && embyPaneAccountMatches(target) &&
+                embyPanes_[target]->itemId == item->id) closePane(target);
+        } else if (hit.kind == PanelHitKind::Add) {
+            embyAddItem(panelRowParam(row, hit.part));
+        } else {
+            embyActivateItem(panelRowParam(row, hit.part));
+        }
         break;
     case SettingId::EmbyReplaceChoice:
         embyConfirmReplacement(static_cast<std::size_t>(panelRowParam(row, hit.part)));
@@ -2167,6 +2176,7 @@ void App::releasePanelPress(POINT local) {
     const SettingId id = pressedPanelId_;
     const int param = pressedPanelParam_;
     const std::wstring caption = std::move(pressedPanelCaption_);
+    const auto closeSerial = std::exchange(pressedEmbyCloseSerial_, 0);
     pressedPanelKind_ = PanelHitKind::None;
     pressedPanelRow_ = pressedPanelPart_ = -1;
     pressedPanelId_ = SettingId::None;
@@ -2181,6 +2191,10 @@ void App::releasePanelPress(POINT local) {
     if (row >= 0 && row < static_cast<int>(panelRows_.size())) {
         const auto& current = panelRows_[static_cast<std::size_t>(row)];
         if (current.id != id || panelRowParam(current, part) != param) return;
+        if (id == SettingId::EmbyItem && kind == PanelHitKind::Trailing) {
+            const auto pane = embyPaneWithSerial(closeSerial);
+            if (!pane || positionForPane(*pane) != static_cast<std::size_t>(part)) return;
+        }
         // And the same button: a row of buttons can keep its id and its item
         // while a reply changes what it offers, and the button now under the
         // pointer is then another action.

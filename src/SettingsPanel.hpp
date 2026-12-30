@@ -805,6 +805,14 @@ inline bool panelBrowserEntry(const PanelRow& row) {
     return row.kind == PanelRowKind::Item && (row.id == SettingId::EmbyItem || row.id == SettingId::LocalItem);
 }
 
+inline bool panelEmbyVideoEntry(const PanelRow& row) {
+    return row.kind == PanelRowKind::Item && row.id == SettingId::EmbyItem && row.entry == PanelEntryKind::Video;
+}
+
+inline bool panelEntryClosesVideo(const PanelRow& row) {
+    return panelEmbyVideoEntry(row) && !row.addAvailable && row.playingPosition >= 0;
+}
+
 // An entry's parts, in 96-DPI units: the number's column; its Add, over the
 // row's right end while the pointer is on it; a sign after its title; and the
 // tile with the number of the video playing it, on a row of one line or two.
@@ -872,7 +880,8 @@ inline PanelEntryLayout panelEntryLayout(const PanelRow& row, const OverlayRect&
         out.video = {box.x + (numberWidth - width) * 0.5F, middle - 9.0F * s, width, 18.0F * s};
     }
     const float left = out.number.right() + (compact ? 4.0F : 6.0F) * s;
-    const float addWidth = add || (compact && row.watched) || (!compact && !two && row.entry == PanelEntryKind::Video)
+    const bool embyVideo = panelEmbyVideoEntry(row);
+    const float addWidth = add || (compact && row.watched) || (!embyVideo && !compact && !two && row.entry == PanelEntryKind::Video)
         ? panelEntryAddWidth(box.width, s) : 0.0F;
     out.add = {box.right() - addWidth, box.y, addWidth, out.face.height};
     float right = out.add.x - (compact ? 3.0F : 8.0F) * s;
@@ -894,12 +903,16 @@ inline PanelEntryLayout panelEntryLayout(const PanelRow& row, const OverlayRect&
             next += sign + 8.0F * s;
         }
     } else {
+        const bool showProgress = !compact && !row.watched && row.progress > 0.0F;
+        const bool shareLength = embyVideo && showProgress;
+        if (shareLength) right = box.right() - 8.0F * s;
         if (valueWidth > 0.0F && right > left) {
             const float width = std::min(valueWidth, (right - left) * (compact ? 0.37F : 0.5F));
-            out.value = {right - width, box.y, width, out.face.height};
-            right = out.value.x - 8.0F * s;
+            if (!shareLength || !add) out.value = {right - width, box.y, width, out.face.height};
+            right -= width + 8.0F * s;
         }
-        if (!compact && !row.watched && row.progress > 0.0F && right - left >= 160.0F * s) {
+        if (shareLength) right = std::min(right, box.right() - (kPanelEntryAdd + 8.0F) * s);
+        if (showProgress && right - left >= 160.0F * s) {
             out.watched = {right - 48.0F * s, box.y, 48.0F * s, out.face.height};
             right -= 58.0F * s;
         }
@@ -2599,11 +2612,13 @@ inline void panelRowParts(PanelRowGeometry& geometry, const PanelRow& row, float
         break;
     case PanelRowKind::Item:
         // At the row's right end, as high as it is but for the seam under it.
-        if (row.addAvailable) {
+        if (row.addAvailable || panelEntryClosesVideo(row)) {
             const float buttonWidth = row.id == SettingId::SubtitleLine ? std::min(61.0F * s, innerWidth * 0.33F)
                                                                          : panelEntryAddWidth(innerWidth, s);
-            geometry.addParts.push_back({innerX + innerWidth - buttonWidth, y, buttonWidth,
-                                         std::max(0.0F, rowHeight - kPanelEntrySeam * s)});
+            const OverlayRect action{innerX + innerWidth - buttonWidth, y, buttonWidth,
+                                     std::max(0.0F, rowHeight - kPanelEntrySeam * s)};
+            if (row.addAvailable) geometry.addParts.push_back(action);
+            else geometry.trailing = action;
         }
         break;
     case PanelRowKind::MediaDetail:
@@ -3373,6 +3388,7 @@ inline PanelHit settingsPanelHitTest(
             return {PanelHitKind::Toggle, index};
         case PanelRowKind::CompactItem:
         case PanelRowKind::Item:
+            if (geometry.trailing.contains(px, py)) return {PanelHitKind::Trailing, index, rows[i].playingPosition};
             if (!geometry.addParts.empty() && geometry.addParts[0].contains(px, py)) {
                 return {PanelHitKind::Add, index, 0};
             }

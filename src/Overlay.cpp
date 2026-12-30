@@ -2406,14 +2406,14 @@ void Overlay::entryGround(const OverlayRect& box, int playing, float progress, b
     }
 }
 
-void Overlay::addKey(const OverlayRect& box, int playing, bool hot, bool pressed, float alpha, float s) {
+void Overlay::addKey(const OverlayRect& box, int playing, bool hot, bool pressed, float alpha, float s, bool close) {
     if (!box.visible()) return;
     const float h = std::min(25.0F * s, box.height);
     const OverlayRect key{box.x, box.y + (box.height - h) * 0.5F, box.width, h};
     const auto color = withAlpha(playing >= 0 ? itemColor(playing) : tone->text, alpha);
     fillRound(key, 4.0F * s, withAlpha(toColor(hot && !pressed ? kShared.mid : kShared.raised), alpha));
-    if (box.width < 49.0F * s) {
-        deckIcon(DeckIcon::Plus, key, 14.0F * s, color);
+    if (close || box.width < 49.0F * s) {
+        deckIcon(close ? DeckIcon::Minus : DeckIcon::Plus, key, (close ? 18.0F : 14.0F) * s, color);
         return;
     }
     deckIcon(DeckIcon::Plus, {key.x, key.y, 21.0F * s, h}, 13.0F * s, color);
@@ -2430,26 +2430,31 @@ DeckIcon entrySign(PanelEntryKind entry) {
 
 // An entry of a browser's list (panelEntryLayout).
 void Overlay::drawEntry(const PanelRow& row, const OverlayRect& box, bool hot, bool pressed, bool addHot, bool addPressed,
-                        float fade, float strength, float s) {
+                        float fade, float strength, float s, std::uint32_t now) {
     const float alpha = fade * strength;
     const bool compact = compactVideoRow(box.width, s);
     const bool two = !compact && row.twoLine && !row.lineAlone;
     // Playing itself, not a folder that holds what plays.
     const int playing = row.entry == PanelEntryKind::Folder ? -1 : row.playingPosition;
     const bool started = playing < 0 && row.progress > 0.0F;
-    const bool add = row.addAvailable && (hot || pressed || addHot || addPressed);
+    const bool embyVideo = panelEmbyVideoEntry(row);
+    const bool showAction = embyVideo ? (addHot || addPressed) : row.addAvailable && (hot || pressed || addHot || addPressed);
+    const bool reserve = embyVideo ? showAction : row.addAvailable;
     std::wstring said = two ? panelEntrySecond(row) : row.value;
     if (compact) {
         const auto size = said.find(L"   ");
         if (size != std::wstring::npos) said.resize(size);
     }
     float width = measureText(said, OverlayTextStyle::DeckPaneLength, s);
-    PanelEntryLayout boxes = panelEntryLayout(row, box, width, row.addAvailable, s);
+    PanelEntryLayout boxes = panelEntryLayout(row, box, width, reserve, s);
     if (two && boxes.value.width < width - 0.5F && said != row.value) {
         // No room for how much is left, or where it plays: its length whole.
         said = row.value;
         width = measureText(said, OverlayTextStyle::DeckPaneLength, s);
-        boxes = panelEntryLayout(row, box, width, row.addAvailable, s);
+        boxes = panelEntryLayout(row, box, width, reserve, s);
+    }
+    if (embyVideo && showAction && row.progress > 0.0F && !boxes.watched.visible()) {
+        boxes.progress = panelEntryLayout(row, box, width, false, s).progress;
     }
     entryGround(boxes.face, playing, 0.0F, hot || addHot, pressed, alpha, s);
     fillRound({box.x, boxes.face.bottom(), box.width, kPanelEntrySeam * s}, 0.0F, withAlpha(tone->text, 0.04F * alpha));
@@ -2484,14 +2489,18 @@ void Overlay::drawEntry(const PanelRow& row, const OverlayRect& box, bool hot, b
         }
     }
     const auto title = boxes.video.visible() && !row.number.empty() ? row.number + L"  " + row.label : row.label;
-    text(title, playing >= 0 ? OverlayTextStyle::ListNameBold : OverlayTextStyle::ListName, boxes.title, quiet ? soft : words,
-         DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    const auto style = playing >= 0 ? OverlayTextStyle::ListNameBold : OverlayTextStyle::ListName;
+    if (embyVideo && (hot || playing >= 0)) {
+        drawTileTitle(title, style, boxes.title, quiet ? soft : words, s, now);
+    } else {
+        text(title, style, boxes.title, quiet ? soft : words, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    }
     text(said, OverlayTextStyle::DeckPaneLength, boxes.value, two || quiet ? soft : words,
          two ? DWRITE_TEXT_ALIGNMENT_LEADING : DWRITE_TEXT_ALIGNMENT_TRAILING, true);
     deckIcon(DeckIcon::Heart, boxes.heart, 14.0F * s,
              playing >= 0 ? words : withAlpha(lit ? kFavoriteLit : kFavorite, alpha));
     deckIcon(DeckIcon::Subtitles, boxes.subtitles, 15.0F * s, soft);
-    if (!compact || !add) deckIcon(DeckIcon::Check, boxes.check, 14.0F * s, soft);
+    if (!compact || !showAction) deckIcon(DeckIcon::Check, boxes.check, 14.0F * s, soft);
     if (boxes.progress.visible()) {
         const float progress = std::clamp(row.progress, 0.0F, 1.0F);
         fillRound(boxes.progress, 0.0F, withAlpha(tone->text, 0.15F * alpha));
@@ -2502,8 +2511,8 @@ void Overlay::drawEntry(const PanelRow& row, const OverlayRect& box, bool hot, b
             deckText(percent, OverlayTextStyle::DeckPaneLength, boxes.watched, words, s);
         }
     }
-    if (add) addKey(boxes.add, playing, addHot, addPressed, alpha, s);
-    else if (row.addAvailable && !(compact && row.watched)) deckIcon(DeckIcon::Plus, boxes.add, 13.0F * s, soft);
+    if (showAction) addKey(boxes.add, playing, addHot, addPressed, alpha, s, panelEntryClosesVideo(row));
+    else if (!embyVideo && row.addAvailable && !(compact && row.watched)) deckIcon(DeckIcon::Plus, boxes.add, 13.0F * s, soft);
 }
 
 void Overlay::drawSheetFrame(const OverlayPanelScene& panel, float alpha, float s) {
@@ -2842,10 +2851,10 @@ void Overlay::drawPanel(const OverlayScene& scene) {
             };
             if (!(nav && geometry.label.visible())) line(bottom);
             if (row.columnNames) {
-                const float right = box.right();
+                const float right = box.right() - (row.id == SettingId::EmbyToolbar ? 8.0F : 74.0F) * s;
                 text(L"Title", OverlayTextStyle::Small, {box.x + 48*s, bottom, 110*s, 26*s}, dim, DWRITE_TEXT_ALIGNMENT_LEADING);
-                text(L"Watched", OverlayTextStyle::Small, {right - 182*s, bottom, 70*s, 26*s}, dim, DWRITE_TEXT_ALIGNMENT_LEADING);
-                text(L"Length", OverlayTextStyle::Small, {right - 128*s, bottom, 54*s, 26*s}, dim, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                text(L"Watched", OverlayTextStyle::Small, {right - 108*s, bottom, 70*s, 26*s}, dim, DWRITE_TEXT_ALIGNMENT_LEADING);
+                text(L"Length", OverlayTextStyle::Small, {right - 54*s, bottom, 54*s, 26*s}, dim, DWRITE_TEXT_ALIGNMENT_TRAILING);
                 line(box.bottom());
             }
             if (geometry.label.visible()) {
@@ -3330,10 +3339,11 @@ void Overlay::drawPanel(const OverlayScene& scene) {
         }
         case PanelRowKind::Item: {
             if (panelBrowserEntry(row)) {
-                const bool onAdd = row.enabled && hotRow && panel.hotKind == PanelHitKind::Add;
-                const bool addDown = row.enabled && pressedRow && panel.pressedKind == PanelHitKind::Add;
+                const auto action = panelEntryClosesVideo(row) ? PanelHitKind::Trailing : PanelHitKind::Add;
+                const bool onAdd = row.enabled && hotRow && panel.hotKind == action;
+                const bool addDown = row.enabled && pressedRow && panel.pressedKind == action;
                 drawEntry(row, geometry.row, row.enabled && hotRow, row.enabled && pressedRow && !addDown, onAdd, addDown,
-                          alpha, strength, s);
+                          alpha, strength, s, panel.tileTimeMs);
                 break;
             }
             if (row.id == SettingId::SubtitleLine) {

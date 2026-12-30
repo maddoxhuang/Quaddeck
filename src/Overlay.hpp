@@ -671,14 +671,14 @@ private:
     void toolbarTile(const OverlayRect& box, const std::wstring& caption, const std::wstring& lead, bool on, bool hot,
                      bool pressed, float alpha, float strength, float scale);
     void drawEntry(const PanelRow& row, const OverlayRect& box, bool hot, bool pressed, bool addHot, bool addPressed,
-                   float fade, float strength, float scale);
+                   float fade, float strength, float scale, std::uint32_t now);
     void drawTile(const PanelRow& row, std::size_t part, const OverlayRect& box, const OverlayRect& add, bool hot,
                   bool pressed, bool addHot, bool addPressed, float fade, float strength, float scale,
                   const ThumbnailCache* cache, std::uint32_t tileTimeMs);
     void drawTileTitle(const std::wstring& title, OverlayTextStyle style, const OverlayRect& box,
                        D2D1_COLOR_F color, float scale, std::uint32_t now);
     void entryGround(const OverlayRect& box, int playing, float progress, bool hot, bool pressed, float alpha, float scale);
-    void addKey(const OverlayRect& box, int playing, bool hot, bool pressed, float alpha, float scale);
+    void addKey(const OverlayRect& box, int playing, bool hot, bool pressed, float alpha, float scale, bool close = false);
     void drawEqualizer(const PanelRow& row, const PanelRowGeometry& geometry, int hotPart, int dragPart,
                        float alpha, float scale);
     // The picture `key` over all of `box`, what does not go in it cut: of its

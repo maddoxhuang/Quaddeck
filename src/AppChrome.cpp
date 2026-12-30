@@ -3175,6 +3175,10 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                     pressedPanelId_ = row.id;
                     pressedPanelParam_ = panelRowParam(row, panelHit.part);
                     pressedPanelCaption_ = panelPressCaption(row, panelHit.kind, panelHit.part);
+                    if (panelHit.kind == PanelHitKind::Trailing && panelEntryClosesVideo(row)) {
+                        const auto pane = paneForPosition(static_cast<std::size_t>(row.playingPosition));
+                        pressedEmbyCloseSerial_ = embyPaneAccountMatches(pane) ? embyPanes_[pane]->serial : 0;
+                    }
                 }
                 // A press that moves on becomes a scroll, not a click.
                 panelPressArmed_ = true;

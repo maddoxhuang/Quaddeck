@@ -3306,7 +3306,7 @@ std::optional<emby::Item> App::embyItemAtHit(const PanelHit& hit) const {
     };
     if (row.id == SettingId::EmbyItem) {
         const bool onItem = hit.kind == PanelHitKind::Item || hit.kind == PanelHitKind::Add ||
-                            hit.kind == PanelHitKind::Tile;
+                            hit.kind == PanelHitKind::Tile || (hit.kind == PanelHitKind::Trailing && panelEntryClosesVideo(row));
         if (!onItem || embyDetails_) return std::nullopt;
         // A tile outside the line's would read as -1, the first resume item.
         if (row.kind == PanelRowKind::Tiles &&
