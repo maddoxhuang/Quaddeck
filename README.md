@@ -7,6 +7,13 @@
   Line up camera angles on a shared timeline or let each video follow its own queue.
 </p>
 <p align="center">
+  <a href="https://github.com/maddoxhuang/Quaddeck/actions/workflows/windows-build.yml"><img src="https://github.com/maddoxhuang/Quaddeck/actions/workflows/windows-build.yml/badge.svg?branch=main" alt="Windows Build status"></a>
+  <a href="CHANGELOG.md#200-2026-12-29"><img src="https://img.shields.io/badge/version-2.0.0-0891b2" alt="Version 2.0.0"></a>
+  <a href="#start-playing"><img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4" alt="Windows 10 / 11 x64"></a>
+  <a href="#build-from-source"><img src="https://img.shields.io/badge/C%2B%2B-20-00599c" alt="C++20"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-16a34a" alt="GPL-3.0 licence"></a>
+</p>
+<p align="center">
   <a href="https://github.com/maddoxhuang/Quaddeck/releases/download/v2.0.0/QuadDeck-2.0.0-win-x64.zip"><strong>Download for Windows x64</strong></a>
   · <a href="https://github.com/maddoxhuang/Quaddeck/releases/download/v2.0.0/SHA256SUMS.txt">SHA-256</a>
   · <a href="https://github.com/maddoxhuang/Quaddeck/releases/tag/v2.0.0">Release notes</a>
