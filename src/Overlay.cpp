@@ -2309,9 +2309,7 @@ void Overlay::drawTextField(const PanelRow& row, const PanelRowGeometry& geometr
         fillRound(box, 4*s, rgba(20,22,27,alpha));
         strokeRound(box, 4*s, withAlpha(field.focused ? tone->accent : tone->dim, (field.focused || hot ? .9F : .36F)*alpha), s);
         deckIcon(DeckIcon::Search, {box.x, box.y, 28*s, box.height}, 15*s, withAlpha(tone->dim, alpha));
-    } else if (field.magnifier && !field.focused && !hot)
-        fillRound(box, 4*s, withAlpha(D2D1::ColorF(0x15171b), alpha));
-    else fieldBox(box, hot, field.focused, alpha, s);
+    } else fieldBox(box, hot, field.focused, alpha, s);
     if (field.magnifier && row.id != SettingId::EmbySearch) {
         glyph(kGlyphSearch, L"\x2315", {box.x + 12.0F * s, box.y, 22.0F * s, box.height},
               withAlpha(field.focused ? tone->accent : tone->dim, alpha));
@@ -2770,9 +2768,8 @@ void Overlay::drawPanel(const OverlayScene& scene) {
     const float pad = 20.0F * s;
     const bool tabColumn = layout.tabColumn.visible();
     if (tabColumn) {
-        fillRound(layout.tabColumn, 0.0F, withAlpha(D2D1::ColorF(0x1f2227), alpha));
-        fillRound({layout.tabColumn.right() - std::max(1.0F, s), layout.tabColumn.y, std::max(1.0F, s),
-                   layout.tabColumn.height}, 0.0F, withAlpha(tone->rule, alpha));
+        // The tabs, the rows and the caption stand on the window's one
+        // ground, as in the delete window, with no line between them.
         for (std::size_t i = 0; i < layout.tabs.size() && i < panel.tabs.size(); ++i) {
             const auto& box = layout.tabs[i];
             const bool selected = panel.tab == static_cast<int>(i);
@@ -2790,7 +2787,7 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                  {labelX, box.y, std::max(0.0F, box.right() - 8.0F * s - labelX), box.height}, ink,
                  DWRITE_TEXT_ALIGNMENT_LEADING, true);
         }
-        // The search box over them, drawn as the browser's.
+        // The search box over them, drawn as a drop-down's box.
         if (layout.search.visible()) {
             PanelRow box;
             box.kind = PanelRowKind::TextField;
@@ -2814,7 +2811,6 @@ void Overlay::drawPanel(const OverlayScene& scene) {
              {layout.header.x + pad, layout.header.y,
               std::max(0.0F, layout.close.x - 8.0F * s - layout.header.x - pad), layout.header.height},
              withAlpha(tone->text, alpha), DWRITE_TEXT_ALIGNMENT_LEADING, true);
-        fillRound(layout.caption, 0, withAlpha(D2D1::ColorF(0x15171b), alpha));
         if (layout.minimize.visible()) {
             for (int q = 0; q < 4; ++q)
                 fillRound({layout.caption.x + (12 + 8*(q%2))*s, layout.caption.height/2 + (8*(q/2) - 7)*s, 6*s, 6*s},
