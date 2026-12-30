@@ -386,22 +386,13 @@ inline const wchar_t* viewModeName(ViewMode mode) {
     }
 }
 
-// What the audio-track submenu shows for one stream.
-inline std::wstring audioTrackLabel(const AudioTrackInfo& track) {
-    std::wstring label;
-    if (!track.title.empty()) label = utf8ToWideText(track.title);
-    if (!track.language.empty()) {
-        if (!label.empty()) label += L"  ";
-        label += utf8ToWideText(track.language);
-    }
-    if (label.empty()) label = L"Track " + std::to_wstring(track.streamIndex);
-    std::wstring detail = utf8ToWideText(track.codec);
-    if (track.channels > 0) {
-        if (!detail.empty()) detail += L' ';
-        detail += std::to_wstring(track.channels) + L"ch";
-    }
-    if (!detail.empty()) label += L"  (" + detail + L")";
-    return label;
+// One sound track in a line of its own -- the Audio tab's list, the notice
+// after a choice -- by its place among the video's tracks, from 0. A menu
+// shows the two parts apart (App::appendAudioTrackMenu).
+inline std::wstring audioTrackLabel(const AudioTrackInfo& track, std::size_t index) {
+    const std::wstring format = audioFormatName(track.codec, track.channels);
+    const std::wstring name = audioTrackListName(track.language, track.title, index + 1);
+    return format.empty() ? name : name + L"  (" + format + L")";
 }
 
 // A level as the settings show it, up to 200%: the master volume may be

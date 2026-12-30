@@ -705,8 +705,9 @@ void App::selectAudioTrack(std::size_t pane, int streamIndex) {
     sources_[pane]->setAudioTrack(streamIndex);
     audioTrackChoices_[pane] = streamIndex;
     std::wstring label = L"Audio track " + std::to_wstring(streamIndex);
-    for (const auto& track : sources_[pane]->audioTracks()) {
-        if (track.streamIndex == streamIndex) label = audioTrackLabel(track);
+    const auto tracks = sources_[pane]->audioTracks();
+    for (std::size_t index = 0; index < tracks.size(); ++index) {
+        if (tracks[index].streamIndex == streamIndex) label = audioTrackLabel(tracks[index], index);
     }
     appendDiagnostic("Audio track requested: stream " + std::to_string(streamIndex) + " pane=" +
                      std::to_string(pane + 1));

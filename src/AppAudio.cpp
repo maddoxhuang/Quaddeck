@@ -657,7 +657,7 @@ void App::appendAudioSettingsRows(std::vector<PanelRow>& rows, int chosenVideo) 
         int chosen = -1;
         for (const auto& track : sources_[pane]->audioTracks()) {
             if (track.streamIndex == paneAudioTrack(pane)) chosen = static_cast<int>(tracks.size());
-            tracks.push_back(audioTrackLabel(track));
+            tracks.push_back(audioTrackLabel(track, tracks.size()));
         }
         const bool any = !tracks.empty();
         add.choice(SettingId::PaneAudioTrack, video, L"Audio track",

@@ -612,6 +612,11 @@ private:
     // A line or a segment not chosen: bare at rest, lit under the pointer
     // and while pressed. A list's lines, a menu's, the tabs.
     void litFace(const OverlayRect& box, bool hot, bool pressed, float alpha, float scale);
+    // A line, value or key of a quick menu: chosen, it is brighter than
+    // under the pointer alone.
+    void popupFace(const OverlayRect& box, bool chosen, bool hot, bool pressed, float alpha, float scale);
+    // `value` as much of it as `room` holds, its end kept (paneNameCut).
+    std::wstring textCut(const std::wstring& value, OverlayTextStyle style, float room, float scale, bool keepEnd);
     // The track a line of segments is cut from.
     void segmentTrack(const OverlayRect& box, float alpha, float scale);
     // A box something is chosen or typed in -- a drop-down's, a spin box's,
@@ -747,9 +752,12 @@ private:
     void drawEmbyDestination(const OverlayScene& scene);
     // One card of it: `opened` is the line whose submenu is open. Not
     // `raised`, the card is a window's whole surface, already its colour.
+    // `popup`: one of the bar's and Controls' quick menus or its submenu.
     void drawPanelMenuCard(const std::vector<PanelMenuItem>& items, const PanelMenuLayout& layout, int highlighted,
                            int pressed, int opened, float alpha, float offset, float scale, int video,
-                           bool raised = true);
+                           bool raised = true, bool popup = false);
+    // The shadow under a raised card, softer away from it.
+    void cardShadow(const OverlayRect& card, float radius, float alpha, float scale);
     // A menu's raised card, softly shadowed: the sync panel's too.
     void raisedCard(const OverlayRect& card, float alpha, float scale);
     void embyLogo(const OverlayRect& box, float alpha);

@@ -355,8 +355,10 @@ std::size_t App::appendAudioTrackMenu(PanelMenu& menu, std::size_t pane) {
     audioMenuPane_ = static_cast<int>(pane);
     audioMenuSerial_ = subtitleSerial_[pane];
     for (std::size_t track = 0; track < tracks.size() && track < 32; ++track) {
-        menu.option(CmdAudioTrackFirst + static_cast<unsigned>(track), audioTrackLabel(tracks[track]),
-                    tracks[track].streamIndex == activeTrack);
+        menu.option(CmdAudioTrackFirst + static_cast<unsigned>(track),
+                    audioTrackListName(tracks[track].language, tracks[track].title, track + 1),
+                    tracks[track].streamIndex == activeTrack,
+                    audioFormatName(tracks[track].codec, tracks[track].channels));
         audioMenuTracks_.push_back(tracks[track].streamIndex);
     }
     return tracks.size();

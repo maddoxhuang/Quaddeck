@@ -767,6 +767,9 @@ private:
     // row steps its offset a tenth of a second a notch.
     void toggleSyncPanel();
     void showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anchor);
+    // The View menu again after `pressed` of its zoom row, with the new
+    // zoom and that key still lit.
+    void reopenZoomRow(std::size_t pane, WindowMenuAnchor anchor, unsigned pressed);
     void chooseVideoTarget(bool skipping);
     void updateRowVolume(POINT local);
     void closeSyncPanel();

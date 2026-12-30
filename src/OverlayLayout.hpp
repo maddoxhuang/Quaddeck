@@ -910,9 +910,10 @@ inline float paneBlockHeight(const PaneChromeLayout& chrome, const PaneBlockLook
 // `name` as much of it as `room` holds by `measure`, its width in that
 // face: cut in the middle, so that a file's last characters -- its episode,
 // its type -- are still read; where even they find no room, and for a name
-// that is no file's, at its end.
+// that is no file's, at its end. `keepEnd` keeps any name's: a menu's lines
+// can differ in nothing else.
 template <typename Measure>
-std::wstring paneNameCut(const std::wstring& name, float room, Measure&& measure) {
+std::wstring paneNameCut(const std::wstring& name, float room, Measure&& measure, bool keepEnd = false) {
     if (name.empty() || room <= 0.0F) return {};
     if (measure(name) <= room) return name;
     constexpr wchar_t kEllipsis = L'\x2026';
@@ -934,7 +935,7 @@ std::wstring paneNameCut(const std::wstring& name, float room, Measure&& measure
                       name.find(L' ', dot) == std::wstring::npos;
     constexpr std::size_t kTail = 9;
     constexpr std::size_t kTailMost = 12;
-    if (file && name.size() > kTailMost + 1) {
+    if ((file || keepEnd) && name.size() > kTailMost + 1) {
         std::size_t from = name.size() - kTail;
         // Its last word whole, where that is a little longer: S02E11.
         const auto space = name.rfind(L' ', from);

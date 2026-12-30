@@ -1221,9 +1221,10 @@ void App::buildOverlayScene() {
     const auto trackName = [&](std::size_t pane) -> std::wstring {
         const int selected = paneAudioTrack(pane);
         if (sources_[pane] && sources_[pane]->ready()) {
-            for (const auto& info : sources_[pane]->audioTracks()) {
-                if (info.streamIndex == selected) {
-                    return !info.language.empty() ? utf8ToWideText(info.language) : audioTrackLabel(info);
+            const auto tracks = sources_[pane]->audioTracks();
+            for (std::size_t index = 0; index < tracks.size(); ++index) {
+                if (tracks[index].streamIndex == selected) {
+                    return audioTrackKeyName(tracks[index].language, tracks[index].title, index + 1);
                 }
             }
         }
@@ -2593,14 +2594,24 @@ void App::showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anch
         }
         return speed;
     };
-    const auto views = [&] {
+    // On the bar and in Controls the zoom is one row, which stays open; in a
+    // submenu, as in the picture's menu, three commands.
+    const auto views = [&](bool row) {
         const auto mode = shownView(pane).mode;
+        const float zoom = shownView(pane).zoom;
         PanelMenu view;
         view.option(CmdViewFit, L"Fit", mode == ViewMode::Fit)
             .option(CmdViewFill, L"Fill", mode == ViewMode::Fill)
             .option(CmdViewStretch, L"Stretch", mode == ViewMode::Stretch)
-            .separator().option(CmdZoomIn, L"Zoom in").option(CmdZoomOut, L"Zoom out")
-            .option(CmdZoomReset, L"Reset zoom");
+            .separator();
+        if (row) {
+            view.segment(0, L"Zoom", false, false)
+                .segment(CmdZoomOut, L"\x2212", false, zoom > 1.0F)
+                .segment(CmdZoomReset, std::to_wstring(std::lround(zoom * 100.0F)) + L"%", false, zoom != 1.0F)
+                .segment(CmdZoomIn, L"+", false, zoom < 4.0F);
+        } else {
+            view.option(CmdZoomIn, L"Zoom in").option(CmdZoomOut, L"Zoom out").option(CmdZoomReset, L"Reset zoom");
+        }
         return view;
     };
     const auto chosen = [](const PanelMenu& options) {
@@ -2625,7 +2636,7 @@ void App::showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anch
     } else if (item == BarItem::Rate || item == BarItem::View) {
         const bool rate = item == BarItem::Rate;
         menu.heading(rate ? L"Playback speed" : L"Picture sizing", -1);
-        auto options = rate ? rates() : views();
+        auto options = rate ? rates() : views(true);
         for (auto& option : options.items) menu.items.push_back(std::move(option));
     } else {
         const bool group = severalPanesLoaded();
@@ -2635,7 +2646,7 @@ void App::showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anch
             menu.submenu(L"Speed", std::move(options), true, std::move(label));
         };
         const auto view = [&] {
-            auto options = views();
+            auto options = views(false);
             auto label = chosen(options);
             menu.submenu(group ? L"View" : L"Picture sizing", std::move(options), true, std::move(label));
         };
@@ -2679,9 +2690,12 @@ void App::showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anch
         }
     }
     menu.items.front().quickWidth = item == BarItem::More ? (severalPanesLoaded() ? 234.0F : 224.0F) : 182.0F;
+    // Wider for the names of a file's tracks, up to where they are cut.
+    if (item == BarItem::Track || item == BarItem::Subtitles) menu.items.front().quickMaxWidth = 320.0F;
     auto snapshot = takePaneMenuSnapshot();
     snapshot.video = paneVideo(pane);
-    openWindowMenu(std::move(menu), anchor, [this, snapshot = std::move(snapshot), index, anchor](unsigned command) {
+    const bool zoomRow = item == BarItem::View;
+    openWindowMenu(std::move(menu), anchor, [this, snapshot = std::move(snapshot), index, anchor, zoomRow](unsigned command) {
         if (command == 102 || command == 103 || command == CmdResetPaneOffset) {
             if (const auto current = paneOfVideo(snapshot.video); current && sources_[*current]) {
                 if (command == CmdResetPaneOffset) resetPaneOffset(*current);
@@ -2696,7 +2710,33 @@ void App::showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anch
             return;
         }
         runPaneMenuCommand(snapshot, command, index);
+        if (zoomRow && (command == CmdZoomIn || command == CmdZoomOut || command == CmdZoomReset)) {
+            if (const auto current = paneOfVideo(snapshot.video)) reopenZoomRow(*current, anchor, command);
+        }
     }, index);
+}
+
+void App::reopenZoomRow(std::size_t pane, WindowMenuAnchor anchor, unsigned pressed) {
+    showVideoControl(BarItem::View, pane, anchor);
+    if (!panelMenu_) return;
+    auto& open = *panelMenu_;
+    // The menu that was there: it does not fade in again.
+    open.openedAt = 0;
+    const auto& items = open.menu.items;
+    const auto key = std::find_if(items.begin(), items.end(), [&](const auto& each) { return each.command == pressed; });
+    if (key == items.end()) return;
+    const int index = static_cast<int>(key - items.begin());
+    if (panelMenuSelectable(*key)) {
+        open.highlighted = index;
+        return;
+    }
+    // At the end of the zoom, or back at none, that key is greyed: Enter
+    // goes on with the next one, and the pointer lights nothing where it is.
+    const auto x = static_cast<float>(open.pointer.x);
+    const auto y = static_cast<float>(open.pointer.y);
+    if (!open.layout.items[static_cast<std::size_t>(index)].contains(x, y)) {
+        open.highlighted = panelMenuStep(items, index, pressed == CmdZoomIn ? -1 : 1);
+    }
 }
 
 void App::updateRowVolume(POINT local) {

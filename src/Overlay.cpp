@@ -117,6 +117,10 @@ constexpr float kFaceRest = 0.13F;
 constexpr float kFaceHot = 0.30F;
 constexpr float kFacePressed = 0.20F;
 constexpr float kTrack = 0.08F;
+// A quick menu's lines: the chosen one stands out from the pointer's.
+constexpr float kPopupHot = 0.07F;
+constexpr float kPopupChosen = 0.15F;
+constexpr float kPopupChosenHot = 0.19F;
 // A list's thumb at rest, and a track that is no video's own.
 constexpr float kRailTrack = 0.26F;
 // What is greyed, whatever it is; and the words, sign or knob on a face that
@@ -807,6 +811,16 @@ void Overlay::litFace(const OverlayRect& box, bool hot, bool pressed, float alph
               withAlpha(tint(pressed ? kLinePressed : kLineHot), alpha));
 }
 
+void Overlay::popupFace(const OverlayRect& box, bool chosen, bool hot, bool pressed, float alpha, float scale) {
+    if (!box.visible() || !(chosen || hot || pressed)) return;
+    fillRound(box, 4.0F * scale,
+              withAlpha(tint(pressed ? kLinePressed : !chosen ? kPopupHot : hot ? kPopupChosenHot : kPopupChosen), alpha));
+}
+
+std::wstring Overlay::textCut(const std::wstring& value, OverlayTextStyle style, float room, float scale, bool keepEnd) {
+    return paneNameCut(value, room, [&](const std::wstring& part) { return measureText(part, style, scale); }, keepEnd);
+}
+
 void Overlay::segmentTrack(const OverlayRect& box, float alpha, float scale) {
     fillRound(box, controlRadius(box, scale), withAlpha(tint(kTrack), alpha));
 }
@@ -1412,8 +1426,13 @@ void Overlay::drawBarKeys(const OverlayScene& scene) {
             const auto color = lit ? accent : (item == BarItem::Subtitles && !scene.subtitlesOn) ? kTextDim
                 : symbol == DeckIcon::Muted ? kTextMuted : kText;
             deckIcon(symbol, iconBox, (item == BarItem::Play ? 22 : 19)*s, color);
-            if (words && !label.empty()) text(label, OverlayTextStyle::Body, {key.x + 31*s, key.y, key.width - 35*s, key.height},
-                                             color, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+            if (words && !label.empty()) {
+                const OverlayRect room{key.x + 31*s, key.y, key.width - 35*s, key.height};
+                // A track's name can be any length; the keys' own words fit.
+                const bool name = item == BarItem::Track || item == BarItem::Subtitles;
+                text(name ? textCut(label, OverlayTextStyle::Body, room.width, s, false) : label,
+                     OverlayTextStyle::Body, room, color, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+            }
         };
         switch (item) {
         case BarItem::Play: icon(scene.playing ? DeckIcon::Pause : DeckIcon::Play,
@@ -1882,7 +1901,7 @@ void Overlay::drawPanelMenu(const OverlayScene& scene) {
     const ToneScope worn(menu.surface);
     drawPanelMenuCard(menu.items, menu.layout, menu.highlighted, menu.pressed,
                       menu.submenus.empty() ? -1 : menu.submenus.front().from, menu.alpha, menu.offset, scene.scale,
-                      menu.position);
+                      menu.position, true, menu.layout.quick);
     const std::vector<PanelMenuItem>* items = &menu.items;
     for (std::size_t depth = 0; depth < menu.submenus.size(); ++depth) {
         const auto& submenu = menu.submenus[depth];
@@ -1890,7 +1909,7 @@ void Overlay::drawPanelMenu(const OverlayScene& scene) {
         items = &(*items)[static_cast<std::size_t>(submenu.from)].children;
         drawPanelMenuCard(*items, submenu.layout, submenu.highlighted, submenu.pressed,
                           depth + 1 < menu.submenus.size() ? menu.submenus[depth + 1].from : -1, submenu.alpha,
-                          0.0F, scene.scale, menu.position);
+                          0.0F, scene.scale, menu.position, true, menu.layout.quick);
     }
 }
 
@@ -1949,7 +1968,7 @@ void Overlay::drawEmbyDestination(const OverlayScene& scene) {
 
 void Overlay::drawPanelMenuCard(const std::vector<PanelMenuItem>& items, const PanelMenuLayout& layout,
                                 int highlighted, int pressed, int opened, float cardAlpha, float offset, float s,
-                                int video, bool raised) {
+                                int video, bool raised, bool popup) {
     const float alpha = std::clamp(cardAlpha, 0.0F, 1.0F);
     if (alpha <= 0.0F || items.empty() || !layout.card.visible()) return;
     const float hairline = std::max(1.0F, s);
@@ -1960,7 +1979,8 @@ void Overlay::drawPanelMenuCard(const std::vector<PanelMenuItem>& items, const P
     const OverlayRect card = placed(layout.card);
     if (raised) {
         if (layout.commands) {
-            fillRound({card.x - 3*s, card.y - 2*s, card.width + 6*s, card.height + 6*s}, 8*s, rgba(6,7,10,.26F*alpha));
+            if (popup) cardShadow(card, 6*s, alpha, s);
+            else fillRound({card.x - 3*s, card.y - 2*s, card.width + 6*s, card.height + 6*s}, 8*s, rgba(6,7,10,.26F*alpha));
             fillRound(card, 6*s, rgba(34,37,44,alpha));
             strokeRound(card, 6*s, rgba(75,81,92,alpha), s);
         } else raisedCard(card, alpha, s);
@@ -1991,7 +2011,8 @@ void Overlay::drawPanelMenuCard(const std::vector<PanelMenuItem>& items, const P
         const bool down = lit && pressed == static_cast<int>(i);
         switch (item.kind) {
         case PanelMenuItemKind::Heading: {
-            float x = box.x + 8.0F * s;
+            // In a quick menu level with the words of the lines under it.
+            float x = box.x + (layout.quick ? layout.optionLabelInset : 8.0F * s);
             if (item.headingVideo >= 0) {
                 videoTag({x, box.y + box.height * 0.5F - 9.0F * s, 26.0F * s, 18.0F * s}, item.headingVideo, alpha);
                 x += 34.0F * s;
@@ -2008,15 +2029,23 @@ void Overlay::drawPanelMenuCard(const std::vector<PanelMenuItem>& items, const P
             break;
         case PanelMenuItemKind::Segment: {
             if (layout.quick) {
+                const float side = std::min(26*s, box.height);
+                const OverlayRect face{box.x, box.y + (box.height - side)/2, box.width, side};
                 if (item.label == L"+" || item.label == L"\x2212") {
-                    const float side = std::min(26*s, box.width);
-                    fillRound({box.x, box.y + (box.height-side)/2, side, side}, 4*s,
-                              rgba(59, 65, 74, alpha));
-                    litFace(box, lit, down, alpha, s);
-                    deckIcon(item.label == L"+" ? DeckIcon::Plus : DeckIcon::Minus, box, 14*s, withAlpha(kText, alpha));
+                    fillRound(face, 4*s, rgba(59, 65, 74, itemAlpha));
+                    popupFace(face, false, lit, down, alpha, s);
+                    deckIcon(item.label == L"+" ? DeckIcon::Plus : DeckIcon::Minus, box, 14*s,
+                             withAlpha(kText, itemAlpha));
+                } else if (item.command == 0) {
+                    // What the row is for: no key of it.
+                    text(item.label, OverlayTextStyle::Body, {box.x + layout.optionLabelInset, box.y,
+                         std::max(0.0F, box.width - layout.optionLabelInset), box.height},
+                         withAlpha(tone->text, alpha), DWRITE_TEXT_ALIGNMENT_LEADING, true);
                 } else {
-                    litFace(box, lit, down, alpha, s);
-                    text(item.label, OverlayTextStyle::Small, box, withAlpha(kText, alpha), DWRITE_TEXT_ALIGNMENT_CENTER, true);
+                    // Greyed, its value is the one it resets to: still read.
+                    popupFace(face, false, lit, down, alpha, s);
+                    text(item.label, OverlayTextStyle::Small, box, withAlpha(item.enabled ? kText : kTextDim, alpha),
+                         DWRITE_TEXT_ALIGNMENT_CENTER, true);
                 }
                 break;
             }
@@ -2031,11 +2060,13 @@ void Overlay::drawPanelMenuCard(const std::vector<PanelMenuItem>& items, const P
         case PanelMenuItemKind::Check:
         case PanelMenuItemKind::Submenu: {
             const bool option = item.kind == PanelMenuItemKind::Option;
-            if (layout.quick && item.checked) fillRound(box, 4*s, rgba(53,57,65,alpha));
-            litFace(box, lit, down, alpha, s);
+            // A little apart from the next line's; the pointer finds no gap.
+            if (popup) popupFace({box.x, box.y + s, box.width, box.height - 2*s}, layout.quick && item.checked,
+                                 lit, down, alpha, s);
+            else litFace(box, lit, down, alpha, s);
             float labelX = box.x + (item.kind == PanelMenuItemKind::Check ? layout.checkLabelInset
                                                                           : layout.optionLabelInset);
-            float labelRight = box.right() - 12.0F * s;
+            float labelRight = box.right() - (layout.quick && option ? layout.quickTrailing : 12.0F * s);
             if (layout.quick && option && item.headingVideo >= 0) {
                 videoTag({box.x + 8*s, box.y + box.height/2 - 9*s, 26*s, 18*s}, item.headingVideo, itemAlpha);
                 labelX = box.x + 44*s;
@@ -2045,7 +2076,6 @@ void Overlay::drawPanelMenuCard(const std::vector<PanelMenuItem>& items, const P
                          {box.right() - 28*s, box.y, 24*s, box.height}, 16*s,
                          item.skipOffer ? withAlpha(kTextDim,itemAlpha) :
                             paneColor(item.headingVideo >= 0 ? item.headingVideo : video, itemAlpha));
-                labelRight = box.right() - 32*s;
             } else if ((option || (layout.commands && item.kind == PanelMenuItemKind::Check)) && item.checked) {
                 deckIcon(DeckIcon::Check, {box.x, box.y, layout.optionLabelInset, box.height}, 16*s, withAlpha(tick, itemAlpha));
             }
@@ -2069,7 +2099,8 @@ void Overlay::drawPanelMenuCard(const std::vector<PanelMenuItem>& items, const P
             if ((layout.commands || item.kind == PanelMenuItemKind::Submenu) && !item.shortcut.empty()) {
                 const float width = std::min(std::max(0.0F, (labelRight-labelX)*.56F),
                     measureText(item.shortcut, OverlayTextStyle::Small, s) + 4.0F * s);
-                text(item.shortcut, OverlayTextStyle::Small, {labelRight - width, box.y, width, box.height},
+                text(popup ? textCut(item.shortcut, OverlayTextStyle::Small, width, s, false) : item.shortcut,
+                     OverlayTextStyle::Small, {labelRight - width, box.y, width, box.height},
                      withAlpha(tone->dim, itemAlpha), DWRITE_TEXT_ALIGNMENT_TRAILING, true);
                 labelRight -= width + 8.0F * s;
             } else if (!item.shortcut.empty()) {
@@ -2082,7 +2113,9 @@ void Overlay::drawPanelMenuCard(const std::vector<PanelMenuItem>& items, const P
                 keyCap(key, item.shortcut, itemAlpha, s, lit);
                 labelRight = key.x - 8.0F * s;
             }
-            text(item.label, panelMenuLabelStyle(item), {labelX, box.y, std::max(0.0F, labelRight - labelX), box.height},
+            const float room = std::max(0.0F, labelRight - labelX);
+            text(popup ? textCut(item.label, panelMenuLabelStyle(item), room, s, true) : item.label,
+                 panelMenuLabelStyle(item), {labelX, box.y, room, box.height},
                  withAlpha(option && item.checked && !layout.commands ? tick : tone->text, itemAlpha), DWRITE_TEXT_ALIGNMENT_LEADING, true);
             break;
         }
@@ -2091,13 +2124,17 @@ void Overlay::drawPanelMenuCard(const std::vector<PanelMenuItem>& items, const P
     context_->PopAxisAlignedClip();
 }
 
-void Overlay::raisedCard(const OverlayRect& card, float alpha, float s) {
-    const float radius = 10.0F * s;
+void Overlay::cardShadow(const OverlayRect& card, float radius, float alpha, float s) {
     for (int ring = 3; ring >= 1; --ring) {
         const float spread = static_cast<float>(ring) * 3.0F * s;
         fillRound({card.x - spread, card.y - spread + 5.0F * s, card.width + 2.0F * spread,
                    card.height + 2.0F * spread}, radius + spread, rgba(0, 0, 0, 0.09F * alpha));
     }
+}
+
+void Overlay::raisedCard(const OverlayRect& card, float alpha, float s) {
+    const float radius = 10.0F * s;
+    cardShadow(card, radius, alpha, s);
     fillRound(card, radius, withAlpha(tone->card, alpha));
     strokeRound(card, radius, withAlpha(tone->edge, alpha), std::max(1.0F, s));
 }

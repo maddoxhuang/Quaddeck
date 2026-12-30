@@ -9,10 +9,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <cwctype>
+#include <iterator>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace quaddeck {
@@ -246,6 +250,97 @@ inline int chooseAudioTrack(const std::vector<AudioTrackCandidate>& tracks, std:
         }
     }
     return best;
+}
+
+// A language by the code a container names it with ("jpn", "ja", "pt-BR"), in
+// English as the rest of the interface; the code itself where it is none of
+// these, and nothing where it says no language ("und").
+inline std::wstring audioLanguageName(std::string_view code) {
+    std::string primary(code.substr(0, code.find_first_of("-_")));
+    for (char& c : primary) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    static constexpr std::string_view unsaid[] = {"", "und", "unk", "mis", "mul", "zxx"};
+    if (std::find(std::begin(unsaid), std::end(unsaid), primary) != std::end(unsaid)) return {};
+    struct Name {
+        // The two-letter code and the three-letter ones, a space between.
+        std::string_view codes;
+        const wchar_t* name;
+    };
+    static constexpr Name names[] = {
+        {"zh chi zho", L"Chinese"}, {"cmn", L"Mandarin"}, {"yue", L"Cantonese"}, {"en eng", L"English"},
+        {"ja jpn", L"Japanese"}, {"ko kor", L"Korean"}, {"fr fre fra", L"French"}, {"de ger deu", L"German"},
+        {"es spa", L"Spanish"}, {"it ita", L"Italian"}, {"ru rus", L"Russian"}, {"pt por", L"Portuguese"},
+        {"th tha", L"Thai"}, {"vi vie", L"Vietnamese"}, {"ar ara", L"Arabic"}, {"id ind", L"Indonesian"},
+        {"ms may msa", L"Malay"}, {"tl tgl fil", L"Filipino"}, {"nl dut nld", L"Dutch"}, {"pl pol", L"Polish"},
+        {"tr tur", L"Turkish"}, {"sv swe", L"Swedish"}, {"da dan", L"Danish"}, {"no nor nb nob nn nno", L"Norwegian"},
+        {"fi fin", L"Finnish"}, {"is ice isl", L"Icelandic"}, {"hi hin", L"Hindi"}, {"ta tam", L"Tamil"},
+        {"te tel", L"Telugu"}, {"ml mal", L"Malayalam"}, {"kn kan", L"Kannada"}, {"bn ben", L"Bengali"},
+        {"ur urd", L"Urdu"}, {"fa per fas", L"Persian"}, {"he heb", L"Hebrew"}, {"uk ukr", L"Ukrainian"},
+        {"cs cze ces", L"Czech"}, {"sk slo slk", L"Slovak"}, {"hu hun", L"Hungarian"}, {"ro rum ron", L"Romanian"},
+        {"bg bul", L"Bulgarian"}, {"sr srp", L"Serbian"}, {"hr hrv", L"Croatian"}, {"sl slv", L"Slovenian"},
+        {"el gre ell", L"Greek"}, {"et est", L"Estonian"}, {"lv lav", L"Latvian"}, {"lt lit", L"Lithuanian"},
+        {"ca cat", L"Catalan"}, {"eu baq eus", L"Basque"}, {"gl glg", L"Galician"}, {"mn mon", L"Mongolian"},
+        {"bo tib bod", L"Tibetan"}, {"km khm", L"Khmer"}, {"lo lao", L"Lao"}, {"my bur mya", L"Burmese"},
+        {"la lat", L"Latin"}};
+    for (const auto& [codes, name] : names) {
+        for (std::size_t at = 0; at < codes.size();) {
+            const std::size_t end = std::min(codes.find(' ', at), codes.size());
+            if (codes.substr(at, end - at) == primary) return name;
+            at = end + 1;
+        }
+    }
+    return utf8ToWideText(std::string(code));
+}
+
+// What a sound track is stored as, after FFmpeg's name for it: "AAC Stereo",
+// "E-AC-3 5.1".
+inline std::wstring audioFormatName(std::string_view codec, int channels) {
+    static constexpr std::pair<std::string_view, const wchar_t*> codecs[] = {
+        {"ac3", L"AC-3"}, {"eac3", L"E-AC-3"}, {"truehd", L"TrueHD"}, {"opus", L"Opus"}, {"vorbis", L"Vorbis"}};
+    std::wstring name;
+    for (const auto& [code, shown] : codecs) {
+        if (codec == code) name = shown;
+    }
+    if (name.empty()) {
+        // "pcm_s16le" and "wmav2" name their variant too.
+        const bool variant = codec.starts_with("pcm_") || codec.starts_with("dsd_") || codec.starts_with("wma");
+        name = utf8ToWideText(std::string(variant ? codec.substr(0, 3) : codec));
+        for (wchar_t& c : name) {
+            if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - L'a' + L'A');
+        }
+    }
+    if (channels <= 0) return name;
+    if (!name.empty()) name += L' ';
+    switch (channels) {
+    case 1: return name + L"Mono";
+    case 2: return name + L"Stereo";
+    case 6: return name + L"5.1";
+    case 7: return name + L"6.1";
+    case 8: return name + L"7.1";
+    default: return name + std::to_wstring(channels) + L"ch";
+    }
+}
+
+// A sound track in a list: its title and its language, the language alone
+// where it has no title or the title says it, and its place among the
+// video's tracks, from 1, where it has neither.
+inline std::wstring audioTrackListName(std::string_view language, std::string_view title, std::size_t place) {
+    const std::wstring spoken = audioLanguageName(language);
+    std::wstring name = utf8ToWideText(std::string(title));
+    std::replace(name.begin(), name.end(), L'\t', L' ');
+    if (name.empty()) return spoken.empty() ? L"Track " + std::to_wstring(place) : spoken;
+    const auto lowered = [](std::wstring text) {
+        for (wchar_t& c : text) c = static_cast<wchar_t>(std::towlower(c));
+        return text;
+    };
+    if (!spoken.empty() && lowered(name).find(lowered(spoken)) == std::wstring::npos) name += L"  \x00B7  " + spoken;
+    return name;
+}
+
+// The same on the bar's key, where there is room for a word: the language
+// before the title.
+inline std::wstring audioTrackKeyName(std::string_view language, std::string_view title, std::size_t place) {
+    const std::wstring spoken = audioLanguageName(language);
+    return spoken.empty() ? audioTrackListName({}, title, place) : spoken;
 }
 
 // Where the master volume goes. Up to 100% it is the mastering voice's
