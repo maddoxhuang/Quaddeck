@@ -1319,13 +1319,24 @@ VideoEnhancementStatus D3DRenderer::enhancementStatus() const {
 std::wstring D3DRenderer::vfxNote() const {
     std::scoped_lock lock(deviceMutex_);
     if (!enhancementStatus_.nvidiaAdapter) return L"NVIDIA effects need a compatible NVIDIA graphics card.";
+    if (vfxDirectory_.empty()) return L"Download the NVIDIA runtime to use these.";
     if (vfxStartFailed_) return L"NVIDIA effects could not start. Playing original video.";
     if (vfx_ && !vfx_->note().empty()) return vfx_->note();
     return L"NVIDIA effects apply to a single video or Solo.";
 }
 
 bool D3DRenderer::vfxCanPrefetch() const {
-    return enhancementStatus_.nvidiaAdapter && !vfxStartFailed_ && (!vfx_ || vfx_->canPrefetch());
+    return enhancementStatus_.nvidiaAdapter && !vfxDirectory_.empty() && !vfxStartFailed_ &&
+           (!vfx_ || vfx_->canPrefetch());
+}
+
+void D3DRenderer::setVfxDirectory(std::filesystem::path directory) {
+    // Outside the lock, as in recover(): the worker needs the same mutex to
+    // unregister its D3D resources.
+    vfx_.reset();
+    std::scoped_lock lock(deviceMutex_);
+    vfxDirectory_ = std::move(directory);
+    vfxStartFailed_ = false;
 }
 
 bool D3DRenderer::setVideoOutput(const VideoOutputSettings& settings) {
@@ -2699,7 +2710,8 @@ void D3DRenderer::drawOutputPass(ID3D11ShaderResourceView* view, int width, int 
 
 bool D3DRenderer::enhancedView(std::size_t index, const HardwareVideoFrame& frame, const SurfaceSize& source,
     const SurfaceSize& requested, bool throughProcessor, const VfxPlayback& play) {
-    if (play.pane != static_cast<int>(index) || !enhancementStatus_.nvidiaAdapter || vfxStartFailed_ ||
+    if (play.pane != static_cast<int>(index) || !enhancementStatus_.nvidiaAdapter || vfxDirectory_.empty() ||
+        vfxStartFailed_ ||
         (!enhancements_.frameGeneration && !enhancements_.aiDenoise)) return false;
     if (frame.seekPreview || !std::isfinite(frame.pts) || !std::isfinite(play.seconds) ||
         !std::isfinite(play.rate) || play.rate <= 0 ||
@@ -2708,7 +2720,7 @@ bool D3DRenderer::enhancedView(std::size_t index, const HardwareVideoFrame& fram
         return false;
     }
     try {
-        if (!vfx_) vfx_ = std::make_unique<VfxPipeline>(device_.Get(), deviceMutex_);
+        if (!vfx_) vfx_ = std::make_unique<VfxPipeline>(device_.Get(), deviceMutex_, vfxDirectory_);
         auto& slot = slots_[index];
         const auto color = videoColorDescription(frame.ownerFrame, frame.width, frame.height);
         const bool hdr = throughProcessor && hdrOutput_ && enhancements_.rtxHdr && !color.hdr();

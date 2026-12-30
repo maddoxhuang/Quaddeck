@@ -59,7 +59,10 @@ int App::run(HINSTANCE instance, int showCommand, const std::vector<std::wstring
     // Before the sign-in is read: signing in opens the server's folder.
     if (const auto settings = settingsPath(); !settings.empty()) {
         embyImageCacheRoot_ = settings.parent_path() / L"cache" / L"emby-images";
+        nvidiaRuntimeRoot_ = settings.parent_path() / L"nvvfx";
     }
+    nvidiaRuntimeBeside_ = vfxruntime::besideExecutable();
+    useNvidiaRuntime();
     embyLoadAuth();
     loadVideoSets();
     if (!initialFiles.empty()) {

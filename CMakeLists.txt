@@ -49,6 +49,9 @@ if(WIN32)
   enable_language(RC)
   find_package(FFmpeg REQUIRED COMPONENTS avformat avcodec avutil swscale swresample)
   find_package(nlohmann_json CONFIG REQUIRED)
+  # Unpacks NVIDIA's files as they arrive (VfxRuntime). FFmpeg's and
+  # freetype's builds have it already, so no DLL is added.
+  find_package(ZLIB REQUIRED)
   # libass draws ASS subtitles as their scripts are written. vcpkg builds it
   # with meson and installs no CMake package, only the header and library.
   find_path(LIBASS_INCLUDE_DIR ass/ass.h REQUIRED)
@@ -90,6 +93,7 @@ if(WIN32)
     src/FileAssociations.cpp
     src/EmbyClient.cpp
     src/FilePersistence.cpp
+    src/VfxRuntime.cpp
     src/D3DRenderer.cpp
     src/VideoDevices.cpp
     src/VideoSource.cpp
@@ -104,6 +108,7 @@ if(WIN32)
   target_link_libraries(QuadDeck PRIVATE
     ${FFmpeg_LIBRARIES}
     ${LIBASS_LIBRARY}
+    ZLIB::ZLIB
     nlohmann_json::nlohmann_json
     d3d11 dxgi d3dcompiler d2d1 dwrite windowscodecs
     xaudio2 ole32 shell32 comdlg32 shlwapi comctl32 uxtheme dwmapi winhttp crypt32 advapi32 dbghelp imm32

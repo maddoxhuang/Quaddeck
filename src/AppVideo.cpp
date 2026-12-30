@@ -5,7 +5,8 @@
 // fullscreen goes to, the output's depth, deinterlacing, the scaler that
 // enlarges the picture, the levels and the colour controls. The Video tab,
 // the picture menu and keys all act through here; D3DRenderer does the work
-// and VideoDevices lists the cards and displays.
+// and VideoDevices lists the cards and displays. At the end, the download of
+// NVIDIA's files for frame generation and AI denoise (VfxRuntime).
 
 #include "App.hpp"
 #include "AppInternal.hpp"
@@ -17,7 +18,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
+#include <memory>
 #include <sstream>
+#include <thread>
+#include <utility>
 
 namespace quaddeck {
 
@@ -484,6 +489,92 @@ void App::appendVideoSettingsRows(std::vector<PanelRow>& rows) const {
     }
     add.note(L"A double-click sets a slider back to 0. The levels and the colour controls apply to every video after "
              L"its pixel shader; with HDR output they are left out.");
+}
+
+// ---------------------------------------------------------------------------
+// NVIDIA's files for frame generation and AI denoise
+
+void App::useNvidiaRuntime() {
+    nvidiaRuntimeFolder_.clear();
+    if (vfxruntime::hasLibraries(nvidiaRuntimeBeside_, nvidiaRuntimePackage_)) {
+        nvidiaRuntimeFolder_ = nvidiaRuntimeBeside_;
+    } else if (vfxruntime::installed(nvidiaRuntimeRoot_, nvidiaRuntimePackage_)) {
+        nvidiaRuntimeFolder_ = nvidiaRuntimeRoot_;
+    }
+    renderer_.setVfxDirectory(nvidiaRuntimeFolder_.empty() ? std::filesystem::path() : nvidiaRuntimeFolder_ / L"libs");
+}
+
+void App::downloadNvidiaRuntime() {
+    if (nvidiaRuntimeJob_.progress) {
+        nvidiaRuntimeJob_.progress->cancel = true;
+        return;
+    }
+    if (nvidiaRuntimeRoot_.empty() || !nvidiaRuntimeFolder_.empty()) return;
+    nvidiaRuntimeError_.clear();
+    const auto progress = std::make_shared<vfxruntime::Progress>();
+    nvidiaRuntimeJob_.progress = progress;
+    appendDiagnostic("NVIDIA runtime: download started");
+    std::thread([queue = mainQueue_, this, progress, package = nvidiaRuntimePackage_, folder = nvidiaRuntimeRoot_] {
+        auto result = vfxruntime::install(package, folder, *progress);
+        queue->post([this, result = std::move(result)] { nvidiaRuntimeArrived(result); });
+    }).detach();
+}
+
+void App::nvidiaRuntimeArrived(const vfxruntime::Result& result) {
+    nvidiaRuntimeJob_.progress.reset();
+    switch (result.failure) {
+    case vfxruntime::Failure::None:
+        appendDiagnostic("NVIDIA runtime: installed");
+        useNvidiaRuntime();
+        showNotice(L"NVIDIA runtime installed");
+        return;
+    case vfxruntime::Failure::Cancelled:
+        appendDiagnostic("NVIDIA runtime: download stopped");
+        return;
+    case vfxruntime::Failure::NoSpace:
+        nvidiaRuntimeError_ = L"Not enough free disk space; the files take " +
+                              formatFileSize(vfxruntime::unpackedSize(nvidiaRuntimePackage_)) + L".";
+        break;
+    case vfxruntime::Failure::Disk:
+        nvidiaRuntimeError_ = L"The files could not be written to your user folder.";
+        break;
+    case vfxruntime::Failure::Network:
+        nvidiaRuntimeError_ = L"NVIDIA's server did not answer, or the connection kept breaking off.";
+        break;
+    case vfxruntime::Failure::Server:
+        nvidiaRuntimeError_ = L"NVIDIA's server no longer offers these files. Look for a newer QuadDeck.";
+        break;
+    case vfxruntime::Failure::Damaged:
+        nvidiaRuntimeError_ = L"What arrived was not NVIDIA's file, so it was not kept.";
+        break;
+    }
+    appendDiagnostic("NVIDIA runtime: download failed: " + result.detail);
+}
+
+void App::appendNvidiaRuntimeRow(std::vector<PanelRow>& rows) const {
+    PanelRowAppender add(rows);
+    if (const auto& progress = nvidiaRuntimeJob_.progress) {
+        const bool stopping = progress->cancel;
+        add.buttons(SettingId::NvidiaRuntime, -1, L"NVIDIA runtime", {L"Cancel"}, {}, !stopping);
+        rows.back().description = stopping ? std::wstring(L"Stopping\x2026")
+            : L"Downloading from NVIDIA: " + std::to_wstring(std::llround(progress->done / (1024.0 * 1024.0))) +
+              L" of " + formatFileSize(vfxruntime::packedSize(nvidiaRuntimePackage_)) + L".";
+        return;
+    }
+    if (!nvidiaRuntimeFolder_.empty()) {
+        if (nvidiaRuntimeFolder_ == nvidiaRuntimeRoot_) {
+            add.note(L"NVIDIA runtime installed. It stays when QuadDeck is updated.");
+        }
+        return;
+    }
+    if (nvidiaRuntimeRoot_.empty() || !renderer_.enhancementStatus().nvidiaAdapter) return;
+    const bool failed = !nvidiaRuntimeError_.empty();
+    add.buttons(SettingId::NvidiaRuntime, -1, L"NVIDIA runtime", {failed ? L"Try again" : L"Download"});
+    rows.back().description = failed ? nvidiaRuntimeError_
+        : L"VFG and AI Denoise need it. " + formatFileSize(vfxruntime::packedSize(nvidiaRuntimePackage_)) +
+          L" from NVIDIA, under NVIDIA's license terms.";
+    rows.back().hint = L"VFG needs a GeForce RTX 40 or 50 card, AI Denoise an RTX 20 or newer, both driver 570.65 or "
+                       L"newer. The files and their license terms are kept in your user folder.";
 }
 
 }  // namespace quaddeck

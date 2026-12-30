@@ -24,6 +24,7 @@
 #include "SourceReaper.hpp"
 #include "SubtitleList.hpp"
 #include "SyncState.hpp"
+#include "VfxRuntime.hpp"
 #include "VideoSets.hpp"
 #include "VideoSource.hpp"
 #include "WindowSurface.hpp"
@@ -2383,6 +2384,17 @@ private:
     void stepVideoColor(VideoColorControl control, int steps);
     void resetVideoColor();
     bool handleVideoKey(KeyAction action);
+    // NVIDIA's files for frame generation and AI denoise (VfxRuntime). Looks
+    // where they are and hands the folder to the renderer: beside
+    // QuadDeck.exe first, where 2.0.0 had them put by hand, then where the
+    // download leaves them.
+    void useNvidiaRuntime();
+    // F5 > Picture's button: starts the download, or stops the one running.
+    void downloadNvidiaRuntime();
+    void nvidiaRuntimeArrived(const vfxruntime::Result& result);
+    // Its row while the files are missing or on their way, a line once the
+    // download has put them there, nothing without an NVIDIA card.
+    void appendNvidiaRuntimeRow(std::vector<PanelRow>& rows) const;
     // The picture menu's Video line, and its commands.
     void appendVideoMenu(PanelMenu& menu) const;
     bool handleVideoCommand(unsigned command);
@@ -2783,6 +2795,22 @@ private:
     // names the real folder, beside settings.qconfig.
     std::filesystem::path embyImageCacheRoot_;
     ImageDiskCache embyImageCache_;
+    // NVIDIA's files (useNvidiaRuntime): the folder they are downloaded to,
+    // beside settings.qconfig, and the one beside QuadDeck.exe. Both empty,
+    // nothing is looked for or offered.
+    std::filesystem::path nvidiaRuntimeRoot_;
+    std::filesystem::path nvidiaRuntimeBeside_;
+    vfxruntime::Package nvidiaRuntimePackage_{vfxruntime::nvidiaPackage()};
+    // Where they were found; empty while they are missing.
+    std::filesystem::path nvidiaRuntimeFolder_;
+    // Why the last download ended without them, as the row says it.
+    std::wstring nvidiaRuntimeError_;
+    // The download running, if any: its thread stops when the player is gone.
+    struct NvidiaRuntimeJob {
+        std::shared_ptr<vfxruntime::Progress> progress;
+        ~NvidiaRuntimeJob() { if (progress) progress->cancel = true; }
+    };
+    NvidiaRuntimeJob nvidiaRuntimeJob_;
     // A picture is looked for on disk before the server is asked: the keys
     // being looked for, and those found not to be there, which go to the
     // server. The disk answers in a frame or two, so its queue is deeper

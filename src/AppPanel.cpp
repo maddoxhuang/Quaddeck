@@ -527,7 +527,10 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
         rows.back().description = L"Single video or Solo below 60 fps. Buffers 10 output frames.";
         add.toggle(SettingId::AiDenoise, -1, L"NVIDIA VFX AI Denoise (Medium)", rtxVideo_.aiDenoise);
         rows.back().description = L"Single video or Solo. Runs before frame generation when both are on.";
-        if (rtxVideo_.frameGeneration || rtxVideo_.aiDenoise) add.note(renderer_.vfxNote());
+        appendNvidiaRuntimeRow(rows);
+        // While the files are on their way the row above says all there is.
+        if ((rtxVideo_.frameGeneration || rtxVideo_.aiDenoise) && !nvidiaRuntimeJob_.progress)
+            add.note(renderer_.vfxNote());
         break;
     }
 
@@ -1905,6 +1908,9 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         rtxVideo_.aiDenoise = !rtxVideo_.aiDenoise;
         renderer_.setVideoEnhancements(rtxVideo_);
         showNotice(rtxVideo_.aiDenoise ? L"NVIDIA VFX AI Denoise requested" : L"NVIDIA VFX AI Denoise off");
+        break;
+    case SettingId::NvidiaRuntime:
+        downloadNvidiaRuntime();
         break;
     case SettingId::Style:
         if (hit.part == 0) loadStyleDialog();

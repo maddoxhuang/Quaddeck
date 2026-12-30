@@ -7,6 +7,7 @@
 
 #include <array>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -124,6 +125,10 @@ public:
     VideoEnhancementStatus enhancementStatus() const;
     std::wstring vfxNote() const;
     bool vfxCanPrefetch() const;
+    // Where NVIDIA's libraries for frame generation and AI denoise are
+    // (VfxRuntime); empty, as before it is called, while they are nowhere,
+    // and neither is then tried. Named again it starts them afresh.
+    void setVfxDirectory(std::filesystem::path directory);
     // The Video tab's settings (VideoOutput.hpp); they survive a device
     // rebuild. Before initialize() they only decide what it builds. After,
     // true says the device must be built again for them, on another
@@ -524,6 +529,7 @@ private:
     SlotTexture aheadSlot_;
     SoftwareUpload aheadUpload_;
     std::unique_ptr<VfxPipeline> vfx_;
+    std::filesystem::path vfxDirectory_;
     bool vfxStartFailed_{};
     bool enhancedView(std::size_t index, const HardwareVideoFrame& frame, const SurfaceSize& source,
                       const SurfaceSize& requested, bool throughProcessor, const VfxPlayback& play);

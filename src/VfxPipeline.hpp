@@ -254,13 +254,9 @@ class VfxPipeline {
     }
 
 public:
-    VfxPipeline(ID3D11Device* device, std::recursive_mutex& mutex) : device_(device), deviceMutex_(mutex) {
-        std::wstring exe(32768, L'\0');
-        const auto count = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
-        if (count && count < exe.size()) {
-            exe.resize(count);
-            directory_ = std::filesystem::path(exe).parent_path() / L"nvvfx" / L"libs";
-        }
+    // `directory` holds NVIDIA's libraries (VfxRuntime).
+    VfxPipeline(ID3D11Device* device, std::recursive_mutex& mutex, std::filesystem::path directory)
+        : device_(device), deviceMutex_(mutex), directory_(std::move(directory)) {
         worker_ = std::thread([this] { work(); });
     }
 
@@ -306,7 +302,7 @@ public:
             return nullptr;
         }
         if (status == Status::Failed) {
-            note_ = L"NVIDIA effects unavailable. Check the GPU and nvvfx runtime.";
+            note_ = L"NVIDIA effects unavailable. Check the graphics card and its driver.";
             return nullptr;
         }
         const bool vfg = f.generate && play.playing && status != Status::NoGeneration;

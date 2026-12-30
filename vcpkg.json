@@ -9,6 +9,7 @@
       "default-features": true
     },
     "nlohmann-json",
-    "libass"
+    "libass",
+    "zlib"
   ]
 }

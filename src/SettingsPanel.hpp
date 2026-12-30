@@ -117,6 +117,8 @@ enum class SettingId {
     RtxHdr,
     FrameGeneration,
     AiDenoise,
+    // Under them: downloads NVIDIA's files both need, and stops that.
+    NvidiaRuntime,
     EmbyAccount,
     EmbyNav,
     EmbyItem,
