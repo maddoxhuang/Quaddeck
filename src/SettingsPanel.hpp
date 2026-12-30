@@ -42,8 +42,9 @@ enum class PanelRowKind { Header, Note, Toggle, Choice, Slider, Buttons, Item, T
 
 // The pages of the settings window, in the order of its tabs. Emby
 // is not one: the browser is a face of the sheet, with a tab there, and its
-// account lives on it.
-enum class SettingsTab { Playback, Audio, Subtitles, Picture, Video, General, Keys };
+// account lives on it. General first, as a program's settings start; then
+// what a video plays, sounds, reads and looks like, and the keys.
+enum class SettingsTab { General, Playback, Audio, Subtitles, Picture, Video, Keys };
 inline constexpr int kSettingsTabCount = 7;
 
 inline const wchar_t* settingsTabName(SettingsTab tab) {
@@ -109,7 +110,6 @@ enum class SettingId {
     AllView,
     ZoomAll,
     Shader,
-    ShaderFile,
     Vibrance,
     PinBar,
     NasCache,
@@ -142,7 +142,8 @@ enum class SettingId {
     SubtitleSize,
     SubtitlePosition,
     SubtitleBackground,
-    SubtitlePane,
+    SubtitleTrack,
+    SubtitleDelay,
     EmbyDetailAction,
     EmbyDetailSeason,
     EmbyDetailEpisode,
@@ -234,7 +235,7 @@ enum class SettingId {
     // place in the list.
     SubtitleSource,
     SubtitleLine,
-    // The switch on the Audio and Subtitles tabs' Videos header: which
+    // The switch on the Audio and Subtitles tabs' Selected video header: which
     // video's card they show (a part's `tileParams` its place on the screen).
     SettingsVideo,
     // A line of the settings window's search results (`param` the result).
@@ -400,6 +401,24 @@ struct PanelRow {
     // displays by device name). Empty for an option that stands for no
     // device, and left empty by a row whose options are a fixed list.
     std::vector<std::wstring> optionKeys;
+    // Choice: a drop-down's options its list shows greyed, one per option;
+    // empty where every one can be chosen.
+    std::vector<bool> optionsGreyed;
+    // Choice: a button after a drop-down's box, at the row's right end --
+    // what adds to the list, as a file loaded: a Trailing hit, and the
+    // ring's next stop. Its caption's width as measured.
+    std::wstring trailingButton;
+    float trailingButtonWidth{-1.0F};
+    // Buttons: `value` between a minus and a plus, itself the button that
+    // sets it back: `options` name the three as they stand, the minus, the
+    // value and the plus. A row too narrow has them as three buttons.
+    bool stepper{};
+    // Buttons: the label gives way to the buttons, cut short beside them
+    // rather than sending them to a line of their own: a video's name.
+    bool labelCuts{};
+    // Header: `options` holds a button at its right, for the rows of its
+    // card, rather than a switch's segments.
+    bool headerButton{};
     // Buttons: a spin box rather than buttons -- `value` in a box at the
     // row's right, the arrow up over the arrow down at its right end (parts
     // 0 and 1, named by `options`). `slider01` is where the value stands
@@ -979,11 +998,14 @@ inline int panelShownVideo(const std::vector<int>& positions, int chosen) {
     return std::find(positions.begin(), positions.end(), chosen) != positions.end() ? chosen : positions.front();
 }
 
-// The Videos header over those cards. With two or more it carries their
+// The Selected video header over those cards. With two or more it carries their
 // tags (V1, V2...) as a switch at its right, `tileParams` the place each
-// stands for and the one shown chosen; the tab shows that one's card alone.
-inline PanelRow& panelVideosHeader(PanelRowAppender& add, const std::vector<int>& positions, int shown) {
-    PanelRow& row = add.header(L"Videos");
+// stands for and the one shown chosen; the tab shows that one's card alone,
+// and the header says that video's name.
+inline PanelRow& panelVideosHeader(PanelRowAppender& add, const std::vector<int>& positions, int shown,
+                                   std::wstring name = {}) {
+    PanelRow& row = add.header(L"Selected video");
+    row.value = std::move(name);
     if (positions.size() < 2) return row;
     row.id = SettingId::SettingsVideo;
     for (const int position : positions) {
@@ -1024,9 +1046,12 @@ inline std::wstring panelSearchQuery(std::wstring_view typed) {
 
 // Whether a search lists a row: one that sets something -- a switch, a
 // choice, a slider, buttons, an action's keys, the equalizer -- with a
-// name, or buttons to name it by; not a header or a note, which only say.
+// name, or buttons to name it by; not a note or a header, which only say,
+// unless the header has a button.
 inline bool panelSearchable(const PanelRow& row) {
     switch (row.kind) {
+    case PanelRowKind::Header:
+        return row.headerButton && !row.options.empty();
     case PanelRowKind::Toggle:
     case PanelRowKind::Choice:
     case PanelRowKind::Slider:
@@ -1048,14 +1073,15 @@ inline bool panelSearchMatches(const PanelRow& row, const std::wstring& query) {
     const auto in = [&](const std::wstring& text) {
         return !text.empty() && panelSearchFolded(text).find(query) != std::wstring::npos;
     };
-    if (in(row.label) || in(row.description) || in(row.hint)) return true;
+    if (in(row.label) || in(row.description) || in(row.hint) || in(row.trailingButton)) return true;
     return std::any_of(row.options.begin(), row.options.end(), in) || std::any_of(row.keys.begin(), row.keys.end(), in);
 }
 
 // A row's name in a result: its label, or for buttons or the equalizer's
-// bands without one the caption the query is in, else their first.
+// bands without one the caption the query is in, else their first. A
+// header's button goes by its caption; the header is named before it.
 inline std::wstring panelSearchName(const PanelRow& row, const std::wstring& query) {
-    if (!row.label.empty()) return row.label;
+    if (!row.label.empty() && !row.headerButton) return row.label;
     for (const auto& option : row.options) {
         if (!option.empty() && !query.empty() && panelSearchFolded(option).find(query) != std::wstring::npos) {
             return option;
@@ -1245,6 +1271,8 @@ struct PanelRowGeometry {
     // A Choice or Buttons row laid out compact: its label's box and a
     // Buttons row's value's, beside the controls or on the line above them.
     bool compact{};
+    // A Buttons row's value between its minus and its plus (PanelRow::stepper).
+    bool stepper{};
     OverlayRect label;
     OverlayRect value;
     // A row's description (PanelRow::description) under its label; a
@@ -1254,10 +1282,11 @@ struct PanelRowGeometry {
 
 // A row's description (PanelRow::description), in 96-DPI units: its lines,
 // the label's line over them, and the room above the label and under the
-// description.
+// description, which leaves the words as far from the row's edges as the
+// label of a row without one.
 inline constexpr float kPanelDescriptionLineHeight = 18.0F;
 inline constexpr float kPanelDescriptionLabelLine = 22.0F;
-inline constexpr float kPanelDescriptionPad = 10.0F;
+inline constexpr float kPanelDescriptionPad = 6.0F;
 
 // A description's height wrapped `width` wide: as measured at that width,
 // or estimated until DirectWrite is ready; nothing for a row without one.
@@ -1275,8 +1304,7 @@ inline float panelDescriptionHeight(const PanelRow& row, float width, float scal
 // wrapped `width` wide under it, with room above and under.
 inline float panelDescribedHeight(float base, const PanelRow& row, float width, float scale) {
     if (row.description.empty()) return base;
-    const float pad = row.id == SettingId::AudioSolo || row.id == SettingId::AudioNightMode ? 4.0F : kPanelDescriptionPad;
-    return std::max(base, (2.0F * pad + kPanelDescriptionLabelLine) * scale +
+    return std::max(base, (2.0F * kPanelDescriptionPad + kPanelDescriptionLabelLine) * scale +
                               panelDescriptionHeight(row, width, scale));
 }
 
@@ -1838,6 +1866,41 @@ inline float panelKeyCapsWidth(const PanelRow& row, const std::vector<float>& ca
     return width;
 }
 
+// A slider on one line (PanelMetrics::compactControls): its label at the
+// left, then the rail, the value and the small button at the row's right.
+// The rail is as long on every page.
+inline constexpr float kPanelSliderLineLeast = 320.0F;
+inline constexpr float kPanelSliderRail = 204.0F;
+inline constexpr float kPanelSliderRailShare = 0.36F;
+inline constexpr float kPanelSliderValue = 44.0F;
+inline constexpr float kPanelSliderLabelGap = 8.0F;
+
+struct PanelSliderLine {
+    float rail{};
+    float trailing{};  // the button's room with the gap before it
+    float label{};
+};
+inline PanelSliderLine panelSliderLine(const PanelRow& row, float width, float s, const PanelMetrics& m) {
+    PanelSliderLine line;
+    line.rail = std::min(kPanelSliderRail * s, std::floor(width * kPanelSliderRailShare));
+    line.trailing = row.trailingToggle ? (m.trailingSize + 8.0F) * s : 0.0F;
+    line.label = std::max(0.0F, width - line.trailing - (kPanelSliderValue + kPanelSliderLabelGap) * s - line.rail);
+    return line;
+}
+
+// Whether it stands so: where the row is wide enough and its name with its
+// keys fits beside the rail; else they have a line of their own over it.
+inline bool panelSliderOnOneLine(const PanelRow& row, float width, float s, const PanelMetrics& m) {
+    if (!m.compactControls || width < kPanelSliderLineLeast * s) return false;
+    const float label = row.labelWidth >= 0.0F ? row.labelWidth
+        : panelTextWidthEstimate(row.label, 13.0F) + panelKeyCapsWidth(row);
+    return label * s <= panelSliderLine(row, width, s, m).label;
+}
+
+// How much of its name a row that cuts it (PanelRow::labelCuts) keeps
+// beside its buttons before they go to a line of their own.
+inline constexpr float kPanelCutLabelLeast = 110.0F;
+
 // A compact Choice or Buttons row (PanelMetrics::compactControls) in a row
 // `innerWidth` wide at `x`, `y`: its height and, given a geometry, its parts,
 // label and value. Every part is its caption's width and the padding either
@@ -1851,14 +1914,15 @@ inline float panelKeyCapsWidth(const PanelRow& row, const std::vector<float>& ca
 // row. A Choice row's segments, on one line or in a grid, share one track.
 inline float panelCompactRow(const PanelRow& row, float x, float y, float innerWidth, float s,
                              const PanelMetrics& m, PanelRowGeometry* geometry = nullptr) {
-    if (row.id == SettingId::PaneAudioDelay && row.options.size() == 3 && innerWidth >= 240*s) {
+    // The minus, the value and the plus of a stepper, as wide on every row.
+    if (row.stepper && row.options.size() == 3 && innerWidth >= 240*s) {
         if (geometry) {
-            geometry->compact = true;
+            geometry->compact = geometry->stepper = true;
             geometry->label = {x, y, innerWidth - 142*s, m.compactRow*s};
             const float right = x + innerWidth;
             const float top = y + (m.compactRow - 26)*s/2;
-            geometry->parts = {{right - 132*s, top, 26*s, 26*s}, {right - 26*s, top, 26*s, 26*s},
-                               {right - 103*s, top, 74*s, 26*s}};
+            geometry->parts = {{right - 132*s, top, 26*s, 26*s}, {right - 103*s, top, 74*s, 26*s},
+                               {right - 26*s, top, 26*s, 26*s}};
         }
         return m.compactRow*s;
     }
@@ -1896,9 +1960,9 @@ inline float panelCompactRow(const PanelRow& row, float x, float y, float innerW
     const float controls = shownCount > 0 ? parts + 2.0F * inset : 0.0F;
     // The video's tag, if any, stands before the label's text, its keys'
     // caps after it; a measured label's width has its caps.
+    const float words = textWidth(row.labelWidth, row.label, 14.0F) + (row.labelWidth >= 0.0F ? 0.0F : panelKeyCapsWidth(row));
     const float label = row.label.empty() ? 0.0F
-        : (textWidth(row.labelWidth, row.label, 14.0F) + (row.labelWidth >= 0.0F ? 0.0F : panelKeyCapsWidth(row)) +
-           panelLabelTagSpace(row)) * s;
+        : ((row.labelCuts ? std::min(words, kPanelCutLabelLeast) : words) + panelLabelTagSpace(row)) * s;
     const float value = choice ? 0.0F : textWidth(row.valueWidth, row.value, 12.0F) * s;
     const float labelSpace = label > 0.0F ? label + m.compactLabelGap * s : 0.0F;
     const float valueSpace = value > 0.0F ? value + m.compactValueGap * s : 0.0F;
@@ -2326,20 +2390,38 @@ inline float panelDropDownWidth(const PanelRow& row, float rowWidth, float s, co
                       std::max(minimum, rowWidth * m.dropDownShare));
 }
 
+// The button after a drop-down's box (PanelRow::trailingButton): as wide as
+// its caption, and with the gap before it; nothing for a row without one.
+inline float panelTrailingButtonWidth(const PanelRow& row, float s, const PanelMetrics& m) {
+    if (row.trailingButton.empty()) return 0.0F;
+    const float caption = row.trailingButtonWidth >= 0.0F ? row.trailingButtonWidth
+                                                          : panelTextWidthEstimate(row.trailingButton);
+    return std::max(m.compactButtonMinimum, caption + 2.0F * m.compactCaptionPad) * s;
+}
+
+inline float panelTrailingButtonRoom(const PanelRow& row, float s, const PanelMetrics& m) {
+    return row.trailingButton.empty() ? 0.0F : panelTrailingButtonWidth(row, s, m) + m.segmentGap * s;
+}
+
 // A spin box's in a row `rowWidth` wide.
 inline float panelSpinBoxWidth(float rowWidth, float s, const PanelMetrics& m) {
     return std::min(m.spinBoxWidth * s, std::max(0.0F, rowWidth));
 }
 
 // A drop-down Choice row in its box: the label at the left, as a toggle's,
-// and the box at the right, upright in the middle of the row; a description
-// under the label in its column.
+// and the box at the right, upright in the middle of the row, its button
+// after it; a description under the label in its column.
 inline void panelDropDownRow(const PanelRow& row, PanelRowGeometry& geometry, float s, const PanelMetrics& m) {
     const OverlayRect& box = geometry.row;
-    const float width = panelDropDownWidth(row, box.width, s, m);
+    const float room = panelTrailingButtonRoom(row, s, m);
+    const float width = panelDropDownWidth(row, std::max(0.0F, box.width - room), s, m);
     const float height = std::min(m.dropDownHeight * s, box.height);
     geometry.compact = true;
-    geometry.control = {box.right() - width, box.y + (box.height - height) * 0.5F, width, height};
+    geometry.control = {box.right() - room - width, box.y + (box.height - height) * 0.5F, width, height};
+    if (room > 0.0F) {
+        const float button = panelTrailingButtonWidth(row, s, m);
+        geometry.trailing = {box.right() - button, geometry.control.y, button, height};
+    }
     geometry.label = {box.x, box.y, std::max(0.0F, geometry.control.x - m.compactLabelGap * s - box.x), box.height};
     panelDescribe(geometry, row, box.x, geometry.label.width, s);
 }
@@ -2375,7 +2457,10 @@ inline float panelDescriptionTextWidth(const PanelRow& row, float rowWidth, floa
     case PanelRowKind::Toggle:
         return std::max(0.0F, width - m.switchWidth * s - gap);
     case PanelRowKind::Choice:
-        if (row.dropDown) return std::max(0.0F, width - panelDropDownWidth(row, width, s, m) - gap);
+        if (row.dropDown) {
+            const float room = panelTrailingButtonRoom(row, s, m);
+            return std::max(0.0F, width - room - panelDropDownWidth(row, std::max(0.0F, width - room), s, m) - gap);
+        }
         break;
     case PanelRowKind::Buttons:
         if (row.spinBox) return std::max(0.0F, width - panelSpinBoxWidth(width, s, m) - gap);
@@ -2424,10 +2509,24 @@ inline constexpr float kPanelHeaderSwitchMinimum = 44.0F;
 
 // A header's switch (panelVideosHeader): its segments joined in a track as
 // a compact Choice row's, at the row's right, centred in the header's band.
-// `control` is the track.
+// `control` is the track. A header's button (PanelRow::headerButton) stands
+// there alone, with no track: `control` is its box.
+inline constexpr float kPanelHeaderButtonHeight = 26.0F;
+
 inline void panelHeaderSwitch(const PanelRow& row, PanelRowGeometry& geometry, float s, const PanelMetrics& m) {
     const std::size_t count = row.options.size();
     if (count == 0) return;
+    if (row.headerButton) {
+        const float caption = !row.captionWidths.empty() && row.captionWidths[0] >= 0.0F
+            ? row.captionWidths[0] : panelTextWidthEstimate(row.options[0]);
+        const float width = std::min(std::max(m.compactButtonMinimum, caption + 2.0F * m.compactCaptionPad) * s,
+                                     geometry.row.width);
+        const float height = std::min(kPanelHeaderButtonHeight * s, geometry.row.height);
+        geometry.control = {geometry.row.right() - width, geometry.row.y + (geometry.row.height - height) * 0.5F,
+                            width, height};
+        geometry.parts.push_back(geometry.control);
+        return;
+    }
     if (m.compactControls && row.id == SettingId::SettingsVideo && geometry.row.width >= 155 * s) {
         const float span = 34.0F * static_cast<float>(count) - 4.0F;
         const float x = std::min(geometry.row.x + 113*s, geometry.row.right() - span*s);
@@ -2511,6 +2610,7 @@ inline float panelRowHeight(const PanelRow& row, float scale, const PanelMetrics
         // With a switch, tall enough for its track in the band.
         const float base = m.cards ? m.cardHeaderRow : m.headerRow;
         if (row.options.empty()) return base * scale;
+        if (row.headerButton) return std::max(base, kPanelHeaderButtonHeight + 8.0F) * scale;
         if (m.compactControls && row.id == SettingId::SettingsVideo) return 38.0F * scale;
         return std::max(base, panelHeaderTop(m) + m.compactTrack + 4.0F) * scale;
     }
@@ -2539,8 +2639,7 @@ inline float panelRowHeight(const PanelRow& row, float scale, const PanelMetrics
     case PanelRowKind::Tiles:
         return (panelTileHeight(row, m) + m.tileGap) * scale;
     case PanelRowKind::Slider:
-        return (m.compactControls && row.trailingToggle && rowWidth >= 320.0F * scale
-                    ? m.compactRow : m.sliderRow) * scale;
+        return (panelSliderOnOneLine(row, rowWidth, scale, m) ? m.compactRow : m.sliderRow) * scale;
     case PanelRowKind::Equalizer: return m.equalizerRow * scale;
     case PanelRowKind::Choice: {
         if (row.dropDown) {
@@ -2583,7 +2682,7 @@ inline void panelRowParts(PanelRowGeometry& geometry, const PanelRow& row, float
     geometry.parts.clear();
     geometry.addParts.clear();
     geometry.mediaDetail = {};
-    geometry.compact = false;
+    geometry.compact = geometry.stepper = false;
     geometry.label = {};
     geometry.value = {};
     geometry.description = {};
@@ -2662,16 +2761,19 @@ inline void panelRowParts(PanelRowGeometry& geometry, const PanelRow& row, float
     }
     case PanelRowKind::Slider: {
         const float trailing = row.trailingToggle ? m.trailingSize * s + 8.0F * s : 0.0F;
-        if (m.compactControls && row.trailingToggle && innerWidth >= 320.0F * s) {
-            // Keep the live percentage and mute target clear of the drag rail.
+        if (panelSliderOnOneLine(row, innerWidth, s, m)) {
+            // Keep the live value and mute target clear of the drag rail.
+            const PanelSliderLine line = panelSliderLine(row, innerWidth, s, m);
             const float middle = y + rowHeight * 0.5F;
-            const float size = m.trailingSize * s;
-            const float rail = std::min(204.0F * s, std::floor(innerWidth * 0.36F));
+            const float value = kPanelSliderValue * s;
             geometry.compact = true;
-            geometry.trailing = {innerX + innerWidth - size, middle - size * 0.5F, size, size};
-            geometry.value = {innerX + innerWidth - trailing - 44.0F * s, y, 44.0F * s, rowHeight};
-            geometry.control = {geometry.value.x - rail, middle - m.sliderBand * s * 0.5F, rail, m.sliderBand * s};
-            geometry.label = {innerX, y, std::max(0.0F, geometry.control.x - innerX - 8.0F * s), rowHeight};
+            if (row.trailingToggle) {
+                const float size = m.trailingSize * s;
+                geometry.trailing = {innerX + innerWidth - size, middle - size * 0.5F, size, size};
+            }
+            geometry.value = {innerX + innerWidth - trailing - value, y, value, rowHeight};
+            geometry.control = {geometry.value.x - line.rail, middle - m.sliderBand * s * 0.5F, line.rail, m.sliderBand * s};
+            geometry.label = {innerX, y, line.label, rowHeight};
             break;
         }
         const float bandY = y + m.labelLine * s + 6.0F * s;
@@ -3376,10 +3478,11 @@ inline PanelHit settingsPanelHitTest(
                 rows[i + 1].enabled && !layout.rows[i + 1].parts.empty() && layout.rows[i + 1].parts[0].contains(px, py)) {
                 return {PanelHitKind::Button, index + 1, 0};
             }
-            // A switch's segment, as a Choice row's.
+            // A switch's segment, as a Choice row's, or its button.
             for (std::size_t part = 0; part < geometry.parts.size(); ++part) {
                 if (geometry.parts[part].contains(px, py)) {
-                    return {PanelHitKind::Segment, index, static_cast<int>(part)};
+                    return {rows[i].headerButton ? PanelHitKind::Button : PanelHitKind::Segment, index,
+                            static_cast<int>(part)};
                 }
             }
             return {PanelHitKind::Sheet};
@@ -3419,6 +3522,7 @@ inline PanelHit settingsPanelHitTest(
             return {PanelHitKind::Sheet};
         case PanelRowKind::Choice:
             if (rows[i].dropDown) {
+                if (geometry.trailing.contains(px, py)) return {PanelHitKind::Trailing, index};
                 return geometry.control.contains(px, py) ? PanelHit{PanelHitKind::DropDown, index}
                                                          : PanelHit{PanelHitKind::Sheet};
             }
@@ -3465,13 +3569,18 @@ inline PanelHit settingsPanelHitTest(
 
 // Where the ring can stand among the rows: on one control of a row -- the
 // row's place, and which of its segments, buttons, key boxes or bands -- or,
-// `trailing`, on the small button at the end of a slider.
+// `trailing`, on the small button at the end of a slider or after a
+// drop-down's box.
 struct PanelRingStop {
     int row{-1};
     int part{};
     bool trailing{};
     bool operator==(const PanelRingStop&) const = default;
 };
+
+inline bool panelRingHasTrailing(const PanelRow& row) {
+    return row.trailingToggle || (row.dropDown && !row.trailingButton.empty());
+}
 
 // How many places the ring has along a row, for Left and Right: one a
 // segment, button, key box or band; one in all for a switch, a rail, a line
@@ -3484,7 +3593,9 @@ inline int panelRingParts(const PanelRow& row) {
     case PanelRowKind::Item:
         return 1;
     case PanelRowKind::Choice:
-        return row.dropDown ? (row.options.empty() ? 0 : 1) : static_cast<int>(row.options.size());
+        // An empty list's box still, where a button follows it.
+        return row.dropDown ? (row.options.empty() && row.trailingButton.empty() ? 0 : 1)
+                            : static_cast<int>(row.options.size());
     case PanelRowKind::Buttons:
         return row.spinBox ? 1 : static_cast<int>(row.options.size());
     case PanelRowKind::Header:
@@ -3512,20 +3623,21 @@ inline int panelRingFirstPart(const PanelRow& row) {
 
 // The next stop down (`direction` 1) or up (-1) from one, or the first or
 // the last from none: every live control in the rows' order, a slider's
-// button right after its rail. None past the last.
+// button right after its rail, a drop-down's after its box. None past the
+// last.
 inline std::optional<PanelRingStop> panelRingStep(const std::vector<PanelRow>& rows, std::optional<PanelRingStop> from,
                                                   int direction) {
     const int count = static_cast<int>(rows.size());
     if (from && from->row >= 0 && from->row < count) {
         const PanelRow& row = rows[static_cast<std::size_t>(from->row)];
-        if (direction > 0 && !from->trailing && row.trailingToggle && panelRingStopsAt(row)) {
+        if (direction > 0 && !from->trailing && panelRingHasTrailing(row) && panelRingStopsAt(row)) {
             return PanelRingStop{from->row, 0, true};
         }
         if (direction < 0 && from->trailing) return PanelRingStop{from->row, 0, false};
     }
     for (int i = from ? from->row + direction : direction > 0 ? 0 : count - 1; i >= 0 && i < count; i += direction) {
         const PanelRow& row = rows[static_cast<std::size_t>(i)];
-        if (panelRingStopsAt(row)) return PanelRingStop{i, panelRingFirstPart(row), direction < 0 && row.trailingToggle};
+        if (panelRingStopsAt(row)) return PanelRingStop{i, panelRingFirstPart(row), direction < 0 && panelRingHasTrailing(row)};
     }
     return std::nullopt;
 }
@@ -3557,7 +3669,8 @@ inline PanelHit panelRingHit(const std::vector<PanelRow>& rows, const PanelRingS
     case PanelRowKind::Item: return {PanelHitKind::Item, stop.row};
     case PanelRowKind::Slider: return {PanelHitKind::Slider, stop.row};
     case PanelRowKind::Equalizer: return {PanelHitKind::Slider, stop.row, stop.part};
-    case PanelRowKind::Header: return {PanelHitKind::Segment, stop.row, stop.part};
+    case PanelRowKind::Header:
+        return {row.headerButton ? PanelHitKind::Button : PanelHitKind::Segment, stop.row, stop.part};
     case PanelRowKind::Choice:
         return row.dropDown ? PanelHit{PanelHitKind::DropDown, stop.row}
                             : PanelHit{PanelHitKind::Segment, stop.row, stop.part};

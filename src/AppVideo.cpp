@@ -449,6 +449,17 @@ void App::appendVideoSettingsRows(std::vector<PanelRow>& rows) const {
     }
 
     add.header(L"Colour");
+    {
+        // For the sliders under it, not the levels.
+        PanelRow& row = rows.back();
+        row.id = SettingId::VideoColorReset;
+        row.headerButton = true;
+        row.options = {L"Reset sliders"};
+        row.enabled = videoOutput_.color != VideoColorControls{};
+        const std::wstring key = shortcut(KeyAction::ColorReset);
+        row.hint = L"Reset the colour controls to 0" + (key.empty() ? std::wstring() : L"  (" + key + L")") +
+                   L"; the output levels stay.";
+    }
     add.choice(SettingId::VideoLevels, L"Output levels", {L"PC  0\x2013" L"255", L"TV  16\x2013" L"235"},
                videoOutput_.limitedRange ? 1 : 0);
     rows.back().hint = L"TV levels for a television that expects video levels. The wrong one shows black as grey, "
@@ -470,12 +481,6 @@ void App::appendVideoSettingsRows(std::vector<PanelRow>& rows) const {
         } else if (control == VideoColorControl::Hue) {
             rows.back().keys = shortcutKeys({KeyAction::HueDown, KeyAction::HueUp});
         }
-    }
-    {
-        const std::wstring key = shortcut(KeyAction::ColorReset);
-        add.buttons(SettingId::VideoColorReset, -1, L"",
-                    {key.empty() ? std::wstring(L"Reset the colour controls") : L"Reset the colour controls  " + key},
-                    L"", videoOutput_.color != VideoColorControls{});
     }
     add.note(L"A double-click sets a slider back to 0. The levels and the colour controls apply to every video after "
              L"its pixel shader; with HDR output they are left out.");

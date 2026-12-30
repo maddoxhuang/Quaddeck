@@ -2061,6 +2061,11 @@ private:
     // whichever is beneath it.
     int subtitlePane() const;
     std::wstring subtitleLabel(std::size_t pane) const;
+    // What an entry stands for, for the settings window's list, which may be
+    // open while a file is found; and the one a line of it named chosen, as
+    // from the Subtitles menu, if it is still listed.
+    static std::wstring subtitleOptionKey(const SubtitleSelection& what);
+    void chooseSubtitleOption(std::size_t pane, const std::wstring& key);
     // One pane's lines shown or hidden, its choice kept.
     void toggleSubtitlesShown(std::size_t pane);
     std::wstring subtitleNoticeName(std::size_t pane) const;
@@ -2927,10 +2932,10 @@ private:
     };
     ScanToken localScanToken_;
     // The settings window's tab, and each tab's own scroll.
-    SettingsTab settingsTab_{SettingsTab::Playback};
+    SettingsTab settingsTab_{SettingsTab::General};
     std::array<float, kSettingsTabCount> settingsTabScroll_{};
     // The video whose card the Audio and Subtitles tabs show, by its place
-    // on the screen, chosen on their Videos header; while it names none they
+    // on the screen, chosen on their Selected video header; while it names none they
     // list, the first they list (panelShownVideo). Not saved.
     int settingsVideo_{-1};
     float embyListScroll_{};
@@ -3777,7 +3782,7 @@ private:
             int param{-1};
             std::wstring label;
             // The pane, and the place that video had when the row was found;
-            // for the Videos header the segment's video.
+            // for the Selected video header the segment's video.
             int pane{-1};
             int video{-1};
             PanelRingStop stop;

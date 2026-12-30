@@ -321,39 +321,59 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
         rows.back().hint = L"After the last video comes the first, and before the first the last. "
                            L"Repeat it still plays a video again at its end.";
 
-        add.header(L"Timing");
-        add.note(L"Offset: seconds a video sits ahead of the master timeline; negative keeps it waiting.");
+        // Its button, once for the whole card.
+        add.header(L"Offset");
+        rows.back().value = L"Seconds ahead of the master timeline";
+        rows.back().id = SettingId::ResetOffsets;
+        rows.back().headerButton = true;
+        rows.back().options = {L"Reset all"};
+        rows.back().enabled = anyPaneOffset();
+        {
+            const std::wstring key = shortcut(KeyAction::ResetOffsets);
+            rows.back().hint = L"Reset all offsets to zero" + (key.empty() ? L"." : L"  (" + key + L").");
+        }
         // Each video's row says which it is by its tag, as its strip does by
-        // its number.
-        const auto tagged = [&](std::size_t position) {
-            rows.back().video = static_cast<int>(position);
-            rows.back().videoTag = true;
+        // its number, and its name.
+        const auto named = [&](PanelRow& row, std::size_t position) {
+            row.video = static_cast<int>(position);
+            row.videoTag = true;
+            row.labelCuts = true;
         };
+        std::size_t videos = 0;
         for (std::size_t position = 0; position < kMaxPanes; ++position) {
             const auto pane = paneForPosition(position);
-            const bool loaded = sources_[pane] != nullptr;
-            if (!loaded) continue;
-            const double offset = paneOffsetSeconds(pane);
-            add.buttons(SettingId::PaneOffset, static_cast<int>(position),
-                        L"Offset", {L"−1 s", L"−0.1 s", L"+0.1 s", L"+1 s"},
-                        seconds(offset), loaded);
-            tagged(position);
+            if (!sources_[pane]) continue;
+            ++videos;
+            PanelRow& row = add.buttons(SettingId::PaneOffset, static_cast<int>(position), paneName(pane),
+                                        {L"−1 s", L"−0.1 s", L"+0.1 s", L"+1 s"}, seconds(paneOffsetSeconds(pane)));
+            row.hint = L"Offset: this video sits that far ahead of the master timeline; a negative one keeps it waiting.";
+            named(row, position);
         }
-        add.buttons(SettingId::ResetOffsets, -1, L"", {L"Reset all offsets to zero"}, L"", anyPaneOffset());
-        for (std::size_t position = 0; position < kMaxPanes; ++position) {
+        if (videos == 0) {
+            add.note(L"Open a video to set its offset.");
+            break;
+        }
+        // Whether each repeats on its own, listed only where that is each
+        // one's to say.
+        std::size_t repeating = 0;
+        for (std::size_t position = 0; videos > 1 && position < kMaxPanes; ++position) {
             const auto pane = paneForPosition(position);
-            if (!sources_[pane] || singleLoadedPane() >= 0) continue;
-            add.toggle(SettingId::PaneRepeat, static_cast<int>(position),
-                       L"Repeats", sourceAutoRepeat_[pane],
-                       activeSeekMode() == SeekMode::Independent && sources_[pane] != nullptr &&
-                           paneRepeatFlagInForce(paneOrigins(), pane, seekMode_));
-            tagged(position);
+            if (!sources_[pane] || activeSeekMode() != SeekMode::Independent ||
+                !paneRepeatFlagInForce(paneOrigins(), pane, seekMode_)) continue;
+            if (repeating++ == 0) add.header(L"Repeat");
+            PanelRow& row = add.toggle(SettingId::PaneRepeat, static_cast<int>(position), paneName(pane),
+                                       sourceAutoRepeat_[pane]);
+            row.hint = L"Repeat: this video starts again when it ends.";
+            named(row, position);
         }
-        add.note(perPaneTimelines()
-                ? L"F6 and Emby videos repeat on their own, or with Linked seek bars all together once the "
-                  L"last has ended; a video opened by hand repeats only among several opened by hand, with "
-                  L"Independent seek bars."
-                : L"Per-video repeat needs Independent seek bars and several videos.");
+        if (repeating < videos) {
+            add.note(perPaneTimelines()
+                    ? L"F6 and Emby videos repeat on their own, or with Linked seek bars all together once the "
+                      L"last has ended; a video opened by hand repeats only among several opened by hand, with "
+                      L"Independent seek bars."
+                    : L"With Independent seek bars and several videos, each one's repeat is set here.");
+            rows.back().offCard = true;
+        }
         break;
     }
 
@@ -384,34 +404,53 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
         add.note(L"ASS subtitles are drawn as their script says: its fonts, colours and places, and the fonts the "
                  L"video brought. Size and raising apply to their speech, not to the signs the script places.");
         rows.back().wrapNote = true;
-        // One video's card at a time under the Videos header, as on the
-        // Audio tab, the same one: its tag on its switch; then what it
-        // shows, its timing, and the ways to change both.
+        // One video's card at a time under the Selected video header, as on
+        // the Audio tab, the same one: whether its subtitles are shown,
+        // which, and how late.
         std::vector<int> videos;
         for (std::size_t position = 0; position < kMaxPanes; ++position) {
             if (paneLogicallyLoaded(paneForPosition(position))) videos.push_back(static_cast<int>(position));
         }
-        const bool subtitleRows = !videos.empty();
-        if (const int shownVideo = panelShownVideo(videos, video); shownVideo >= 0) {
-            panelVideosHeader(add, videos, shownVideo);
-            const auto position = static_cast<std::size_t>(shownVideo);
-            const auto pane = paneForPosition(position);
-            add.toggle(SettingId::SubtitleShow, static_cast<int>(position),
-                       L"Subtitles", subtitlesSwitchedOn(static_cast<int>(pane)));
-            rows.back().keys = shortcutKeys({KeyAction::SubtitlesToggle});
-            rows.back().video = static_cast<int>(position);
-            rows.back().videoTag = true;
-            rows.back().newCard = true;
-            std::wstring shown = subtitleLabel(pane);
-            if (shown.size() > 34) shown = shown.substr(0, 33) + L"\x2026";
-            add.buttons(SettingId::SubtitlePane, static_cast<int>(position), shown,
-                        {L"Next", L"Earlier", L"Later", L"Load\x2026"}, seconds(subtitleDelay_[pane]));
-            rows.back().video = static_cast<int>(position);
+        const int shownVideo = panelShownVideo(videos, video);
+        if (shownVideo < 0) {
+            add.note(L"Open a video to choose its subtitles, or drop a subtitle file on it.");
+            break;
         }
-        add.note(subtitleRows ? L"Next: Alt+L.  Earlier / later by 0.5 s:  .  and  ,  (/ resets).  Load: Alt+O."
-                              : L"Open a video to choose its subtitles, or drop a subtitle file on it.");
-        // Under the video's card it is about every video's, on none.
-        rows.back().offCard = subtitleRows;
+        const auto pane = paneForPosition(static_cast<std::size_t>(shownVideo));
+        panelVideosHeader(add, videos, shownVideo, paneName(pane));
+        add.toggle(SettingId::SubtitleShow, shownVideo, L"Subtitles", subtitlesSwitchedOn(static_cast<int>(pane)));
+        rows.back().keys = shortcutKeys({KeyAction::SubtitlesToggle});
+        rows.back().video = shownVideo;
+        rows.back().newCard = true;
+        {
+            // What the Subtitles menu lists but its Off, which the switch
+            // above is; each line's key is what it stands for.
+            PanelRow& row = add.choice(SettingId::SubtitleTrack, shownVideo, L"Subtitle track", {}, -1, true);
+            for (const auto& option : subtitleOptions(pane)) {
+                if (option.what == subtitleSelection_[pane]) row.selected = static_cast<int>(row.options.size());
+                row.options.push_back(option.label);
+                row.optionKeys.push_back(subtitleOptionKey(option.what));
+                row.optionsGreyed.push_back(!option.usable);
+            }
+            row.value = subtitleSelection_[pane].kind != SubtitleKind::None ? subtitleLabel(pane)
+                : row.options.empty() ? L"No subtitles" : L"None chosen";
+            row.trailingButton = L"Load\x2026";
+            row.video = shownVideo;
+            row.keys = shortcutKeys({KeyAction::SubtitleNext});
+            const std::wstring key = shortcut(KeyAction::SubtitleLoad);
+            row.hint = L"Load\x2026 adds a subtitle file" + (key.empty() ? std::wstring() : L"  (" + key + L")") +
+                       L"; one dropped on the video is added too.";
+        }
+        {
+            PanelRow& row = add.buttons(SettingId::SubtitleDelay, shownVideo, L"Subtitle delay",
+                                        {L"Earlier", L"In step", L"Later"}, seconds(subtitleDelay_[pane]));
+            row.stepper = true;
+            row.video = shownVideo;
+            row.keys = shortcutKeys({KeyAction::SubtitleEarlier, KeyAction::SubtitleLater});
+            const std::wstring key = shortcut(KeyAction::SubtitleTimingReset);
+            row.hint = L"0.5 s a press. Click the time for the file's own timing" +
+                       (key.empty() ? std::wstring() : L"  (" + key + L")") + L".";
+        }
         break;
     }
 
@@ -452,7 +491,8 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
             shaders.push_back(std::filesystem::path(customShaderPath_).filename().wstring());
         }
         add.choice(SettingId::Shader, L"Pixel shader", std::move(shaders), selectedShader, true);
-        add.buttons(SettingId::ShaderFile, -1, L"", {L"Load .txt / .hlsl…", L"Disable shader"});
+        rows.back().trailingButton = L"Load\x2026";
+        rows.back().hint = L"Load\x2026 opens a pixel shader of your own, a .txt or .hlsl file. Normal disables it.";
         if (!customShaderPath_.empty()) add.note(customShaderPath_);
         if (customShaderUnloaded_) {
             add.note(L"Remembered but not loaded: the file could not be read, so the preset runs. "
@@ -477,6 +517,8 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
             add.note(L"The four Vibrance+ values are saved with settings and visual presets.");
             add.note(L"Vibrance+: RTX HDR enhanced; native HDR unchanged. 1.00 = neutral.");
         }
+        // The graphics card's own work on the picture, whatever the shader.
+        add.header(L"Enhancement");
         add.toggle(SettingId::SuperResolution, -1, L"NVIDIA RTX Video Super Resolution", rtxVideo_.superResolution);
         add.toggle(SettingId::RtxHdr, -1, L"NVIDIA RTX Video HDR", rtxVideo_.rtxHdr);
         rows.back().description = L"SDR video shown as HDR.";
@@ -486,8 +528,6 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
         add.toggle(SettingId::AiDenoise, -1, L"NVIDIA VFX AI Denoise (Medium)", rtxVideo_.aiDenoise);
         rows.back().description = L"Single video or Solo. Runs before frame generation when both are on.";
         if (rtxVideo_.frameGeneration || rtxVideo_.aiDenoise) add.note(renderer_.vfxNote());
-        add.note(L"The renderer, the graphics card, the decoder, deinterlacing, scaling and the colour controls are "
-                 L"on the Video tab.");
         break;
     }
 
@@ -497,11 +537,14 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
         break;
 
     case SettingsTab::General: {
+        add.header(L"Control bar");
         add.toggle(SettingId::PinBar, -1, L"Keep the control bar visible", controlsPinned_);
         rows.back().keys = shortcutKeys({KeyAction::PinBar});
         add.toggle(SettingId::ProgressLine, -1, L"Progress line at the bottom while the controls are hidden",
                    progressLine_);
         add.toggle(SettingId::SeekThumbnails, -1, L"Preview pictures over the seek bar", seekThumbnails_);
+
+        add.header(L"Files");
         add.toggle(SettingId::NasCache, -1, L"NAS read-ahead cache for new videos", nasCacheEnabled_);
         {
             // Under its switch, what the cache holds now.
@@ -533,16 +576,20 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
                     {captionWithKey(L"Show", KeyAction::VideoSets),
                      captionWithKey(L"Add what plays", KeyAction::AddVideoSet)});
         rows.back().description = L"Videos played together, in their layout.";
+
+        // What each does in a line; the rest in its hint.
+        add.header(L"Lists and Emby");
         add.toggle(SettingId::OwnFolderSorts, -1, L"Each folder keeps its own sort and All videos", ownFolderSorts_);
-        rows.back().description = L"Emby and F6 folders show the sort last chosen in them, and All videos only where "
-                                  L"it was turned on in them. A folder never sorted shows the sort chosen last. While "
-                                  L"this is off, every folder shows the sort and All videos chosen last.";
+        rows.back().description = L"When off, every folder uses the sort and All videos chosen last.";
+        rows.back().hint = L"Emby and F6 folders show the sort last chosen in them, and All videos only where it was "
+                           L"turned on in them. A folder never sorted shows the sort chosen last.";
         add.toggle(SettingId::ExternalSubtitleFilter, -1, L"Filter by external subtitles", externalSubtitleFilter_);
-        rows.back().description = L"Adds an External subs button to the F6 and Emby toolbars. While it is lit, only "
-                                  L"videos with a subtitle file beside them are listed; folders stay.";
+        rows.back().description = L"Adds an External subs button to the F6 and Emby toolbars.";
+        rows.back().hint = L"While the button is lit, only videos with a subtitle file beside them are listed; "
+                           L"folders stay.";
         add.toggle(SettingId::EmbyDeleteAllowed, -1, L"Delete videos from the Emby server", embyDeleteEnabled_);
-        rows.back().description = L"Right-click one in the browser. Emby deletes the files from its disk. A favorite, "
-                                  L"and an episode of a favorite series or season, is never deleted.";
+        rows.back().description = L"Right-click a video to delete its files from the server's disk. Favorites are kept.";
+        rows.back().hint = L"A favorite, and an episode of a favorite series or season, is never deleted.";
         // Only where pictures are kept: an App with no folder named has
         // none to clear.
         if (!embyImageCacheRoot_.empty()) {
@@ -1782,7 +1829,7 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         if (hit.part >= 0 && hit.part <= 5) chooseLayout(static_cast<LayoutMode>(hit.part));
         break;
     case SettingId::SettingsVideo:
-        // The Videos header's tag: the card of that video, on both tabs.
+        // The Selected video header's tag: the card of that video, on both tabs.
         if (const int video = panelRowParam(row, hit.part); video >= 0 && video < static_cast<int>(kMaxPanes)) {
             settingsVideo_ = video;
             embySelectTarget(paneForPosition(static_cast<std::size_t>(video)));
@@ -1812,7 +1859,9 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         break;
     }
     case SettingId::Shader:
-        if (hit.part >= 0 && hit.part <= 4) {
+        if (hit.kind == PanelHitKind::Trailing) {
+            loadShaderDialog();
+        } else if (hit.part >= 0 && hit.part <= 4) {
             if (applyShaderPreset(static_cast<ShaderPreset>(hit.part))) {
                 showNotice(L"Shader: " + row.options[static_cast<std::size_t>(hit.part)]);
             }
@@ -1821,10 +1870,6 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
             if (renderer_.loadPixelShader(customShaderPath_)) customShaderUnloaded_ = false;
             else MessageBoxA(window_, renderer_.error().c_str(), "Pixel shader error", MB_ICONERROR);
         }
-        break;
-    case SettingId::ShaderFile:
-        if (hit.part == 0) loadShaderDialog();
-        else applyShaderPreset(ShaderPreset::Normal);
         break;
     case SettingId::PinBar:
         toggleControls();
@@ -2025,12 +2070,19 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         subtitleSettings_.background = !subtitleSettings_.background;
         scheduleAppSettingsSave();
         break;
-    case SettingId::SubtitlePane:
+    case SettingId::SubtitleTrack:
+        if (!paneLogicallyLoaded(pane)) break;
+        if (hit.kind == PanelHitKind::Trailing) {
+            loadSubtitleDialog(pane);
+        } else if (hit.part >= 0 && static_cast<std::size_t>(hit.part) < row.optionKeys.size()) {
+            chooseSubtitleOption(pane, row.optionKeys[static_cast<std::size_t>(hit.part)]);
+        }
+        break;
+    case SettingId::SubtitleDelay:
         if (paneLogicallyLoaded(pane)) {
-            if (hit.part == 0) cycleSubtitle(pane);
-            else if (hit.part == 1) nudgeSubtitleDelay(pane, -0.5);
+            if (hit.part == 0) nudgeSubtitleDelay(pane, -0.5);
+            else if (hit.part == 1) resetSubtitleDelay(pane);
             else if (hit.part == 2) nudgeSubtitleDelay(pane, 0.5);
-            else if (hit.part == 3) loadSubtitleDialog(pane);
         }
         break;
     case SettingId::ShortcutKey:
@@ -2051,8 +2103,8 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
     case SettingId::PaneAudioDelay:
         if (paneLogicallyLoaded(pane)) {
             if (hit.part == 0) nudgePaneAudioDelay(pane, -kAudioDelayStepMs / 1000.0);
-            else if (hit.part == 1) nudgePaneAudioDelay(pane, kAudioDelayStepMs / 1000.0);
-            else if (hit.part == 2) resetPaneAudioDelay(pane);
+            else if (hit.part == 1) resetPaneAudioDelay(pane);
+            else if (hit.part == 2) nudgePaneAudioDelay(pane, kAudioDelayStepMs / 1000.0);
         }
         break;
     case SettingId::AudioDevice:
@@ -2074,8 +2126,8 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         break;
     case SettingId::AudioDelayAll:
         if (hit.part == 0) nudgeAllAudioDelay(-kAudioDelayStepMs);
-        else if (hit.part == 1) nudgeAllAudioDelay(kAudioDelayStepMs);
-        else if (hit.part == 2) nudgeAllAudioDelay(0);
+        else if (hit.part == 1) nudgeAllAudioDelay(0);
+        else if (hit.part == 2) nudgeAllAudioDelay(kAudioDelayStepMs);
         break;
     case SettingId::AudioNormalize:
         toggleNormalizer();
@@ -2159,9 +2211,7 @@ std::optional<App::RepeatControl> App::panelRepeatControl(const PanelHit& hit, c
         hit.kind == PanelHitKind::Slider ||
         (hit.kind == PanelHitKind::Button &&
          (row.id == SettingId::PaneOffset || row.id == SettingId::ZoomAll ||
-          (row.id == SettingId::SubtitlePane && hit.part >= 0 && hit.part <= 2) ||
-          (row.id == SettingId::PaneAudioDelay && (hit.part == 0 || hit.part == 1)) ||
-          (row.id == SettingId::AudioDelayAll && (hit.part == 0 || hit.part == 1)) ||
+          (row.stepper && (hit.part == 0 || hit.part == 2)) ||
           (row.spinBox && (hit.part == 0 || hit.part == 1))));
     if (!repeats) return std::nullopt;
     return RepeatControl{1, static_cast<int>(hit.kind), static_cast<int>(row.id), hit.part,

@@ -333,6 +333,19 @@ std::wstring App::subtitleLabel(std::size_t pane) const {
         ? subtitleSelection_[pane].file.filename().wstring() : L"Subtitles";
 }
 
+std::wstring App::subtitleOptionKey(const SubtitleSelection& what) {
+    return std::to_wstring(static_cast<int>(what.kind)) + L"|" + std::to_wstring(what.stream) + L"|" + what.file.wstring();
+}
+
+void App::chooseSubtitleOption(std::size_t pane, const std::wstring& key) {
+    for (const auto& option : subtitleOptions(pane)) {
+        if (!option.usable || subtitleOptionKey(option.what) != key) continue;
+        selectSubtitle(pane, option.what, true);
+        showNotice(L"Subtitles: " + option.label);
+        return;
+    }
+}
+
 void App::selectSubtitle(std::size_t pane, const SubtitleSelection& selection, bool byViewer) {
     if (pane >= sources_.size()) return;
     if (byViewer) subtitleChosenByViewer_[pane] = true;

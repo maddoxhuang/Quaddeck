@@ -382,7 +382,7 @@ void App::refreshSettingsRing() {
     if (client.right > 0 && client.bottom > 0) refreshSettingsWindowGeometry(client);
 }
 
-// The pane of the video a row is about, or a segment of the Videos header;
+// The pane of the video a row is about, or a segment of the Selected video header;
 // -1 for none. A video's place on the screen, which the rows say, is
 // another video's once one closes or two change places.
 int App::settingsRingPane(const PanelRow& row, int part) const {
@@ -419,9 +419,9 @@ void App::followSettingsRing() {
     auto& ring = *settings.ring;
     const auto same = [&](const PanelRow& row) {
         if (row.id != ring.id) return false;
-        // The subtitle row's label is the name of the subtitle shown, which
-        // its own buttons change: the row is that video's all the same.
-        if (row.id != SettingId::SubtitlePane && row.label != ring.label) return false;
+        // An offset's and a repeat's label is their video's name, which the
+        // server may tell only later: the row is that video's all the same.
+        if (row.id != SettingId::PaneOffset && row.id != SettingId::PaneRepeat && row.label != ring.label) return false;
         if (row.id == SettingId::SettingsVideo) return true;
         if (row.video >= 0) {
             // Still its video while the graphics device is made anew, when

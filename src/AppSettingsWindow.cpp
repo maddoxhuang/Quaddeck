@@ -538,7 +538,8 @@ void App::refreshSettingsWindowGeometry(const RECT& client) {
             settings.overlay.measureWrappedNote(row, panelRowStandsOnCard(row) ? cardRowWidth : rowWidth,
                                                 settings.scale);
         }
-        if (row.kind == PanelRowKind::Choice || row.kind == PanelRowKind::Buttons) {
+        if (row.kind == PanelRowKind::Choice || row.kind == PanelRowKind::Buttons || row.kind == PanelRowKind::Slider ||
+            row.headerButton) {
             settings.overlay.measureCaptions(row, settings.scale);
         }
         // Wrapped in its label's column, which the captions just measured
@@ -1431,7 +1432,8 @@ void App::layoutSettingsDropDown() {
         const auto& row = settings.rows[index];
         PanelMenu menu;
         for (std::size_t i = 0; i < row.options.size(); ++i) {
-            menu.option(static_cast<unsigned>(i + 1), row.options[i], row.selected == static_cast<int>(i));
+            menu.option(static_cast<unsigned>(i + 1), row.options[i], row.selected == static_cast<int>(i), {},
+                        i >= row.optionsGreyed.size() || !row.optionsGreyed[i]);
         }
         // A press is on what its line said: lines that changed under it -- a
         // card or display come or gone between the press and its release --
@@ -1755,7 +1757,8 @@ std::vector<PanelRow> App::buildSettingsSearchRows(const std::wstring& query,
         for (const auto& row : rows) {
             if (row.kind == PanelRowKind::Header) {
                 header = row.label;
-                continue;
+                // Its button, if it has one, is listed under it.
+                if (!row.headerButton) continue;
             }
             if (video >= 0 && row.video != video) continue;
             if (!panelSearchable(row) || !panelSearchMatches(row, query)) continue;

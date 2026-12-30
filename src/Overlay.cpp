@@ -659,10 +659,12 @@ void Overlay::measureDescription(PanelRow& row, float textWidth, float scale) {
 
 void Overlay::measureCaptions(PanelRow& row, float scale) {
     // A header's switch has segments too (panelHeaderSwitch).
+    // A slider has none, but its name decides its lines (panelSliderOnOneLine).
     const bool switched = row.kind == PanelRowKind::Header && !row.options.empty();
-    if (row.kind != PanelRowKind::Choice && row.kind != PanelRowKind::Buttons && !switched) return;
+    if (row.kind != PanelRowKind::Choice && row.kind != PanelRowKind::Buttons && row.kind != PanelRowKind::Slider &&
+        !switched) return;
     row.captionWidths.clear();
-    row.labelWidth = row.valueWidth = -1.0F;
+    row.labelWidth = row.valueWidth = row.trailingButtonWidth = -1.0F;
     if (!std::isfinite(scale) || scale <= 0.0F || !ensureFormats(scale)) return;
     const auto width = [&](const std::wstring& text, OverlayTextStyle style) {
         return measureText(text, style, scale) / scale;
@@ -701,6 +703,7 @@ void Overlay::measureCaptions(PanelRow& row, float scale) {
         row.labelWidth += panelKeyCapsWidth(row, keys);
     }
     row.valueWidth = width(row.value, OverlayTextStyle::Small);
+    if (!row.trailingButton.empty()) row.trailingButtonWidth = width(row.trailingButton, OverlayTextStyle::Body);
 }
 
 void Overlay::measurePanelMenu(const std::vector<PanelMenuItem>& items, float scale,
@@ -893,6 +896,12 @@ void Overlay::rowLabel(const PanelRow& row, const OverlayRect& box, D2D1_COLOR_F
             keyCap({x, words.y + (words.height - height) * 0.5F, width, height}, row.keys[i], alpha * strength, scale);
             x += width;
         }
+        return;
+    }
+    // A name cut short beside its buttons keeps its end, as in the menus.
+    if (row.labelCuts) {
+        text(textCut(row.label, OverlayTextStyle::Body, words.width, scale, false), OverlayTextStyle::ListName, words, color,
+             DWRITE_TEXT_ALIGNMENT_LEADING, true);
         return;
     }
     // A bracket after two spaces is dim. The words are cut first; the
@@ -3125,14 +3134,24 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                 : valueWidth;
             const float wordsWidth = std::max(0.0F, available - nameWidth);
             const OverlayRect words{band.x, band.y, wordsWidth, band.height};
-            if (switched) {
+            if (switched && row.headerButton) {
+                // For the rows of its card, greyed alone where it has
+                // nothing to do: the title stays the card's.
+                const auto& box = geometry.parts.front();
+                const bool hot = row.enabled && hotRow && panel.hotPart == 0 && panel.hotKind == PanelHitKind::Button;
+                const bool pressed = row.enabled && pressedRow && panel.pressedPart == 0 &&
+                                     panel.pressedKind == PanelHitKind::Button;
+                quietButton(box, hot, pressed, rowAlpha, s, true);
+                text(row.options.front(), OverlayTextStyle::Body, box, textColor, DWRITE_TEXT_ALIGNMENT_CENTER, true);
+            } else if (switched) {
                 // The videos' tags in a track, as a compact Choice row's
                 // segments, each in its own video's colour: the one shown
                 // chosen, the others' tags only written in theirs.
                 if (!chips) segmentTrack(geometry.control, alpha, s);
                 if (chips && geometry.control.right() + 20*s < band.right()) {
                     const float start = geometry.control.right() + 12*s;
-                    text(row.value, OverlayTextStyle::Small, {start, band.y, band.right() - start, band.height},
+                    text(textCut(row.value, OverlayTextStyle::Small, band.right() - start, s, false),
+                         OverlayTextStyle::TileName, {start, band.y, band.right() - start, band.height},
                          dim, DWRITE_TEXT_ALIGNMENT_LEADING, true);
                 }
                 for (std::size_t part = 0; part < geometry.parts.size() && part < row.options.size(); ++part) {
@@ -3158,7 +3177,8 @@ void Overlay::drawPanel(const OverlayScene& scene) {
             text(row.label, OverlayTextStyle::BodyBold, words, withAlpha(tone->text, alpha),
                  DWRITE_TEXT_ALIGNMENT_LEADING, true);
             if (nameWidth > 0.0F) {
-                text(row.value, OverlayTextStyle::Small, {right - nameWidth, band.y, nameWidth, band.height},
+                text(textCut(row.value, OverlayTextStyle::Small, nameWidth, s, false),
+                     OverlayTextStyle::TileName, {right - nameWidth, band.y, nameWidth, band.height},
                      dim, switched ? DWRITE_TEXT_ALIGNMENT_LEADING : DWRITE_TEXT_ALIGNMENT_TRAILING, true);
             }
             break;
@@ -3251,8 +3271,10 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                 const float boxPad = metrics.dropDownPad * s;
                 const float chevron = metrics.dropDownChevron * s;
                 const bool chosen = row.selected >= 0 && static_cast<std::size_t>(row.selected) < row.options.size();
-                text(chosen ? row.options[static_cast<std::size_t>(row.selected)] : row.value, OverlayTextStyle::Body,
-                     {box.x + boxPad, box.y, std::max(0.0F, box.width - boxPad - chevron), box.height},
+                const float textRoom = std::max(0.0F, box.width - boxPad - chevron);
+                text(textCut(chosen ? row.options[static_cast<std::size_t>(row.selected)] : row.value,
+                             OverlayTextStyle::Body, textRoom, s, false),
+                     OverlayTextStyle::ListName, {box.x + boxPad, box.y, textRoom, box.height},
                      withAlpha(chosen ? tone->text : tone->dim, rowAlpha), DWRITE_TEXT_ALIGNMENT_LEADING, true);
                 const OverlayRect mark{box.right() - chevron, box.y, chevron - 6.0F * s, box.height};
                 const D2D1_COLOR_F ink = withAlpha(open || hot ? tone->text : tone->dim, rowAlpha);
@@ -3260,6 +3282,12 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                     text(std::wstring(1, kGlyphChevronDown), OverlayTextStyle::CaptionIcon, mark, ink);
                 } else {
                     text(L"\x25BE", OverlayTextStyle::Small, mark, ink, DWRITE_TEXT_ALIGNMENT_CENTER, true);
+                }
+                if (geometry.trailing.visible()) {
+                    quietButton(geometry.trailing, row.enabled && hotRow && panel.hotKind == PanelHitKind::Trailing,
+                                row.enabled && pressedRow && panel.pressedKind == PanelHitKind::Trailing, rowAlpha, s, true);
+                    text(row.trailingButton, OverlayTextStyle::Body, geometry.trailing, textColor,
+                         DWRITE_TEXT_ALIGNMENT_CENTER, true);
                 }
                 break;
             }
@@ -3650,11 +3678,10 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                                  panel.hotKind == PanelHitKind::Button;
                 const bool pressed = row.enabled && pressedRow && panel.pressedPart == static_cast<int>(part) &&
                                      panel.pressedKind == PanelHitKind::Button;
-                if (row.id == SettingId::PaneAudioDelay && !geometry.value.visible() && geometry.label.visible() &&
-                    geometry.parts.size() == 3 && geometry.parts[2].x < geometry.parts[1].x) {
-                    if (hot || pressed || part != 2)
+                if (geometry.stepper) {
+                    if (hot || pressed || part != 1)
                         fillRound(box, 4*s, tint((pressed ? .20F : hot ? .14F : .08F)*rowAlpha));
-                    text(part == 2 ? row.value : part == 0 ? L"−" : L"+", OverlayTextStyle::Body, box, textColor,
+                    text(part == 1 ? row.value : part == 0 ? L"−" : L"+", OverlayTextStyle::Body, box, textColor,
                          DWRITE_TEXT_ALIGNMENT_CENTER, true);
                     continue;
                 }
