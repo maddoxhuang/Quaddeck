@@ -2,6 +2,35 @@
 
 Public releases start at 1.0.0. See [README.md](README.md) for current usage and upgrade instructions.
 
+## 2.0.1 (2026-12-31)
+
+NVIDIA frame generation and denoising can now fetch the files they need from the settings window. The settings pages share one layout, and the bottom bar's menus are easier to read.
+
+### Video effects
+
+- **F5 → Picture → NVIDIA runtime** downloads the libraries for NVIDIA VFG and AI Denoise from NVIDIA, about 228 MB. They work without a restart. The row appears only with an NVIDIA graphics card.
+- The download shows its progress, can be cancelled and continues after a dropped connection. **Try again** fetches only what is missing.
+- Each file must match the SHA-256 published by NVIDIA. The files and NVIDIA's license terms are kept in `%LOCALAPPDATA%\QuadDeck\nvvfx`, where a newer QuadDeck finds them. Libraries placed by hand in `nvvfx\libs` beside the executable still take priority.
+- Without the files, neither effect is attempted and the page says what is missing.
+
+### Settings window
+
+- The pages are now **General**, **Playback**, **Audio**, **Subtitles**, **Picture**, **Video** and **Keys**. The window first opens on General.
+- Sliders sit on one line with their names where there is room. Delays have minus and plus buttons, with a reset between them.
+- **Subtitles** picks the track from a drop-down list. **Playback** names each video beside its offset. **Picture** groups the four NVIDIA options under **Enhancement**, and choosing the **Normal** shader replaces **Disable shader**.
+- The whole window uses one background. Names that do not fit are shortened in the middle, so episode numbers and file extensions stay visible.
+
+### Bottom bar and lists
+
+- Sound tracks show their title or full language name with the format beside it, such as `Japanese` and `AAC Stereo`. Tracks with neither are numbered.
+- Zoom in the bar's view menu is one row that stays open and shows the current percentage. Click the percentage to reset it.
+- The sidebar opens by itself only after the pointer rests for 0.3 seconds at the middle of the window's right edge. It now also closes when the pointer moves to the bottom bar.
+- In Emby lists, the title of the video under the pointer or already open scrolls when it is too long. Pointing at the right end of a row shows a button that adds the video, or closes it if it is open.
+
+### Compatibility
+
+- Settings, video sets and visual presets keep the formats of 2.0.0: **QCONFIG 34**, **QSETS 1** and **QSTYLE 4**.
+
 ## 2.0.0 (2026-12-29)
 
 QuadDeck now puts the selected video, timeline and playback controls on one bar. A new four-pane icon identifies the player in Windows.

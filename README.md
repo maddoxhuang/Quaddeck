@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/maddoxhuang/Quaddeck/v2.0.0/assets/QuadDeck.png" width="80" height="80" alt="">
+  <img src="https://raw.githubusercontent.com/maddoxhuang/Quaddeck/v2.0.1/assets/QuadDeck.png" width="80" height="80" alt="">
 </p>
 <h1 align="center">QuadDeck</h1>
 <p align="center">
@@ -8,15 +8,15 @@
 </p>
 <p align="center">
   <a href="https://github.com/maddoxhuang/Quaddeck/actions/workflows/windows-build.yml"><img src="https://github.com/maddoxhuang/Quaddeck/actions/workflows/windows-build.yml/badge.svg?branch=main" alt="Windows Build status"></a>
-  <a href="CHANGELOG.md#200-2026-12-29"><img src="https://img.shields.io/badge/version-2.0.0-0891b2" alt="Version 2.0.0"></a>
+  <a href="CHANGELOG.md#201-2026-12-31"><img src="https://img.shields.io/badge/version-2.0.1-0891b2" alt="Version 2.0.1"></a>
   <a href="#start-playing"><img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4" alt="Windows 10 / 11 x64"></a>
   <a href="#build-from-source"><img src="https://img.shields.io/badge/C%2B%2B-20-00599c" alt="C++20"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-16a34a" alt="GPL-3.0 licence"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/maddoxhuang/Quaddeck/releases/download/v2.0.0/QuadDeck-2.0.0-win-x64.zip"><strong>Download for Windows x64</strong></a>
-  · <a href="https://github.com/maddoxhuang/Quaddeck/releases/download/v2.0.0/SHA256SUMS.txt">SHA-256</a>
-  · <a href="https://github.com/maddoxhuang/Quaddeck/releases/tag/v2.0.0">Release notes</a>
+  <a href="https://github.com/maddoxhuang/Quaddeck/releases/download/v2.0.1/QuadDeck-2.0.1-win-x64.zip"><strong>Download for Windows x64</strong></a>
+  · <a href="https://github.com/maddoxhuang/Quaddeck/releases/download/v2.0.1/SHA256SUMS.txt">SHA-256</a>
+  · <a href="https://github.com/maddoxhuang/Quaddeck/releases/tag/v2.0.1">Release notes</a>
 </p>
 
 ![QuadDeck showing four videos in a grid. The second pane is selected in yellow and four coloured tracks share the Linked timeline.](https://github.com/maddoxhuang/Quaddeck/releases/download/v2.0.0/QuadDeck-2.0.0-preview.png)
@@ -34,10 +34,10 @@ QuadDeck runs on **Windows 10 and 11 x64** with the [Microsoft Visual C++ v14 x6
 <details>
 <summary>Verify the download in PowerShell</summary>
 
-In the folder containing the ZIP, run the following command and compare the hash with the entry in [SHA256SUMS.txt](https://github.com/maddoxhuang/Quaddeck/releases/download/v2.0.0/SHA256SUMS.txt).
+In the folder containing the ZIP, run the following command and compare the hash with the entry in [SHA256SUMS.txt](https://github.com/maddoxhuang/Quaddeck/releases/download/v2.0.1/SHA256SUMS.txt).
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\QuadDeck-2.0.0-win-x64.zip
+Get-FileHash -Algorithm SHA256 .\QuadDeck-2.0.1-win-x64.zip
 ```
 
 </details>
@@ -73,9 +73,11 @@ Click a picture or choose its number on the bottom bar. Moving the pointer over 
 
 **Local folders.** Press **F6** while playing a file to see its neighbours. Open a subfolder or choose **All videos** to include subfolders. Use **+** to add a clip alongside the current one. When all five panes are occupied, you choose which one to replace.
 
+**Open the list with the mouse.** While a single video plays, hold the pointer at the middle of the window's right edge for a moment. The list closes again after the pointer leaves it.
+
 **Emby.** Press **Ctrl+E** to sign in and **Ctrl+F** to search. Browse the library beside the video or expand it to fill the window. QuadDeck plays the original media directly, so the connection needs to sustain the source bitrate. Selecting the video already playing from another list adopts that queue without restarting the video.
 
-The **Favorites** filter remembers its state separately for each folder and search scope. Changing the search words keeps the choice for that scope. On narrow cards, long titles scroll after a short pause.
+The **Favorites** filter remembers its state separately for each folder and search scope. Changing the search words keeps the choice for that scope. On narrow cards, long titles scroll after a short pause. Point at a video in the Emby list to add it, or to close it if it is already open.
 
 Videos added one at a time from a folder or Emby start in **Independent** mode. Each keeps its own queue. Switch to **Linked** and seek once to align them by elapsed time. For example, a seek to ten minutes positions both a short clip and a long one ten minutes in, before offsets.
 
@@ -107,14 +109,14 @@ QuadDeck uses FFmpeg and Direct3D 11. **F5 → Video** shows the active renderer
 
 - **HDR.** With Windows HDR enabled on a compatible display, the player can output HDR10 and HLG as 10-bit PQ. On SDR displays it tone maps HDR video. Dolby Vision Profile 5 is unsupported.
 - **RTX Video.** Super Resolution and HDR are optional settings under **F5 → Picture**. They depend on the GPU, driver and display configuration.
-- **NVIDIA VFX.** Frame generation targets 60 fps for eligible lower-frame-rate video. AI denoising runs before frame generation. Both are off by default and apply to a single video or Solo. They require compatible NVIDIA hardware and separate VFX and CUDA runtime libraries in `nvvfx\libs` beside the executable. **The portable ZIP does not include those libraries.** Check the status in **Picture** after enabling either option.
+- **NVIDIA VFX.** Frame generation targets 60 fps for eligible lower-frame-rate video. AI denoising runs before frame generation. Both are off by default and apply to a single video or Solo. Frame generation needs a GeForce RTX 40 or 50 card and denoising an RTX 20 or newer, both with driver 570.65 or later. **The portable ZIP does not include NVIDIA's runtime libraries.** Choose **F5 → Picture → NVIDIA runtime → Download** to fetch about 228 MB from NVIDIA, under NVIDIA's license terms. The files go to `%LOCALAPPDATA%\QuadDeck\nvvfx`, so they stay when you replace the player. Delete that folder to remove them. Libraries placed by hand in `nvvfx\libs` beside the executable still take priority.
 - **Network folders.** Read-ahead buffering helps with short drops in transfer speed. It cannot compensate for a connection consistently slower than the combined bitrate.
 
 ## Upgrading from 1.8
 
 Back up `%LOCALAPPDATA%\QuadDeck\settings.qconfig`, `videosets.qsets` in the same folder and any visual presets. Portable copies run by the same Windows user share these files.
 
-Version 2.0 reads 1.8 settings and writes **QCONFIG 34**. Version 1.8 cannot read the newer settings. Video sets remain **QSETS 1** and presets remain **QSTYLE 4**. The former global Favorites filter starts off in each folder so you can choose where to use it.
+Version 2.0.1 uses the same settings format as 2.0.0. Both read 1.8 settings and write **QCONFIG 34**. Version 1.8 cannot read the newer settings. Video sets remain **QSETS 1** and presets remain **QSTYLE 4**. The former global Favorites filter starts off in each folder so you can choose where to use it.
 
 See the [changelog](CHANGELOG.md) for the full release history.
 
@@ -126,7 +128,7 @@ Install Git, CMake 3.24 or later, and Visual Studio 2022 Build Tools with **Desk
 powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 ```
 
-The script sets up or reuses `%USERPROFILE%\vcpkg` and produces `dist\QuadDeck\QuadDeck.exe` and `dist\QuadDeck-2.0.0-win-x64.zip`.
+The script sets up or reuses `%USERPROFILE%\vcpkg` and produces `dist\QuadDeck\QuadDeck.exe` and `dist\QuadDeck-2.0.1-win-x64.zip`.
 
 ## Help and credits
 
