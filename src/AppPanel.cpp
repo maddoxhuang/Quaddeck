@@ -256,6 +256,11 @@ void App::closeSettingsPanel() {
     if (panelMenu_ && panelMenu_->inSheet) closePanelMenu();
     rememberSheetScroll();
     settingsOpen_ = false;
+    // Closing by key while parked on the trigger must not reopen the list.
+    embyBrowserByEdge_ = false;
+    embyEdgeBlock_ = EdgeBlock::UntilOutsideZone;
+    embyEdgeEnteredAt_ = 0;
+    embyEdgeLeftSince_ = 0;
     listFollow_.reset();
     if (controlDrag_ == ControlDrag::PanelSlider || controlDrag_ == ControlDrag::SheetEdge) endControlDrag(true);
     sheetEdgeHot_ = false;

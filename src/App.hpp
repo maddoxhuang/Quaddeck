@@ -3535,7 +3535,9 @@ private:
     bool sheetEdgeMoved_{};
     // The browser the right edge opened closes itself; one F6 opened stays.
     bool embyBrowserByEdge_{};
-    bool embyEdgeArmed_{true};
+    enum class EdgeBlock { None, UntilOutsideZone, UntilOffSide };
+    EdgeBlock embyEdgeBlock_{EdgeBlock::None};
+    ULONGLONG embyEdgeEnteredAt_{};
     ULONGLONG embyEdgeLeftSince_{};
     // What the pressed row was, so a release on a row that was rebuilt
     // underneath the pointer does not act on a different item -- or, on a

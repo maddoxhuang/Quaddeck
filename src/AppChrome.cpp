@@ -2459,7 +2459,7 @@ void App::endControlDrag(bool commit) {
     controlDrag_ = ControlDrag::None;
     dragPane_ = -1;
     // Let go at the window's edge, it was not going there for the list.
-    embyEdgeArmed_ = false;
+    embyEdgeBlock_ = EdgeBlock::UntilOffSide;
     if (GetCapture() == videoWindow_) ReleaseCapture();
     if (kind == ControlDrag::SheetEdge) {
         // Called off, the edge goes back to where it was pressed; let go,
@@ -3400,7 +3400,7 @@ LRESULT App::handleVideoMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             pressedChipPane_ = pressedChip_ = -1;
             // Close at the window's edge, its strip gone with its video, was
             // not pressed for the list.
-            embyEdgeArmed_ = false;
+            embyEdgeBlock_ = EdgeBlock::UntilOffSide;
             if (GetCapture() == videoWindow_) ReleaseCapture();
             if (hit.kind == OverlayHitKind::PaneChip && hit.pane == pane && hit.item == chip) {
                 activateChip(static_cast<std::size_t>(pane), static_cast<PaneChip>(chip));

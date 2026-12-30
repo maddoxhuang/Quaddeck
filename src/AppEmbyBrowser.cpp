@@ -607,6 +607,7 @@ std::wstring App::embyListCountText() const {
 }
 
 void App::embyEdgeHover(POINT local, const RECT& client, bool inside) {
+    constexpr ULONGLONG kOpenDelayMs = 300;
     constexpr ULONGLONG kCloseDelayMs = 500;
     // Nor is it the edge's any more once it fills the window, its last video
     // closed under it.
@@ -630,54 +631,49 @@ void App::embyEdgeHover(POINT local, const RECT& client, bool inside) {
                       pressedChipPane_ >= 0 || pressedPillPane_ >= 0 ||
                       pressedPanelKind_ != PanelHitKind::None || panelMenu_.has_value() || syncPanel_.has_value() ||
                       windowsMenu || composing;
-    const float edge = std::max(2.0F, 6.0F * uiScale_);
-    // The caption's strip is left out: a pointer heading for Close in the
-    // top-right corner is not asking for the list. So is the bar's place,
-    // which reaches the same edge with Fullscreen and the rail's end -- the
-    // bar up or not, for a pointer flung into the corner is there before it --
-    // and a video's strip, with Close and its own rail's end.
-    const bool atSide = inside && static_cast<float>(local.x) >= static_cast<float>(client.right) - edge &&
-                        static_cast<float>(local.y) >= captionInset();
+    // The middle 40% of the right edge, clear of the caption and controls
+    // even in a short window.
+    const LONG height = client.bottom - client.top;
+    const LONG y = local.y - client.top;
+    const bool atSide = inside && local.x >= client.right - dp(3) && static_cast<float>(local.y) >= captionInset();
+    const bool inZone = atSide && 10 * y >= 3 * height && 10 * y < 7 * height;
     // A Linked strip's keys share the pane in whole pixels and end up to a
     // few short of its edge, which a pointer flung at Close goes on to.
     const bool onEndOfStrip = atSide &&
-        (paneStripAt(local, false) >= 0 ||
-         paneStripAt({local.x - static_cast<LONG>(std::lround(edge)), local.y}, false) >= 0);
-    const bool atEdge = atSide && !onEndOfStrip &&
+        (paneStripAt(local, false) >= 0 || paneStripAt({local.x - dp(6), local.y}, false) >= 0);
+    const bool atEdge = inZone && !onEndOfStrip &&
                         !barLayout_.row.contains(static_cast<float>(local.x), static_cast<float>(local.y));
     if (!settingsOpen_) {
-        // Re-armed once the pointer has been away from the edge, so a
-        // browser closed at the edge does not come straight back.
-        // Nor does one a drag brought there, the rail's to the video's end
-        // say, which disarms it as it ends (endControlDrag): not on its way
-        // up from the bar either.
-        // Nor on a strip, which can go from under a pointer at rest there:
-        // a Linked one comes down with the bar.
-        if (!atSide) embyEdgeArmed_ = true;
-        else if (onEndOfStrip) embyEdgeArmed_ = false;
-        if (atEdge && embyEdgeArmed_ && !busy &&
-            (localPlaying || (embyPlaying && emby_.session().signedIn()))) {
-            embyEdgeArmed_ = false;
-            if (localPlaying) openLocalList();
-            else embyOpenBrowser();
-            embyBrowserByEdge_ = settingsOpen_ && embyBrowserOpen_;
-            embyEdgeLeftSince_ = 0;
+        // A dismissal lasts until the pointer leaves the trigger. After a
+        // drag or a strip action it must also leave the side, so sliding up
+        // from the end of a rail cannot bring the list up.
+        if (!atSide || (!inZone && embyEdgeBlock_ == EdgeBlock::UntilOutsideZone))
+            embyEdgeBlock_ = EdgeBlock::None;
+        if (onEndOfStrip) embyEdgeBlock_ = EdgeBlock::UntilOffSide;
+        if (!atEdge || embyEdgeBlock_ != EdgeBlock::None || busy ||
+            !(localPlaying || (embyPlaying && emby_.session().signedIn()))) {
+            embyEdgeEnteredAt_ = 0;
+            return;
         }
+        const ULONGLONG now = GetTickCount64();
+        if (embyEdgeEnteredAt_ == 0) embyEdgeEnteredAt_ = now;
+        if (now - embyEdgeEnteredAt_ < kOpenDelayMs) return;
+        embyEdgeEnteredAt_ = 0;
+        embyEdgeBlock_ = EdgeBlock::UntilOutsideZone;
+        if (localPlaying) openLocalList();
+        else embyOpenBrowser();
+        embyBrowserByEdge_ = settingsOpen_ && embyBrowserOpen_;
+        embyEdgeLeftSince_ = 0;
         return;
     }
+    embyEdgeEnteredAt_ = 0;
     if (!embyBrowserByEdge_) return;
-    const bool nearSheet = inside && static_cast<float>(local.x) >= panelLayout_.sheet.x - 8.0F * uiScale_;
-    // The browser stands on the bar along the bottom, and the floating bar
-    // is laid out beside it: closed under a pointer that went from it to
-    // those keys, it would move them. While the bar is up its band holds the
-    // browser as the sheet does.
-    const int bandHeight = static_cast<int>(std::lround(
-        barKeepHeight(barLayout_, static_cast<float>(client.bottom), uiScale_)));
-    const bool onBar = inside && dockProgress_ > 0.05F &&
-        (hotBarItem_ >= 0 || pointerInDockInteractiveBand(
-            local.y, client.bottom, dockProgress_, bandHeight, dp(kControlRevealZone)));
-    // So does the strip of a video the browser lies over in part, which ends
-    // where the browser begins: its keys and its rail would move as well.
+    // The shared bar runs under the sheet. Its volume and seek handle can
+    // reach above the sheet's foot, but hovering them also counts as leaving.
+    const bool nearSheet = inside && static_cast<float>(local.x) >= panelLayout_.sheet.x - 8.0F * uiScale_ &&
+                           static_cast<float>(local.y) < panelLayout_.sheet.bottom() && !barOverSheetAt(local);
+    // Keep the sheet open over a video's own strip when closing it would
+    // move that strip's keys or rail.
     // Folded under a pointer at rest it comes back at the next move and
     // holds it still. Not in the hidden bar's place, though, which the
     // lowest Linked strips take then: a pointer left where the bar was holds
@@ -691,7 +687,7 @@ void App::embyEdgeHover(POINT local, const RECT& client, bool inside) {
     const bool onStrip = strip >= 0 &&
         chromeCells_[static_cast<std::size_t>(strip)].x + chromeCells_[static_cast<std::size_t>(strip)].width >
             videoAreaWidth(static_cast<float>(client.right)) + 0.5F;
-    if (nearSheet || onBar || onStrip || busy) {
+    if (nearSheet || onStrip || busy) {
         embyEdgeLeftSince_ = 0;
         return;
     }
@@ -702,9 +698,7 @@ void App::embyEdgeHover(POINT local, const RECT& client, bool inside) {
     }
     if (now - embyEdgeLeftSince_ >= kCloseDelayMs) {
         closeSettingsPanel();
-        embyBrowserByEdge_ = false;
-        embyEdgeLeftSince_ = 0;
-        embyEdgeArmed_ = !atEdge;
+        if (!inZone) embyEdgeBlock_ = EdgeBlock::None;
     }
 }
 
@@ -1938,7 +1932,7 @@ void App::returnFromFullEmby() {
     }
     embyBrowserByEdge_ = saved.sheet && saved.edge;
     embyEdgeLeftSince_ = 0;
-    embyEdgeArmed_ = false;
+    embyEdgeBlock_ = EdgeBlock::UntilOutsideZone;
     controlsLastInteraction_ = GetTickCount64();
     setControlsVisible(true);
     if (saved.controls && severalPanesLoaded() && !syncPanel_) {
