@@ -857,7 +857,7 @@ private:
     struct EmbyDetails;
     struct EmbyKeptList;
     struct EmbyPage {
-        enum class Kind { Home, Library, Series, Season, Folder, Search, Playlist, Favorites, Person };
+        enum class Kind { Home, Library, Series, Season, Folder, Search, Playlist, Favorites, Person, Resume };
         Kind kind{Kind::Home};
         std::string id, title, seriesId, collectionType, term;
         // What was opened to get here: Folder, BoxSet, PhotoAlbum, ...
@@ -1306,6 +1306,8 @@ private:
     // been opened since they were asked for.
     // `askAgain`: the home page was asked for anew or by hand, and its
     // shelves ask again about the subtitles of every video they show.
+    // Continue watching's answer for the home page's shelf.
+    void embyResumeArrived(std::uint64_t serial, bool askAgain, const EmbyClient::Response& response);
     void embyViewsArrived(std::uint64_t serial, std::uint64_t account, const EmbyClient::Response& response,
                           bool askAgain = false);
     // Asks for the next page when the list is scrolled near its end.
@@ -1372,15 +1374,16 @@ private:
                            bool wanted, const EmbyClient::Response& response);
     void embyApplyPlayed(const std::string& itemId, bool played);
     // Off the account's Continue watching: once the server has answered, the
-    // item leaves that shelf alone. Every other copy of it keeps its resume
-    // position, as the server does.
+    // item leaves that shelf and the page of all of it. Every other copy of
+    // it keeps its resume position, as the server does.
     void embyHideFromResume(const std::string& itemId, const std::wstring& title);
     void embyHideFromResumeArrived(std::uint64_t account, const std::string& itemId, const std::wstring& title,
                                    const EmbyClient::Response& response);
     // What `hit` names of the lists shown, as embyParamList counts them;
     // none for anything else of the sheet.
     std::optional<int> embyListedParam(const PanelHit& hit) const;
-    // Whether `hit` is on a title of the home page's Continue watching.
+    // Whether `hit` is on a title of Continue watching: the home page's
+    // shelf, or the page of all of it.
     bool embyOnContinueWatching(const PanelHit& hit) const;
     // The account's playlists edited from the browser (AppEmbyPlaylists.cpp).
     // A playlist a menu lists; and a change to one: the video, and the entry
@@ -1826,6 +1829,8 @@ private:
     // Every item the account marked as a favorite, from every library, as
     // one list that plays and pages like a library's.
     void embyOpenFavorites();
+    // All of Continue watching, as the server orders it.
+    void embyOpenContinueWatching();
     void embyPushPage(EmbyPage page);
     // `inPlace` asks again for the page shown without emptying it first:
     // the list and its place stay until the reply replaces them. `returnTo`
@@ -3076,6 +3081,9 @@ private:
     AssociationStatus fileTypes_{};
     std::vector<emby::Item> embyItems_;
     std::vector<emby::Item> embyResume_;
+    // How many titles Continue watching has, for the button under the shelf;
+    // 0 where the shelf shows them all.
+    int embyResumeTotal_{};
     // The home page's other shelves: Next up under Continue watching, and
     // under the libraries what each of them took in last. One with nothing
     // on it is not shown. `key` is what a pane's queue taken from it is

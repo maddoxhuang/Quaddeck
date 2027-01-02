@@ -91,12 +91,13 @@ std::string App::embyCurrentLibraryId() const {
 
 std::string App::embyPageLibraryId() const {
     for (auto page = embyPages_.rbegin(); page != embyPages_.rend(); ++page) {
-        // A search, the favorites and a person's titles list every library
-        // at once: what was opened from them is not known to be in the
-        // library beneath. A search in the folder beneath stays in it.
+        // A search, the favorites, a person's titles and Continue watching
+        // list every library at once: what was opened from them is not known
+        // to be in the library beneath. A search in the folder beneath stays
+        // in it.
         if (page->kind == EmbyPage::Kind::Search && page->searchesScope()) continue;
         if (page->kind == EmbyPage::Kind::Search || page->kind == EmbyPage::Kind::Favorites ||
-            page->kind == EmbyPage::Kind::Person) {
+            page->kind == EmbyPage::Kind::Person || page->kind == EmbyPage::Kind::Resume) {
             return {};
         }
         if (page->kind == EmbyPage::Kind::Library) return page->id;
@@ -150,7 +151,8 @@ void App::embyResolveResumeLibraries() { embyResolveLibraries(embyResume_); }
 
 void App::embyResolveShownLibraries() {
     if (embyPages_.size() <= 1) embyResolveLibraries(embyResume_);
-    else if (embyPages_.back().kind == EmbyPage::Kind::Favorites || embyPages_.back().kind == EmbyPage::Kind::Person) {
+    else if (embyPages_.back().kind == EmbyPage::Kind::Favorites || embyPages_.back().kind == EmbyPage::Kind::Person ||
+             embyPages_.back().kind == EmbyPage::Kind::Resume) {
         embyResolveLibraries(embyItems_);
     }
 }

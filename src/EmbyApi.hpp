@@ -957,10 +957,12 @@ inline std::string episodesPath(const std::string& seriesId, const std::string& 
     return path;
 }
 
+// The account's Continue watching, in the server's own order.
 inline std::string resumePath(const std::string& userId, int limit,
-                              const std::string& fields = kBrowserItemFields) {
-    std::string path = "/Users/" + urlEncode(userId) + "/Items/Resume?MediaTypes=Video&Limit=" +
-                       std::to_string(std::max(1, limit));
+                              const std::string& fields = kBrowserItemFields, int startIndex = 0) {
+    std::string path = "/Users/" + urlEncode(userId) + "/Items/Resume?MediaTypes=Video";
+    if (startIndex > 0) path += "&StartIndex=" + std::to_string(startIndex);
+    path += "&Limit=" + std::to_string(std::max(1, limit));
     if (!fields.empty()) path += "&Fields=" + urlEncode(fields);
     return path;
 }

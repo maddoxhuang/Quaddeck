@@ -58,10 +58,12 @@ constexpr std::size_t kEmbyShapeBatch = 48;
 constexpr std::size_t kEmbyExternalBatch = 48;
 constexpr int kEmbyExternalFailureLimit = 3;
 constexpr const char* kEmbyListFields = emby::kBrowserItemFields;
-// The home page's shelves: how many episodes Next up names, how many of a
-// library's latest, and of how many libraries -- each is a request. Next up
-// is asked with every reading of the home page; the libraries' latest, a
-// request each, no oftener than this while the page is only kept fresh.
+// The home page's shelves: how many titles Continue watching names and how
+// many episodes Next up, how many of a library's latest, and of how many
+// libraries -- each is a request. The first two are asked with every reading
+// of the home page; the libraries' latest, a request each, no oftener than
+// this while the page is only kept fresh.
+constexpr int kEmbyResumeShown = 12;
 constexpr int kEmbyNextUpShown = 12;
 constexpr int kEmbyLatestShown = 6;
 constexpr std::size_t kEmbyLatestLibraries = 12;
@@ -558,6 +560,10 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
         if (!embyResume_.empty()) {
             section(L"Continue watching");
             listing(embyResume_.size(), -1, -1, false);
+            if (embyResumeTotal_ > 0) {
+                add.buttons(SettingId::EmbyResumeAll, {L"Show all  (" + std::to_wstring(embyResumeTotal_) + L")"})
+                    .toolbar = true;
+            }
         }
         // Next up is the first of the other shelves, under what is being
         // watched; the libraries' latest follow the libraries.
@@ -838,7 +844,7 @@ bool App::embyPageIsPaged() const {
     const auto kind = embyPages_.back().kind;
     return kind == EmbyPage::Kind::Library || kind == EmbyPage::Kind::Folder || kind == EmbyPage::Kind::Playlist ||
            kind == EmbyPage::Kind::Series || kind == EmbyPage::Kind::Season || kind == EmbyPage::Kind::Favorites ||
-           kind == EmbyPage::Kind::Person;
+           kind == EmbyPage::Kind::Person || kind == EmbyPage::Kind::Resume;
 }
 
 bool App::embyPageAcceptsFlat() const {
@@ -879,6 +885,8 @@ std::string App::embyPageKey(const EmbyPage& page) {
         return page.searchesScope() ? "search:" + page.scopeId + ":" + page.term : "search:" + page.term;
     case EmbyPage::Kind::Favorites: return "favorites";
     case EmbyPage::Kind::Person: return "person:" + page.id;
+    // The shelf's own name: a queue from either is the same list.
+    case EmbyPage::Kind::Resume: return "resume";
     default: return "home";
     }
 }
@@ -899,6 +907,7 @@ emby::ListPage App::embyListPage(const EmbyPage& page) {
 
 std::string App::embyListPath(const EmbyPage& page, int startIndex, int limit) const {
     const auto& userId = emby_.session().userId;
+    if (page.kind == EmbyPage::Kind::Resume) return emby::resumePath(userId, limit, kEmbyListFields, startIndex);
     if (page.kind == EmbyPage::Kind::Series) {
         return emby::seasonsPath(page.id, userId, kEmbyListFields, startIndex, limit);
     }
@@ -2066,6 +2075,14 @@ void App::embyGoHome() {
     embyRequestPage();
 }
 
+void App::embyOpenContinueWatching() {
+    if (!emby_.session().signedIn()) return;
+    EmbyPage page;
+    page.kind = EmbyPage::Kind::Resume;
+    page.title = "Continue watching";
+    embyPushPage(std::move(page));
+}
+
 void App::embyOpenFavorites() {
     if (!emby_.session().signedIn()) return;
     // Pressed again on its own page, it is asked for again: what was marked
@@ -2206,7 +2223,10 @@ bool App::embyRestoreKeptList() {
     // the order it has, a reshuffle made on the page left included
     // (embyAdoptPlaylist is for a reply).
     embyAskSubtitles(embyItems_, false);
-    if (page.kind == EmbyPage::Kind::Favorites || page.kind == EmbyPage::Kind::Person) embyResolveLibraries(embyItems_);
+    if (page.kind == EmbyPage::Kind::Favorites || page.kind == EmbyPage::Kind::Person ||
+        page.kind == EmbyPage::Kind::Resume) {
+        embyResolveLibraries(embyItems_);
+    }
     if (page.kind == EmbyPage::Kind::Home) {
         // The home page is come back to as fresh as when Back asked for it:
         // its libraries, Continue watching and every shelf are asked again,
@@ -2625,7 +2645,10 @@ void App::embyRequestPage(int startIndex, bool inPlace, std::optional<EmbyReturn
     }
     // In the server's random order a further page asks the length that
     // drew the list instead (below).
-    const int pageSize = page.kind == EmbyPage::Kind::Playlist || more ? kEmbyWholePageSize : kEmbyPageSize;
+    // Continue watching in few pages too: its order moves as a video plays,
+    // and a title could then stand on two of them.
+    const int pageSize = page.kind == EmbyPage::Kind::Playlist || page.kind == EmbyPage::Kind::Resume || more
+                             ? kEmbyWholePageSize : kEmbyPageSize;
     // In place the whole list shown is asked for again, not its first page;
     // asked again by Back, as much as it held when it was left (up to what
     // a list comes whole to), so the place it was left at is there when
@@ -2671,16 +2694,9 @@ void App::embyRequestPage(int startIndex, bool inPlace, std::optional<EmbyReturn
             listHandler(response);
             embyViewsArrived(serial, account, response, askAgain);
         });
-        emby_.request("GET", emby::resumePath(userId, 12), "",
+        emby_.request("GET", emby::resumePath(userId, kEmbyResumeShown), "",
                       [this, serial, askAgain](const EmbyClient::Response& response) {
-            if (serial != embyRequestSerial_ || !response.ok) return;
-            if (auto list = emby::parseItems(response.body)) {
-                const std::string pressed = embyPressedItem();
-                embyResume_ = std::move(list->items);
-                embyKeepPressOn(pressed);
-                embyResolveResumeLibraries();
-                embyAskSubtitles(embyResume_, askAgain);
-            }
+            embyResumeArrived(serial, askAgain, response);
         });
         break;
     case EmbyPage::Kind::Library:
@@ -2690,6 +2706,7 @@ void App::embyRequestPage(int startIndex, bool inPlace, std::optional<EmbyReturn
     case EmbyPage::Kind::Season:
     case EmbyPage::Kind::Favorites:
     case EmbyPage::Kind::Person:
+    case EmbyPage::Kind::Resume:
         // Who the person is, asked before their titles when the page is
         // opened or come back to; kept fresh, only the titles are asked.
         if (page.kind == EmbyPage::Kind::Person && !more && !inPlace) embyRequestPerson();
@@ -2792,6 +2809,18 @@ void App::embySearchArrived(std::uint64_t serial, const std::shared_ptr<EmbySear
                                            : L"No title starts a word with that.";
         embyNoteError_ = false;
     }
+}
+
+void App::embyResumeArrived(std::uint64_t serial, bool askAgain, const EmbyClient::Response& response) {
+    if (serial != embyRequestSerial_ || !response.ok) return;
+    auto list = emby::parseItems(response.body);
+    if (!list) return;
+    const std::string pressed = embyPressedItem();
+    embyResume_ = std::move(list->items);
+    embyResumeTotal_ = list->total > static_cast<int>(embyResume_.size()) ? list->total : 0;
+    embyKeepPressOn(pressed);
+    embyResolveResumeLibraries();
+    embyAskSubtitles(embyResume_, askAgain);
 }
 
 void App::embyViewsArrived(std::uint64_t serial, std::uint64_t account, const EmbyClient::Response& response,
@@ -2985,9 +3014,11 @@ void App::embyListParsed(std::uint64_t serial, int startIndex, const EmbyClient:
     } else if (refreshed || !embyNote_.empty()) {
         embyNote_.clear();
     }
-    // Favorites and a person's titles come from every library: which one
-    // holds a movie or a series decides whether it opens an information page.
-    if (favorites || person) embyResolveLibraries(embyItems_);
+    // Favorites, a person's titles and Continue watching come from every
+    // library: which one holds a movie or a series decides whether it opens
+    // an information page.
+    const bool resume = !embyPages_.empty() && embyPages_.back().kind == EmbyPage::Kind::Resume;
+    if (favorites || person || resume) embyResolveLibraries(embyItems_);
     // A pane playing from this page takes the reply as its list only on
     // emby::adoptQueue's terms: no shorter, every entry it holds still there
     // in its order (new ones may join), reordered only by the sort chosen
@@ -3102,6 +3133,7 @@ bool App::embyPageTakesExternal(const EmbyPage& page) const {
     case EmbyPage::Kind::Playlist:
     case EmbyPage::Kind::Season:
     case EmbyPage::Kind::Favorites:
+    case EmbyPage::Kind::Resume:
     case EmbyPage::Kind::Person: return true;
     case EmbyPage::Kind::Search: return !page.term.empty();
     case EmbyPage::Kind::Library:
@@ -3406,15 +3438,32 @@ void App::embyHideFromResumeArrived(std::uint64_t account, const std::string& it
         showNotice(L"Emby: Continue watching was not changed (" + utf8ToWideText(response.error) + L")");
         return;
     }
-    // Off that shelf alone, and the press with it where it was pressed.
+    // Off that shelf and the page of all of it, and the press with it where
+    // it was pressed.
     const std::string pressed = embyPressedItem();
-    std::erase_if(embyResume_, [&](const emby::Item& item) { return item.id == itemId; });
+    const auto hidden = [&](const emby::Item& item) { return item.id == itemId; };
+    std::erase_if(embyResume_, hidden);
+    const bool listed = !embyPages_.empty() && embyPages_.back().kind == EmbyPage::Kind::Resume;
+    if (listed) {
+        const auto gone = static_cast<int>(std::erase_if(embyItems_, hidden));
+        embyTotal_ = std::max(static_cast<int>(embyItems_.size()), embyTotal_ - gone);
+        embyListReply_.reset();
+        embyExternalList_.reset();
+    }
     embyKeepPressOn(pressed);
+    // Under another page, Back asks for it again.
+    const auto outOfDate = [](EmbyPage& page) {
+        if (page.kind == EmbyPage::Kind::Resume) page.kept.reset();
+    };
+    for (auto& page : embyPages_) outOfDate(page);
+    if (fullEmby_ && fullEmbyReturn_.account == embyAccountSerial_) {
+        for (auto& page : fullEmbyReturn_.pages) outOfDate(page);
+    }
     appendDiagnostic("Emby: item " + itemId + " was taken off Continue watching");
     showNotice(L"Removed from Continue watching: " + title);
     // The title the shelf now has room for is the server's to name. Another
     // page does not show the shelf, and Back to the home page asks anyway.
-    if (embyPages_.size() <= 1) embyWantRefresh();
+    if (embyPages_.size() <= 1 || listed) embyWantRefresh();
 }
 
 std::optional<int> App::embyListedParam(const PanelHit& hit) const {
@@ -3433,7 +3482,9 @@ std::optional<int> App::embyListedParam(const PanelHit& hit) const {
 bool App::embyOnContinueWatching(const PanelHit& hit) const {
     const auto param = embyListedParam(hit);
     std::size_t index = 0;
-    return param && embyParamList(*param, index) == &embyResume_;
+    const auto* list = param ? embyParamList(*param, index) : nullptr;
+    return list && (list == &embyResume_ ||
+                    (!embyPages_.empty() && embyPages_.back().kind == EmbyPage::Kind::Resume));
 }
 
 std::optional<emby::Item> App::embyItemAtHit(const PanelHit& hit) const {

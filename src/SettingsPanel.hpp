@@ -183,6 +183,8 @@ enum class SettingId {
     EmbyDetailExtra,
     // A person's page: the information row at its top (More / Less).
     EmbyPersonAction,
+    // Under the home page's Continue watching: opens all of it as a page.
+    EmbyResumeAll,
     EmbyToolbar, EmbyRetry, LocalToolbar, LocalRetry,
     // The Keys tab: an action's key boxes (`param` is the KeyAction, a hit's
     // part the box), and the buttons over the list -- Reset all keys, or,

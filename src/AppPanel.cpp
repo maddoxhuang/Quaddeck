@@ -2041,6 +2041,9 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
     case SettingId::EmbyPersonAction:
         embyPersonAction(hit.part);
         break;
+    case SettingId::EmbyResumeAll:
+        embyOpenContinueWatching();
+        break;
     case SettingId::EmbyMore:
         embyLoadMore();
         break;
