@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <locale>
 #include <set>
@@ -176,6 +178,47 @@ std::wstring tileBadge(const emby::Item& entry) {
     return {};
 }
 
+// The day of a server's time, which is UTC, where the viewer is.
+std::wstring localDay(const std::string& time) {
+    const std::string date = emby::calendarDate(time);
+    std::tm utc{};
+    if (!date.empty() && time.back() == 'Z' &&
+        sscanf_s(time.c_str(), "%4d-%2d-%2dT%2d:%2d:%2d", &utc.tm_year, &utc.tm_mon, &utc.tm_mday, &utc.tm_hour,
+                 &utc.tm_min, &utc.tm_sec) == 6) {
+        utc.tm_year -= 1900;
+        utc.tm_mon -= 1;
+        const __time64_t seconds = _mkgmtime64(&utc);
+        std::tm local{};
+        wchar_t text[16];
+        if (seconds != -1 && _localtime64_s(&local, &seconds) == 0 &&
+            std::wcsftime(text, std::size(text), L"%Y-%m-%d", &local) > 0) return text;
+    }
+    return utf8ToWideText(date);
+}
+
+// What an entry says of the order its list is in; nothing where the server
+// has no value for it, or for what only opens.
+std::wstring orderValue(const emby::Item& entry, emby::SortKey key) {
+    if (entryKind(entry) == PanelEntryKind::Folder) return {};
+    switch (key) {
+    case emby::SortKey::DateAdded: return localDay(entry.dateCreated);
+    case emby::SortKey::LastPlayed: return localDay(entry.lastPlayedDate);
+    // A day, not a moment: as the server writes it.
+    case emby::SortKey::Release: return utf8ToWideText(emby::calendarDate(entry.premiereDate));
+    case emby::SortKey::Size:
+        return entry.size > 0 ? formatFileSize(static_cast<std::uintmax_t>(entry.size)) : std::wstring();
+    case emby::SortKey::PlayCount:
+        return entry.playCount > 0 ? std::to_wstring(entry.playCount) + (entry.playCount == 1 ? L" play" : L" plays")
+                                   : std::wstring();
+    case emby::SortKey::Resolution:
+        return entry.width > 0 && entry.height > 0
+            ? std::to_wstring(entry.width) + L"\x00D7" + std::to_wstring(entry.height) : std::wstring();
+    case emby::SortKey::Bitrate: return emby::bitrateLabel(entry.bitrate);
+    case emby::SortKey::FrameRate: return emby::frameRateLabel(entry.frameRate);
+    default: return {};
+    }
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -254,6 +297,10 @@ void App::fillEmbyRowContent(PanelRow& row, const ListRowMarks& marks) const {
         if (embyHasSubtitles(*entry)) row.tag = L"Sub";
         row.favorite = entry->favorite && emby::listedAmongFavorites(*entry);
         row.lineAlone = row.twoLine && !emby::listedInTwoLines(*entry);
+        if (marks.embyOrder) {
+            row.orderName = emby::sortKeyName(*marks.embyOrder);
+            row.order = orderValue(*entry, *marks.embyOrder);
+        }
         if (row.kind == PanelRowKind::CompactItem) {
             if (entry->type == "Episode") {
                 if (!entry->name.empty()) row.label = utf8ToWideText(entry->name);
@@ -278,6 +325,7 @@ void App::fillEmbyRowContent(PanelRow& row, const ListRowMarks& marks) const {
         if (!entry) continue;
         auto& tile = row.tiles[part];
         tile = embyItemTile(*entry, imageWidth, marks);
+        if (marks.embyOrder) tile.order = orderValue(*entry, *marks.embyOrder);
         tile.opensDetails = embyOpensDetails(*entry, row.tileParams[part]);
         if (shelf) tile.key = emby::shelfImageKey(*entry, imageWidth, upright);
         if (ownSeason) tile.number = itemNumber(*entry, true);
@@ -462,6 +510,9 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
         rows.back().value = embyListCountText();
         rows.back().selected = embyShownView();
         rows.back().columnNames = !tiles && !narrowList;
+        if (const auto order = embyShownOrder(); order && rows.back().columnNames) {
+            rows.back().orderName = emby::sortKeyName(*order);
+        }
         rows.back().buttonsOn = {false, false, arrange && embyBrowser_.unplayed,
                                  favoritesOffered && embyPageFavorites(embyPages_.back()),
                                  flatOffered && embyPageFlat(embyPages_.back()),
@@ -879,8 +930,10 @@ std::string App::embyListPath(const EmbyPage& page, int startIndex, int limit) c
     arrangement.favorites = embyPageFavorites(page);
     arrangement.filter = page.filter;
     arrangement.inProgress = page.inProgress;
-    return emby::itemsPath(userId,
-                           emby::listQuery(embyListPage(page), arrangement, startIndex, limit, kEmbyListFields));
+    // With what its entries then say of that order (embyShownOrder).
+    const std::string fields =
+        std::string(kEmbyListFields) + (pageSort.ownOrder ? "" : emby::sortFields(arrangement.sort));
+    return emby::itemsPath(userId, emby::listQuery(embyListPage(page), arrangement, startIndex, limit, fields));
 }
 
 std::vector<std::string> App::embySearchParents(const EmbyPage& page) const {
@@ -1274,6 +1327,14 @@ FolderSort App::embyPageSort(const EmbyPage& page) const {
     }
     sort.ownOrder = page.kind == EmbyPage::Kind::Playlist && page.ownOrder;
     return sort;
+}
+
+std::optional<emby::SortKey> App::embyShownOrder() const {
+    // The home page, a show's seasons and a playlist in its own order are in none.
+    if (embyPages_.size() <= 1 || !embyPageAcceptsFilters()) return std::nullopt;
+    const auto sort = embyPageSort(embyPages_.back());
+    const auto key = emby::sortKeyFromIndex(sort.sort);
+    return sort.ownOrder || !emby::sortShowsValue(key) ? std::nullopt : std::optional(key);
 }
 
 bool App::embyPageFlat(const EmbyPage& page) const {

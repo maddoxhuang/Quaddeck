@@ -2488,12 +2488,14 @@ void Overlay::drawEntry(const PanelRow& row, const OverlayRect& box, bool hot, b
     if (compact) {
         const auto size = said.find(L"   ");
         if (size != std::wstring::npos) said.resize(size);
+        // Room for one: what the list is sorted by.
+        if (!row.order.empty()) said = row.order;
     }
     float width = measureText(said, OverlayTextStyle::DeckPaneLength, s);
     PanelEntryLayout boxes = panelEntryLayout(row, box, width, reserve, s);
-    if (two && boxes.value.width < width - 0.5F && said != row.value) {
-        // No room for how much is left, or where it plays: its length whole.
-        said = row.value;
+    if (two && boxes.value.width < width - 0.5F && said != panelEntryValue(row)) {
+        // No room for how much is left: the rest whole.
+        said = panelEntryValue(row);
         width = measureText(said, OverlayTextStyle::DeckPaneLength, s);
         boxes = panelEntryLayout(row, box, width, reserve, s);
     }
@@ -2541,6 +2543,8 @@ void Overlay::drawEntry(const PanelRow& row, const OverlayRect& box, bool hot, b
     }
     text(said, OverlayTextStyle::DeckPaneLength, boxes.value, two || quiet ? soft : words,
          two ? DWRITE_TEXT_ALIGNMENT_LEADING : DWRITE_TEXT_ALIGNMENT_TRAILING, true);
+    text(row.order, OverlayTextStyle::DeckPaneLength, boxes.order, quiet ? soft : words,
+         DWRITE_TEXT_ALIGNMENT_TRAILING, true);
     deckIcon(DeckIcon::Heart, boxes.heart, 14.0F * s,
              playing >= 0 ? words : withAlpha(lit ? kFavoriteLit : kFavorite, alpha));
     deckIcon(DeckIcon::Subtitles, boxes.subtitles, 15.0F * s, soft);
@@ -2895,7 +2899,9 @@ void Overlay::drawPanel(const OverlayScene& scene) {
             if (row.columnNames) {
                 const float right = box.right() - (row.id == SettingId::EmbyToolbar ? 8.0F : 74.0F) * s;
                 text(L"Title", OverlayTextStyle::Small, {box.x + 48*s, bottom, 110*s, 26*s}, dim, DWRITE_TEXT_ALIGNMENT_LEADING);
-                text(L"Watched", OverlayTextStyle::Small, {right - 108*s, bottom, 70*s, 26*s}, dim, DWRITE_TEXT_ALIGNMENT_LEADING);
+                const float order = row.orderName ? (kPanelEntryOrder + 8)*s : 0;
+                text(L"Watched", OverlayTextStyle::Small, {right - 108*s - order, bottom, 70*s, 26*s}, dim, DWRITE_TEXT_ALIGNMENT_LEADING);
+                if (row.orderName) text(row.orderName, OverlayTextStyle::Small, {right - (60 + kPanelEntryOrder)*s, bottom, kPanelEntryOrder*s, 26*s}, dim, DWRITE_TEXT_ALIGNMENT_TRAILING);
                 text(L"Length", OverlayTextStyle::Small, {right - 54*s, bottom, 54*s, 26*s}, dim, DWRITE_TEXT_ALIGNMENT_TRAILING);
                 line(box.bottom());
             }
@@ -3353,7 +3359,9 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                      {left, mid - 20*s, room, 20*s}, row.current ? paneColor(row.playingPosition,rowAlpha) : ink,
                      DWRITE_TEXT_ALIGNMENT_LEADING, true);
                 std::wstring info = row.number;
-                const auto duration = panelEntrySecond(row);
+                auto duration = panelEntrySecond(row);
+                // No room for how much is left beside what it is sorted by.
+                if (wide && !row.order.empty() && measureText(duration, OverlayTextStyle::Small, s) > 138*s) duration = panelEntryValue(row);
                 const auto& tail = wide ? row.lead : duration;
                 if (!tail.empty() && !info.empty()) info += L" \x00B7 ";
                 text(info + tail, OverlayTextStyle::TileName, {left, mid, room, 20*s}, subdued, DWRITE_TEXT_ALIGNMENT_LEADING, true);
@@ -4265,24 +4273,29 @@ void Overlay::drawTile(const PanelRow& row, std::size_t part, const OverlayRect&
     // As drawEntry's.
     const D2D1_COLOR_F soft = lit ? ink : withAlpha(strength < 1.0F ? tone->text : tone->dim, alpha);
     const bool seen = tile.watched && !lit;
-    const bool both = !tile.badge.empty() && !tile.left.empty();
-    const std::wstring timing = both ? tile.badge + L" \x00B7 " + tile.left
-                                    : tile.badge.empty() ? tile.left : tile.badge;
+    const std::wstring says = tile.badge.empty() || tile.order.empty() ? tile.badge + tile.order
+                                                                      : tile.badge + L"   " + tile.order;
+    const bool both = !says.empty() && !tile.left.empty();
+    const std::wstring timing = both ? says + L" \x00B7 " + tile.left : says.empty() ? tile.left : says;
     const auto drawTiming = [&](OverlayTextStyle style, const OverlayRect& line, D2D1_COLOR_F color) {
         if (timing.empty() || !line.visible()) return 0.0F;
-        const float width = measureText(timing, style, s);
-        const bool fit = both && width > line.width;
+        // All three seldom fit: how much is left goes, which the bar shows too.
+        const bool dropLeft = both && !tile.order.empty() && measureText(timing, style, s) > line.width;
+        const std::wstring& said = dropLeft ? says : timing;
+        const float width = measureText(said, style, s);
+        const bool fit = (both || !tile.order.empty()) && width > line.width;
         if (fit) {
             context_->SetTransform(D2D1::Matrix3x2F::Scale(line.width / width, 1.0F, D2D1::Point2F(line.x, line.y)));
         }
-        text(timing, style, {line.x, line.y, fit ? width : line.width, line.height}, color,
+        text(said, style, {line.x, line.y, fit ? width : line.width, line.height}, color,
              DWRITE_TEXT_ALIGNMENT_LEADING, true);
         if (fit) context_->SetTransform(D2D1::Matrix3x2F::Identity());
         return std::min(width, line.width);
     };
     // Keep the episode code with the title when both times need the second line.
     const bool episode = row.id == SettingId::EmbyDetailEpisode ||
-        (row.id == SettingId::EmbyItem && !tile.number.empty() && (tile.number.front() == L'E' || both));
+        (row.id == SettingId::EmbyItem && !tile.number.empty() &&
+         (tile.number.front() == L'E' || both || !tile.order.empty()));
     if (episode && row.tileLines == 2) {
         const float x = words.x + 2*s, room = std::max(0.0F, words.width - 4*s);
         const auto label = tile.number.empty() ? row.options[part] : tile.number + L" " + row.options[part];

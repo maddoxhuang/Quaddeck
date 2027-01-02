@@ -116,6 +116,7 @@ struct Item {
     std::int64_t bitrate{};  // the whole file's, in bits a second
     double frameRate{};
     std::string dateCreated, premiereDate, primaryImageTag;
+    std::string lastPlayedDate;  // the account's, with Fields=UserDataLastPlayedDate
     std::int64_t size{};  // bytes, with Fields=Size; 0 for a folder
     // The file's path on the server, with Fields=Path: what finds a video
     // set's item again once a rescan has given it another id.
@@ -224,16 +225,24 @@ inline bool sortDescendsByDefault(SortKey key) {
            key == SortKey::LastPlayed || key == SortKey::Size || key == SortKey::Updated || sortTiesByName(key);
 }
 
-// What a list has to be asked for, beyond the browser's own fields, before
-// sortItems can put it in this order.
+// What a list has to be asked for, beyond the browser's own fields, to say
+// what this order goes by and for sortItems to put it in it.
 inline const char* sortFields(SortKey key) {
     switch (key) {
+    case SortKey::Release: return ",PremiereDate";
+    case SortKey::LastPlayed: return ",UserDataLastPlayedDate";
     case SortKey::PlayCount: return ",UserDataPlayCount";
     case SortKey::Resolution: return ",Width,Height";
     case SortKey::Bitrate: return ",Bitrate";
     case SortKey::FrameRate: return ",AverageFrameRate,RealFrameRate";
     default: return "";
     }
+}
+
+// Whether an entry in this order has something to say that it does not say
+// anyway: not its name or its length, nor an order no reply has a value for.
+inline bool sortShowsValue(SortKey key) {
+    return key != SortKey::Name && key != SortKey::Runtime && key != SortKey::Random && key != SortKey::Updated;
 }
 
 // The number the server gave an item, -1 for an id that is not one. The
@@ -1647,6 +1656,29 @@ inline std::string calendarDate(const std::string& time) {
     return time.substr(0, 10);
 }
 
+// "12.3 Mbps", "850 kbps"; nothing where it is not known.
+inline std::wstring bitrateLabel(std::int64_t bits) {
+    if (bits <= 0) return {};
+    const double mega = static_cast<double>(bits) / 1e6;
+    wchar_t text[48];
+    const int length = mega >= 99.95 ? std::swprintf(text, std::size(text), L"%.0f Mbps", mega)
+                     : mega >= 0.9995 ? std::swprintf(text, std::size(text), L"%.1f Mbps", mega)
+                                      : std::swprintf(text, std::size(text), L"%.0f kbps", mega * 1000.0);
+    return length > 0 ? std::wstring(text, static_cast<std::size_t>(length)) : std::wstring();
+}
+
+// "23.976 fps", "60 fps": no more decimals than it has.
+inline std::wstring frameRateLabel(double rate) {
+    if (!(rate >= 0.001) || rate > 100000.0) return {};
+    wchar_t text[48];
+    const int length = std::swprintf(text, std::size(text), L"%.3f", rate);
+    if (length <= 0) return {};
+    std::wstring said(text, static_cast<std::size_t>(length));
+    while (said.back() == L'0') said.pop_back();
+    if (said.back() == L'.') said.pop_back();
+    return said + L" fps";
+}
+
 inline std::optional<ImageKey> parseImageKey(const std::string& key) {
     if (key.size() > 4096) return std::nullopt;
     std::vector<std::string_view> parts;
@@ -2114,6 +2146,7 @@ inline Item itemFromJson(const json& j) {
         item.favorite = flag(*user, "IsFavorite");
         item.unplayedCount = static_cast<int>(integer(*user, "UnplayedItemCount", -1));
         item.playCount = nonnegativeInt(*user, "PlayCount", 0);
+        item.lastPlayedDate = str(*user, "LastPlayedDate");
     }
     itemDetailsFromJson(item, j);
     return item;
@@ -2529,10 +2562,9 @@ inline std::string streamLabel(const MediaStream& stream) {
 }
 
 // Orders a list the browser merged itself (search results) the way the
-// server would have: folders first, then the key. LastPlayed has no field
-// in a list reply and Random keeps the order it came in. Updated has no
-// field either and goes by the item's number, which says what the server
-// took in later, though not what it changed since.
+// server would have: folders first, then the key. Random keeps the order it
+// came in. Updated has no field and goes by the item's number, which says
+// what the server took in later, though not what it changed since.
 inline void sortItems(std::vector<Item>& items, SortKey key, bool descending) {
     if (key == SortKey::Random) return;
     const auto lower = [](const std::string& text) {
@@ -2552,6 +2584,7 @@ inline void sortItems(std::vector<Item>& items, SortKey key, bool descending) {
         case SortKey::FrameRate: order = compared(a.frameRate, b.frameRate); break;
         case SortKey::DateAdded: order = a.dateCreated.compare(b.dateCreated); break;
         case SortKey::Release: order = a.premiereDate.compare(b.premiereDate); break;
+        case SortKey::LastPlayed: order = a.lastPlayedDate.compare(b.lastPlayedDate); break;
         case SortKey::Runtime: order = a.runTimeTicks < b.runTimeTicks ? -1 : a.runTimeTicks > b.runTimeTicks ? 1 : 0; break;
         case SortKey::Size: order = a.size < b.size ? -1 : a.size > b.size ? 1 : 0; break;
         case SortKey::Updated: {

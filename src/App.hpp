@@ -297,6 +297,8 @@ private:
         PaneArray<int> localHolding{};
         PaneArray<int> localPositions{};
         bool embyItemsEnabled{true};
+        // What the Emby list's entries say they are sorted by.
+        std::optional<emby::SortKey> embyOrder;
         // How far the video at each place on the screen has come, 0 to 1.
         PaneArray<float> playheads{};
         float playheadAt(int place) const {
@@ -1122,6 +1124,8 @@ private:
     // The sort a page is shown in: its own while each folder keeps its own
     // and it has one, else the sort last chosen. ownOrder is the page's.
     FolderSort embyPageSort(const EmbyPage& page) const;
+    // The order of the page shown where its entries say what it goes by.
+    std::optional<emby::SortKey> embyShownOrder() const;
     // The sort a local folder is listed and stepped through in, as
     // embyPageSort is for a page.
     FolderSort localFolderSort(const std::wstring& folder) const;

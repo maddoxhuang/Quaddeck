@@ -303,6 +303,7 @@ struct PanelTile {
     std::string key;         // picture cache key, empty for none
     std::wstring number;     // an episode's: "E3", "S2E3" among several seasons'
     std::wstring badge;      // "23:40", "3 new", "Folder"
+    std::wstring order;      // what its list is sorted by, where nothing else says it: "594 MB"
     std::wstring left;       // of one started: "20:14 left"
     float progress{};        // 0..1 of it watched, 0 for none; its playhead while it plays
     bool watched{};          // a check
@@ -510,6 +511,11 @@ struct PanelRow {
     // in that heading, at the left of its words.
     bool leadAbove{};
     bool columnNames{};
+    // While the Emby browser's list is sorted by something an entry does not
+    // say anyway: an Item's `order`, "594 MB", and the name of its column,
+    // "Size" -- on the toolbar with the columns' names too. Null for none.
+    std::wstring order;
+    const wchar_t* orderName{};
     // A toolbar that stands on the sheet's upper line, right of the tabs,
     // where the sheet fills the window and has the room; its Back then left of
     // them, with the word of `lead` (panelStripRow).
@@ -845,6 +851,7 @@ inline float panelEntryAddWidth(float rowWidth, float s) {
     return std::min(rowWidth, (compactVideoRow(rowWidth, s) ? 28.0F : kPanelEntryAdd) * s);
 }
 inline constexpr float kPanelEntrySign = 15.0F;
+inline constexpr float kPanelEntryOrder = 76.0F;  // the column of what the list is sorted by
 inline constexpr float kPanelEntryVideo = 22.0F;
 inline constexpr float kPanelEntryVideoTall = 26.0F;
 // Between two entries, or two tiles.
@@ -862,12 +869,20 @@ struct PanelEntryLayout {
     OverlayRect progress;
     OverlayRect add;
     OverlayRect watched;
+    OverlayRect order;   // on one line: what the list is sorted by, left of the length
 };
 
-// What an entry of two lines says on its second: its length, and what is left
-// of one started, or which video plays it.
+// An entry's length and what its list is sorted by, as a local file's length
+// and size stand together.
+inline std::wstring panelEntryValue(const PanelRow& row) {
+    if (row.order.empty()) return row.value;
+    return row.value.empty() ? row.order : row.value + L"   " + row.order;
+}
+
+// What an entry of two lines says on its second: its length with what its
+// list is sorted by, and what is left of one started.
 inline std::wstring panelEntrySecond(const PanelRow& row) {
-    std::wstring said = row.value;
+    std::wstring said = panelEntryValue(row);
     const std::wstring more = row.left.empty() && row.progress > 0 && !row.watched
         ? std::to_wstring(static_cast<int>(std::round(100*row.progress))) + L"%" : row.left;
     if (!said.empty() && !more.empty()) said += L"  \x00B7  ";
@@ -904,6 +919,7 @@ inline PanelEntryLayout panelEntryLayout(const PanelRow& row, const OverlayRect&
     }
     const float left = out.number.right() + (compact ? 4.0F : 6.0F) * s;
     const bool embyVideo = panelEmbyVideoEntry(row);
+    const bool ordered = !compact && !two && row.orderName && row.entry != PanelEntryKind::Folder;
     const float addWidth = add || (compact && row.watched) || (!embyVideo && !compact && !two && row.entry == PanelEntryKind::Video)
         ? panelEntryAddWidth(box.width, s) : 0.0F;
     out.add = {box.right() - addWidth, box.y, addWidth, out.face.height};
@@ -927,14 +943,20 @@ inline PanelEntryLayout panelEntryLayout(const PanelRow& row, const OverlayRect&
         }
     } else {
         const bool showProgress = !compact && !row.watched && row.progress > 0.0F;
-        const bool shareLength = embyVideo && showProgress;
+        const bool shareLength = embyVideo && (showProgress || ordered);
         if (shareLength) right = box.right() - 8.0F * s;
         if (valueWidth > 0.0F && right > left) {
-            const float width = std::min(valueWidth, (right - left) * (compact ? 0.37F : 0.5F));
+            const float width = std::min(valueWidth, (right - left) * (!compact ? 0.5F : row.order.empty() ? 0.37F : 0.45F));
             if (!shareLength || !add) out.value = {right - width, box.y, width, out.face.height};
             right -= width + 8.0F * s;
         }
-        if (shareLength) right = std::min(right, box.right() - (kPanelEntryAdd + 8.0F) * s);
+        if (shareLength || ordered) right = std::min(right, box.right() - (kPanelEntryAdd + 8.0F) * s);
+        // At one place down the list, whatever the length beside it.
+        if (ordered) {
+            const float width = std::min(kPanelEntryOrder * s, std::max(0.0F, right - left));
+            out.order = {right - width, box.y, width, out.face.height};
+            right -= width + 8.0F * s;
+        }
         if (showProgress && right - left >= 160.0F * s) {
             out.watched = {right - 48.0F * s, box.y, 48.0F * s, out.face.height};
             right -= 58.0F * s;

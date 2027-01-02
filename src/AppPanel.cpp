@@ -655,6 +655,7 @@ App::ListRowMarks App::listRowMarks() const {
             }
         }
     }
+    marks.embyOrder = embyShownOrder();
     // All libraries must finish before an item's provenance or final
     // position is known. Opening a partial result would retire the
     // remaining replies and leave Back with an incomplete search.
