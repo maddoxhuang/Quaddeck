@@ -97,8 +97,8 @@ void App::embyPlaylistsArrived(std::uint64_t account, const EmbyClient::Response
         appendDiagnostic("Emby: the playlists could not be listed: " +
                          (response.ok ? std::string("unreadable reply") : response.error));
         if (embyPlaylistUnanswered_ && embyNewPlaylistShown()) {
-            showNotice(L"Emby did not say whether " + embyPlaylistUnanswered_->name +
-                       L" was created; Enter asks again");
+            showNotice(L"Emby did not say whether " + embyPlaylistUnanswered_->name + L" was created" +
+                       (fieldTyping() == TextFieldId::EmbyPlaylistName ? L"; Enter asks again" : L""));
         }
     } else {
         embyPlaylists_.clear();
@@ -357,8 +357,10 @@ void App::embyPlaylistFoundMade() {
     }
     if (!made) {
         // Enter is spoken of only where it does what is said of it: in the
-        // box on show, with that name still in it.
-        const bool typed = embyNewPlaylistShown() && cleanVideoSetName(embyNewPlaylist_->name.text) == sent.name;
+        // box on show that has the typing, with that name still in it. It
+        // comes back without the typing on another page than it was sent from.
+        const bool typed = fieldTyping() == TextFieldId::EmbyPlaylistName &&
+                           cleanVideoSetName(embyNewPlaylist_->name.text) == sent.name;
         const bool perhaps = named && !sent.before;
         if (perhaps || !embyPlaylistsWhole_) {
             if (!typed) embyPlaylistDoubted_ = sent.name;
@@ -494,13 +496,16 @@ void App::embyPlaylistEntryRemoved(std::uint64_t account, const EmbyPlaylistChan
         embyRefreshPlaylistPage(change.playlistId);
         return;
     }
-    if (!settingsOpen_ || !embyBrowserOpen_ || browserSource_ != BrowserSource::Emby || embyDetails_) {
+    const bool hidden = !settingsOpen_ || !embyBrowserOpen_ || browserSource_ != BrowserSource::Emby;
+    if (embyDetails_ || (hidden && !embyLoading_ && !embyLoadingMore_ && !embyRefreshing_)) {
         embyWantRefresh(0);
         return;
     }
     // At once, for the entries as the server names them now; an answer on
-    // its way from before is dropped with it. A list in the server's random
-    // order would be drawn anew, and waits to be asked for by hand.
+    // its way from before is dropped with it, out of sight too: what plays
+    // on from the playlist would take it, with the entry taken out in it.
+    // A list in the server's random order would be drawn anew, and waits to
+    // be asked for by hand.
     const auto out = embyListOut();
     if (embyListInServerRandom() && out == EmbyListOut::None) return;
     const bool quiet = out != EmbyListOut::First;

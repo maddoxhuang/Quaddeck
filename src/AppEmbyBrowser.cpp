@@ -2393,10 +2393,16 @@ void App::embyAskHeldTitles() {
     // come: one left out -- another page opened meanwhile, a batch that
     // failed -- leaves it out of date, and Back asks again.
     EmbyHeldTitles asked;
-    asked.upTo = embyServerChanges_;
+    // A list of the unplayed, of those in progress or of favorites alone
+    // stays out of date: no title says what has left or joined it, and Back
+    // asks for it.
+    const auto& page = embyPages_.back();
+    const bool narrowed = embyListsFavoritesOnly() ||
+                          ((embyBrowser_.unplayed || embyListsInProgress()) && embyPageTakesSort(page));
+    asked.upTo = narrowed ? 0 : embyServerChanges_;
     asked.serial = ++embyHeldTitlesSerial_;
     asked.account = embyAccountSerial_;
-    asked.page = embyPageKey(embyPages_.back());
+    asked.page = embyPageKey(page);
     // In batches a request line holds, one out at a time, so a page asked
     // for meanwhile does not wait behind a long list's worth.
     asked.batches = emby::subtitleBatches(ids);

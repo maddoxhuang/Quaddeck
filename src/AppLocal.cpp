@@ -536,9 +536,9 @@ void App::localSetSort(int sort, const std::wstring& folder) {
     // A hidden Emby page with no sort of its own shows the sort chosen last,
     // which this is now; it is asked for again when it next shows, as an
     // Emby choice made while hidden has it (embySetSort). One in an order of
-    // its own, as a show's seasons are, stays.
-    const bool embyPage = embyPages_.size() > 1 && embyPageTakesSort(embyPages_.back());
-    const auto before = embyPage ? embyPageSort(embyPages_.back()) : FolderSort{};
+    // its own, as a show's seasons are and a playlist can be, stays.
+    const auto before = embyPages_.size() > 1 ? embyPageSort(embyPages_.back()) : FolderSort{};
+    const bool embyPage = embyPages_.size() > 1 && embyPageTakesSort(embyPages_.back()) && !before.ownOrder;
     embyBrowser_.sort = next.sort;
     embyBrowser_.descending = next.descending;
     recordFolderSort(folderSorts_, localFolderSortKey(folder), next);

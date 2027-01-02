@@ -3369,7 +3369,8 @@ private:
         std::vector<std::vector<std::string>> batches;
         std::size_t next{};
         // The changes made when it was asked, which the list shows once
-        // the last batch has come.
+        // the last batch has come; none for a narrowed one, whose titles
+        // the marks do not say.
         std::uint64_t upTo{};
     };
     std::optional<EmbyHeldTitles> embyHeldTitles_;
