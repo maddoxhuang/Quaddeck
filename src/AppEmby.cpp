@@ -154,6 +154,7 @@ void App::embyConfigure(const emby::Session& session) {
         // dropped by the account serial.
         embyFavoriteAsking_.clear();
         embyPlayedAsking_.clear();
+        embyHideAsking_.clear();
     }
     emby_.configure(session);
     embyImages_.setAccept("image/*");

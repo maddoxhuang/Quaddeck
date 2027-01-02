@@ -329,6 +329,8 @@ enum ContextCommand : unsigned {
     CmdEmbyPlayFromBeginning, CmdEmbyAddFromBeginning,
     // The browser item a right-click was on, marked played or unplayed.
     CmdEmbyPlayed,
+    // And taken off Continue watching, on that shelf.
+    CmdEmbyHideFromResume,
     // A chapter of a pane's video, by its place in the menu's list.
     CmdChapterFirst, CmdChapterLast = CmdChapterFirst + 127,
     // A text box's right-click menu (AppTextFields.cpp), and a spin box's

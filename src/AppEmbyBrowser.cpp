@@ -3307,6 +3307,60 @@ void App::embyApplyPlayed(const std::string& itemId, bool played) {
     if (embyPendingPlay_) emby::applyPlayedMark(embyPendingPlay_->queue.items, itemId, played);
 }
 
+// ---------------------------------------------------------------------------
+// Continue watching
+
+void App::embyHideFromResume(const std::string& itemId, const std::wstring& title) {
+    const auto session = emby_.session();
+    if (!session.signedIn() || itemId.empty()) return;
+    // As a favorite: one change per item out at a time.
+    if (!embyHideAsking_.insert(itemId).second) {
+        showNotice(L"Emby is still saving the last change to Continue watching");
+        return;
+    }
+    emby_.request("POST", emby::hideFromResumePath(session.userId, itemId), "",
+                  [this, account = embyAccountSerial_, itemId, title](const EmbyClient::Response& response) {
+        embyHideFromResumeArrived(account, itemId, title, response);
+    });
+}
+
+void App::embyHideFromResumeArrived(std::uint64_t account, const std::string& itemId, const std::wstring& title,
+                                    const EmbyClient::Response& response) {
+    if (account != embyAccountSerial_) return;
+    embyHideAsking_.erase(itemId);
+    if (!response.ok) {
+        if (response.status == 401) {
+            embySessionExpired();
+            return;
+        }
+        appendDiagnostic("Emby: could not take item " + itemId + " off Continue watching: " + response.error);
+        showNotice(L"Emby: Continue watching was not changed (" + utf8ToWideText(response.error) + L")");
+        return;
+    }
+    // Off that shelf alone, and the press with it where it was pressed.
+    const std::string pressed = embyPressedItem();
+    std::erase_if(embyResume_, [&](const emby::Item& item) { return item.id == itemId; });
+    embyKeepPressOn(pressed);
+    appendDiagnostic("Emby: item " + itemId + " was taken off Continue watching");
+    showNotice(L"Removed from Continue watching: " + title);
+    // The title the shelf now has room for is the server's to name. Another
+    // page does not show the shelf, and Back to the home page asks anyway.
+    if (embyPages_.size() <= 1) embyWantRefresh();
+}
+
+bool App::embyOnContinueWatching(const PanelHit& hit) const {
+    if (embyDetails_ || hit.row < 0 || static_cast<std::size_t>(hit.row) >= panelRows_.size()) return false;
+    const auto& row = panelRows_[static_cast<std::size_t>(hit.row)];
+    // A part outside the line's would read as -1, the shelf's first title.
+    if (row.id != SettingId::EmbyItem ||
+        (row.kind == PanelRowKind::Tiles &&
+         (hit.part < 0 || static_cast<std::size_t>(hit.part) >= row.tileParams.size()))) {
+        return false;
+    }
+    std::size_t index = 0;
+    return embyParamList(panelRowParam(row, hit.part), index) == &embyResume_;
+}
+
 std::optional<emby::Item> App::embyItemAtHit(const PanelHit& hit) const {
     if (!settingsOpen_ || !embyBrowserOpen_ || browserSource_ != BrowserSource::Emby || embyPendingPlay_ ||
         !emby_.session().signedIn()) {
@@ -3392,6 +3446,10 @@ void App::showEmbyItemMenu(POINT local) {
         menu.option(CmdEmbyPlayed, item->played ? L"Mark unplayed" : L"Mark played");
         menu.items.back().enabled = !embyPlayedAsking_.contains(item->id);
     }
+    if (embyOnContinueWatching(panelHitAt(local))) {
+        menu.option(CmdEmbyHideFromResume, L"Remove from Continue watching");
+        menu.items.back().enabled = !embyHideAsking_.contains(item->id);
+    }
     // A favorite is never deleted: the entry says so rather than leave.
     if (embyDeleteEnabled_ && emby::deletableType(*item)) {
         menu.separator();
@@ -3415,6 +3473,9 @@ void App::showEmbyItemMenu(POINT local) {
         }
         if (command == CmdEmbyPlayed) {
             embySetPlayed(item.id, utf8ToWideText(emby::displayTitle(item)), !item.played);
+        }
+        if (command == CmdEmbyHideFromResume) {
+            embyHideFromResume(item.id, utf8ToWideText(emby::displayTitle(item)));
         }
         if (command == CmdEmbyDelete) embyAskDelete(item);
     });

@@ -1353,6 +1353,14 @@ private:
     void embyPlayedArrived(std::uint64_t account, const std::string& itemId, const std::wstring& title,
                            bool wanted, const EmbyClient::Response& response);
     void embyApplyPlayed(const std::string& itemId, bool played);
+    // Off the account's Continue watching: once the server has answered, the
+    // item leaves that shelf alone. Every other copy of it keeps its resume
+    // position, as the server does.
+    void embyHideFromResume(const std::string& itemId, const std::wstring& title);
+    void embyHideFromResumeArrived(std::uint64_t account, const std::string& itemId, const std::wstring& title,
+                                   const EmbyClient::Response& response);
+    // Whether `hit` is on a title of the home page's Continue watching.
+    bool embyOnContinueWatching(const PanelHit& hit) const;
     // The item under a right-click in the browser: a list row or tile, or on
     // an information page an episode's tile or anywhere on its title's row;
     // nothing elsewhere, and nothing the favorites page would not list.
@@ -1362,8 +1370,9 @@ private:
     // names: its index in the season's list, -1 for none.
     int embyDetailEpisodeAtHit(const PanelHit& hit) const;
     // A right-click on a browser item offers to mark or unmark it, with
-    // deleting allowed to delete it from the server, and an information
-    // page's episode to play or add it from its beginning.
+    // deleting allowed to delete it from the server, an information page's
+    // episode to play or add it from its beginning, and a title of Continue
+    // watching to take it off that shelf.
     void showEmbyItemMenu(POINT local);
     // Deleting a video from the server (AppEmbyDelete.cpp). Asked from the
     // browser item's menu or the menu of a pane playing it, the server is
@@ -3074,6 +3083,7 @@ private:
     std::unordered_set<std::string> embyFavoriteAsking_;
     // And those whose played mark is.
     std::unordered_set<std::string> embyPlayedAsking_;
+    std::unordered_set<std::string> embyHideAsking_;
     // F5 > General: whether the item and pane menus offer to delete from the
     // server.
     bool embyDeleteEnabled_{};

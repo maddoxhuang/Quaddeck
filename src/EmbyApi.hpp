@@ -1285,6 +1285,14 @@ inline std::string playedPath(const std::string& userId, const std::string& item
     return path;
 }
 
+// Takes an item off the account's Continue watching (POST, no body). Its
+// resume position stays, and the server lists it again once it is played.
+// The reply is a UserItemDataDto, which does not say whether it is hidden.
+// https://dev.emby.media/reference/RestAPI/UserLibraryService/postUsersByUseridItemsByIdHidefromresume.html
+inline std::string hideFromResumePath(const std::string& userId, const std::string& itemId) {
+    return "/Users/" + urlEncode(userId) + "/Items/" + urlEncode(itemId) + "/HideFromResume?Hide=true";
+}
+
 // What the browser offers the played mark for: a video, and a series or a
 // season, whose episodes take it. A folder's, a box set's or a playlist's
 // would mark everything under it at one click.
