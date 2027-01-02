@@ -41,7 +41,9 @@ enum class AutoLayoutFocus { Dynamic, None, Tall, Wide, Row };
 enum class DecodeMode { Automatic, Hardware, Software };
 enum class ShaderPreset { Normal, Sharpen, Grayscale, Invert, SmartVibrancePlus };
 enum class SeekMode { Linked, Independent };
-enum class ViewMode { Fit, Fill, Stretch };
+// SmartFill is between Fit and Fill (smartFillRect); last, as the files and
+// the menu's commands count the first three.
+enum class ViewMode { Fit, Fill, Stretch, SmartFill };
 
 struct SmartVibranceSettings {
     float intensity{1.5F};
@@ -273,6 +275,17 @@ struct PaneView {
     ViewMode mode{ViewMode::Fit};
     float zoom{1.0F};
 };
+
+// The next zoom up (`direction` 1) or down (-1): 5% at a time to 150%, where
+// a thin edge is being lost, and 25% from there to 400%. In whole percent,
+// so going up and back down ends where it began; a zoom between two steps
+// goes to the next of them.
+inline float steppedZoom(float zoom, int direction) {
+    int percent = std::isfinite(zoom) ? static_cast<int>(std::lround(std::clamp(zoom, 1.0F, 4.0F) * 100.0F)) : 100;
+    const int step = percent < 150 || (percent == 150 && direction < 0) ? 5 : 25;
+    percent = direction > 0 ? (percent / step + 1) * step : (percent - 1) / step * step;
+    return static_cast<float>(std::clamp(percent, 100, 400)) / 100.0F;
+}
 
 // The pane that is the only picture in the window -- the one shown alone
 // among several (Solo, as activeLayoutCells takes it), or the only one
@@ -943,19 +956,47 @@ inline RectF fitInside(const RectF& cell, int sourceWidth, int sourceHeight, flo
     return result;
 }
 
+// How much of the picture Smart fill may cut, across or down: half of it at
+// each side.
+inline constexpr float kSmartFillCut = 0.10F;
+
+// Smart fill's whole picture: Fit's, enlarged about the cell's centre until
+// it covers the cell or that much of it is past the cell's edges. A film
+// wider than that keeps bars, smaller than Fit's.
+inline RectF smartFillRect(const RectF& cell, int sourceWidth, int sourceHeight, float pixelAspect = 1.0F) {
+    RectF picture = fitInside(cell, sourceWidth, sourceHeight, pixelAspect);
+    if (picture.width <= 0.0F || picture.height <= 0.0F) return picture;
+    const float cover = std::max(cell.width / picture.width, cell.height / picture.height);
+    const float scale = std::min(cover, 1.0F / (1.0F - kSmartFillCut));
+    picture.width *= scale;
+    picture.height *= scale;
+    picture.x = cell.x + (cell.width - picture.width) * 0.5F;
+    picture.y = cell.y + (cell.height - picture.height) * 0.5F;
+    return picture;
+}
+
 // Where a pane's picture is on screen: the renderer's viewport, fitted inside
-// the cell for Fit and the cell for Fill and Stretch. A zoom crops within it
-// and does not move it; what lies outside it (Fit's bars) is never picture.
+// the cell for Fit, the part of Smart fill's picture inside the cell, and the
+// cell for Fill and Stretch. A zoom crops within it and does not move it;
+// what lies outside it (Fit's bars) is never picture.
 // The source is its stored size with its pixel aspect, as for displayAspect.
 inline RectF visiblePictureRect(const RectF& cell, int sourceWidth, int sourceHeight, ViewMode mode,
                                 float pixelAspect = 1.0F) {
+    if (mode == ViewMode::SmartFill) {
+        RectF shown = smartFillRect(cell, sourceWidth, sourceHeight, pixelAspect);
+        shown.width = std::min(shown.width, cell.width);
+        shown.height = std::min(shown.height, cell.height);
+        shown.x = cell.x + (cell.width - shown.width) * 0.5F;
+        shown.y = cell.y + (cell.height - shown.height) * 0.5F;
+        return shown;
+    }
     return mode == ViewMode::Fit ? fitInside(cell, sourceWidth, sourceHeight, pixelAspect) : cell;
 }
 
 // Where a pane's whole picture lies as the renderer draws it: fitted inside
 // the cell for Fit, covering it (and running past it where Fill crops) for
-// Fill, the cell itself for Stretch -- then grown about its centre by the
-// pane's zoom. Subtitles are placed against this rectangle, as their script
+// Fill, as far between them as it goes for Smart fill, the cell itself for
+// Stretch -- then grown about its centre by the pane's zoom. Subtitles are placed against this rectangle, as their script
 // places them against the video's frame; only its part inside
 // visiblePictureRect is on screen.
 inline RectF pictureRect(const RectF& cell, int sourceWidth, int sourceHeight, ViewMode mode, float zoom,
@@ -965,6 +1006,8 @@ inline RectF pictureRect(const RectF& cell, int sourceWidth, int sourceHeight, V
         const float sourceAspect = displayAspect(sourceWidth, sourceHeight, pixelAspect);
         if (mode == ViewMode::Fit) {
             picture = fitInside(cell, sourceWidth, sourceHeight, pixelAspect);
+        } else if (mode == ViewMode::SmartFill) {
+            picture = smartFillRect(cell, sourceWidth, sourceHeight, pixelAspect);
         } else if (mode == ViewMode::Fill) {
             if (sourceAspect > cell.width / cell.height) {
                 picture.width = cell.height * sourceAspect;
@@ -1032,12 +1075,20 @@ inline PanePictureGeometry panePictureGeometry(const RectF& cell, int outputWidt
         std::swap(outputWidth, outputHeight);
         pixelAspect = std::isfinite(pixelAspect) && pixelAspect > 0.0F ? 1.0F / pixelAspect : 1.0F;
     }
-    geometry.viewport = mode == ViewMode::Fit ? fitInside(cell, outputWidth, outputHeight, pixelAspect) : cell;
+    geometry.viewport = visiblePictureRect(cell, outputWidth, outputHeight, mode, pixelAspect);
     if (mode == ViewMode::Fill) {
         const float sourceAspect = displayAspect(outputWidth, std::max(1, outputHeight), pixelAspect);
         const float cellAspect = cell.width / std::max(1.0F, cell.height);
         if (sourceAspect > cellAspect) geometry.scaleX = cellAspect / sourceAspect;
         else geometry.scaleY = sourceAspect / cellAspect;
+    }
+    if (mode == ViewMode::SmartFill) {
+        // What runs past the cell is not sampled.
+        const RectF picture = smartFillRect(cell, outputWidth, outputHeight, pixelAspect);
+        if (picture.width > 0.0F && picture.height > 0.0F) {
+            geometry.scaleX = geometry.viewport.width / picture.width;
+            geometry.scaleY = geometry.viewport.height / picture.height;
+        }
     }
     const float scale = std::clamp(zoom, 1.0F, 4.0F);
     geometry.scaleX /= scale;

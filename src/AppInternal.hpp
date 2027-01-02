@@ -277,7 +277,7 @@ enum ContextCommand : unsigned {
     CmdPreviousFile, CmdNextFile,
     CmdPaneMute, CmdResetPaneOffset,
     CmdSpeed025, CmdSpeed050, CmdSpeed075, CmdSpeed100, CmdSpeed125, CmdSpeed150, CmdSpeed200,
-    CmdViewFit, CmdViewFill, CmdViewStretch, CmdZoomIn, CmdZoomOut, CmdZoomReset,
+    CmdViewFit, CmdViewFill, CmdViewStretch, CmdViewSmartFill, CmdZoomIn, CmdZoomOut, CmdZoomReset,
     CmdTogglePaneRepeat, CmdPaneLoopSetA, CmdPaneLoopSetB, CmdPaneLoopToggle, CmdPaneLoopClear,
     CmdMasterLoopSetA, CmdMasterLoopSetB, CmdMasterLoopToggle, CmdMasterLoopClear,
     CmdToggleExpanded,
@@ -389,6 +389,7 @@ inline const wchar_t* viewModeName(ViewMode mode) {
     switch (mode) {
     case ViewMode::Fill: return L"Fill";
     case ViewMode::Stretch: return L"Stretch";
+    case ViewMode::SmartFill: return L"Smart fill";
     default: return L"Fit";
     }
 }

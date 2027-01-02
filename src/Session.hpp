@@ -124,6 +124,15 @@ struct AppSettings {
     bool maximized{};
 };
 
+// A view's mode as the files have it. Smart fill is -1: an older build holds
+// the number to 0..2 and shows Fit, not the Stretch a 3 would give.
+inline int viewModeNumber(ViewMode mode) {
+    return mode == ViewMode::SmartFill ? -1 : static_cast<int>(mode);
+}
+inline ViewMode viewModeFrom(int number) {
+    return number == -1 ? ViewMode::SmartFill : static_cast<ViewMode>(std::clamp(number, 0, 2));
+}
+
 inline bool writeStyle(std::wostream& output, const StyleState& state) {
     const auto vibrance = clampSmartVibranceSettings(state.smartVibrance);
     output << L"QSTYLE 4\n";
@@ -136,11 +145,11 @@ inline bool writeStyle(std::wostream& output, const StyleState& state) {
            << vibrance.graySharpness << L'\n';
     for (std::size_t index = 0; index < state.paneViews.size(); ++index) {
         output << L"pane " << index << L' '
-               << static_cast<int>(state.paneViews[index].mode) << L' '
+               << viewModeNumber(state.paneViews[index].mode) << L' '
                << state.paneViews[index].zoom << L'\n';
     }
     // 4: the view of a video alone in the window, after the panes'.
-    output << L"alone " << static_cast<int>(state.aloneView.mode) << L' ' << state.aloneView.zoom << L'\n';
+    output << L"alone " << viewModeNumber(state.aloneView.mode) << L' ' << state.aloneView.zoom << L'\n';
     return output.good();
 }
 
@@ -178,7 +187,7 @@ inline bool readStyle(std::wistream& input, StyleState& state) {
             !(input >> index >> mode >> zoom) || index != expected || !std::isfinite(zoom)) {
             return false;
         }
-        state.paneViews[index].mode = static_cast<ViewMode>(std::clamp(mode, 0, 2));
+        state.paneViews[index].mode = viewModeFrom(mode);
         state.paneViews[index].zoom = std::clamp(zoom, 1.0F, 4.0F);
     }
     // Before 4 a video alone wore its pane's view; the first pane's, where
@@ -190,7 +199,7 @@ inline bool readStyle(std::wistream& input, StyleState& state) {
     int mode{};
     float zoom{};
     if (!(input >> key) || key != L"alone" || !(input >> mode >> zoom) || !std::isfinite(zoom)) return false;
-    state.aloneView.mode = static_cast<ViewMode>(std::clamp(mode, 0, 2));
+    state.aloneView.mode = viewModeFrom(mode);
     state.aloneView.zoom = std::clamp(zoom, 1.0F, 4.0F);
     return true;
 }
@@ -727,7 +736,7 @@ inline bool writeSession(std::wostream& output, const SessionState& state) {
                << pane.paused << L' ' << pane.pausedTime << L' '
                << pane.repeat << L' '
                << pane.loopEnabled << L' ' << pane.loopA << L' ' << pane.loopB << L' '
-               << static_cast<int>(pane.view.mode) << L' ' << pane.view.zoom << L' '
+               << viewModeNumber(pane.view.mode) << L' ' << pane.view.zoom << L' '
                << std::clamp(pane.volume, 0.0F, 1.0F) << L' ' << pane.muted << L'\n';
     }
     return output.good();
@@ -788,7 +797,7 @@ inline bool readSession(std::wistream& input, SessionState& state) {
         pane.delay = std::clamp(pane.delay, 0.0, 86400.0);
         pane.rate = std::clamp(pane.rate, 0.25, 4.0);
         pane.pausedTime = std::max(0.0, pane.pausedTime);
-        pane.view.mode = static_cast<ViewMode>(std::clamp(viewMode, 0, 2));
+        pane.view.mode = viewModeFrom(viewMode);
         pane.view.zoom = std::clamp(pane.view.zoom, 1.0F, 4.0F);
         pane.volume = std::clamp(pane.volume, 0.0F, 1.0F);
         // An enabled loop needs only a usable A; an unset B means "to the end".

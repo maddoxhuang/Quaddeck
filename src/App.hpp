@@ -742,6 +742,9 @@ private:
     bool panelMenuJustMoved() const;
     void panelMenuKey(WPARAM key);
     void scrollPanelMenu(int wheelDelta);
+    // Over the zoom row of the picture's menu a notch is a press of its plus
+    // or minus; false anywhere else.
+    bool wheelZoomRow(int wheelDelta);
     // Opens the submenu a line rested on and closes those the pointer has
     // left, once the menu delay has passed; every frame.
     void panelMenuTick();

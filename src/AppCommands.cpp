@@ -114,6 +114,7 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
         PanelMenu view;
         view.option(CmdViewFit, L"Fit", shownMode == ViewMode::Fit)
             .option(CmdViewFill, L"Fill", shownMode == ViewMode::Fill)
+            .option(CmdViewSmartFill, L"Smart fill", shownMode == ViewMode::SmartFill)
             .option(CmdViewStretch, L"Stretch", shownMode == ViewMode::Stretch)
             .separator()
             .option(CmdZoomIn, L"Zoom in")
@@ -240,8 +241,13 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
     PaneMenuSnapshot listed = takePaneMenuSnapshot();
     if (overVideo) listed.video = paneVideo(static_cast<std::size_t>(pane));
     openWindowMenu(std::move(menu), anchor,
-                   [this, snapshot = std::move(listed), pane](unsigned command) {
+                   [this, snapshot = std::move(listed), pane, anchor](unsigned command) {
                        runPaneMenuCommand(snapshot, command, pane);
+                       // One step is seldom enough: the zoom's own row is left
+                       // open for the next.
+                       if (command == CmdZoomIn || command == CmdZoomOut) {
+                           if (const auto current = paneOfVideo(snapshot.video)) reopenZoomRow(*current, anchor, command);
+                       }
                    },
                    pane);
 }
@@ -306,7 +312,7 @@ bool aboutTheMenusVideo(unsigned command) {
         return true;
     default:
         return (command >= CmdSpeed025 && command <= CmdSpeed200) ||
-               (command >= CmdViewFit && command <= CmdViewStretch);
+               (command >= CmdViewFit && command <= CmdViewSmartFill);
     }
 }
 
@@ -569,15 +575,14 @@ void App::handleContextCommand(unsigned command, int pane) {
         notice << L"V" << (positionForPane(index) + 1) << L"  "
                << std::setprecision(3) << playbackRates_[index] << L"x";
         showNotice(notice.str());
-    } else if (validPane && command >= CmdViewFit && command <= CmdViewStretch) {
+    } else if (validPane && command >= CmdViewFit && command <= CmdViewSmartFill) {
         PaneView& shown = shownView(index);
         shown.mode = static_cast<ViewMode>(command - CmdViewFit);
         showNotice(L"V" + std::to_wstring(positionForPane(index) + 1) + L"  " + viewModeName(shown.mode));
     } else if (validPane && (command == CmdZoomIn || command == CmdZoomOut || command == CmdZoomReset)) {
         auto& zoom = shownView(index).zoom;
-        if (command == CmdZoomIn) zoom = std::min(4.0F, zoom + 0.25F);
-        else if (command == CmdZoomOut) zoom = std::max(1.0F, zoom - 0.25F);
-        else zoom = 1.0F;
+        if (command == CmdZoomReset) zoom = 1.0F;
+        else zoom = steppedZoom(zoom, command == CmdZoomIn ? 1 : -1);
         std::wostringstream notice;
         notice << L"V" << (positionForPane(index) + 1) << L"  zoom "
                << std::setprecision(3) << zoom << L"x";

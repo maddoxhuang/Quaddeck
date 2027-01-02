@@ -28,6 +28,10 @@ namespace {
 constexpr std::array<float, 4> kVibranceMin{0.0F, 0.2F, 0.0005F, 5.0F};
 constexpr std::array<float, 4> kVibranceMax{3.0F, 1.0F, 0.01F, 80.0F};
 
+// All videos' choices in the order the picture's menu has them; ViewMode's
+// own order is the files'.
+constexpr std::array kViewModesListed{ViewMode::Fit, ViewMode::Fill, ViewMode::SmartFill, ViewMode::Stretch};
+
 // How far, in pixels, a list may be from the place it is held at before it
 // counts as standing elsewhere: more than a float's rounding far down a long
 // list, less than any row.
@@ -478,12 +482,18 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
             commonViewMode = commonViewMode && paneViews_[pane].mode == shown.mode;
             commonZoom = commonZoom && std::abs(paneViews_[pane].zoom - shown.zoom) < 0.001F;
         }
-        add.choice(SettingId::AllView, L"All videos", {L"Fit", L"Fill / crop", L"Stretch"},
-                   commonViewMode ? static_cast<int>(shown.mode) : -1);
+        {
+            const auto listed = std::find(kViewModesListed.begin(), kViewModesListed.end(), shown.mode);
+            PanelRow& row = add.choice(SettingId::AllView, L"All videos",
+                                       {L"Fit", L"Fill / crop", L"Smart fill / crop up to 10%", L"Stretch"},
+                                       commonViewMode ? static_cast<int>(listed - kViewModesListed.begin()) : -1, true);
+            row.value = L"Mixed";
+        }
         std::wostringstream zoom;
         if (commonZoom) zoom << std::fixed << std::setprecision(2) << shown.zoom << L"×";
         else zoom << L"Mixed";
-        add.buttons(SettingId::ZoomAll, -1, L"Zoom all", {L"−0.25×", L"1×", L"+0.25×"}, zoom.str());
+        add.buttons(SettingId::ZoomAll, -1, L"Zoom all", {L"Zoom out", L"Reset zoom", L"Zoom in"}, zoom.str())
+            .stepper = true;
 
         add.header(L"Shader");
         std::vector<std::wstring> shaders{L"Normal", L"Sharpen", L"Grayscale", L"Invert", L"Vibrance+"};
@@ -1502,8 +1512,32 @@ OverlayHit App::panelMenuAnchorHit() const {
     return {};
 }
 
+bool App::wheelZoomRow(int wheelDelta) {
+    const auto keyOf = [this](unsigned command) {
+        const auto& items = panelMenu_->menu.items;
+        const auto found = std::find_if(items.begin(), items.end(), [&](const PanelMenuItem& item) {
+            return item.kind == PanelMenuItemKind::Segment && item.command == command;
+        });
+        return found == items.end() ? -1 : static_cast<int>(found - items.begin());
+    };
+    const int key = keyOf(CmdZoomIn);
+    if (key < 0 || panelMenuCardAt(panelMenu_->pointer) != 0) return false;
+    const OverlayRect line = panelMenu_->layout.items[static_cast<std::size_t>(key)];
+    const auto y = static_cast<float>(panelMenu_->pointer.y);
+    if (!line.visible() || y < line.y || y >= line.bottom()) return false;
+    wheelDeltaRemainder_ += wheelDelta;
+    const int notches = wheelDeltaRemainder_ / WHEEL_DELTA;
+    wheelDeltaRemainder_ %= WHEEL_DELTA;
+    // Each press opens the menu again, its keys greyed as they then are.
+    for (int left = std::abs(notches); left > 0 && panelMenu_; --left) {
+        choosePanelMenuItem(keyOf(notches > 0 ? CmdZoomIn : CmdZoomOut));
+    }
+    return true;
+}
+
 void App::scrollPanelMenu(int wheelDelta) {
     if (!panelMenu_) return;
+    if (wheelZoomRow(wheelDelta)) return;
     auto& open = *panelMenu_;
     // The card under the pointer, or else the one the keys are in.
     const int card = panelMenuCardAt(open.pointer);
@@ -1855,17 +1889,16 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
     case SettingId::AllView:
         // Alone in the window, the video alone's view; else every pane's
         // own. Neither touches the other.
-        if (hit.part >= 0 && hit.part <= 2) {
-            if (shownAlonePane() >= 0) aloneView_.mode = static_cast<ViewMode>(hit.part);
-            else for (auto& view : paneViews_) view.mode = static_cast<ViewMode>(hit.part);
-            showNotice(L"All videos  " + std::wstring(viewModeName(static_cast<ViewMode>(hit.part))));
+        if (hit.part >= 0 && hit.part < static_cast<int>(kViewModesListed.size())) {
+            const ViewMode mode = kViewModesListed[static_cast<std::size_t>(hit.part)];
+            if (shownAlonePane() >= 0) aloneView_.mode = mode;
+            else for (auto& view : paneViews_) view.mode = mode;
+            showNotice(L"All videos  " + std::wstring(viewModeName(mode)));
         }
         break;
     case SettingId::ZoomAll: {
         const auto step = [&](PaneView& view) {
-            if (hit.part == 0) view.zoom = std::max(1.0F, view.zoom - 0.25F);
-            else if (hit.part == 2) view.zoom = std::min(4.0F, view.zoom + 0.25F);
-            else view.zoom = 1.0F;
+            view.zoom = hit.part == 1 ? 1.0F : steppedZoom(view.zoom, hit.part == 2 ? 1 : -1);
         };
         if (shownAlonePane() >= 0) step(aloneView_);
         else for (auto& view : paneViews_) step(view);

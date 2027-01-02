@@ -1259,6 +1259,8 @@ void App::buildOverlayScene() {
     };
     const auto viewName = [&](std::size_t pane) {
         const auto mode = shownView(pane).mode;
+        // The bar's key has no room for both of Smart fill's words.
+        if (mode == ViewMode::SmartFill) return L"Smart";
         return mode == ViewMode::Fit ? L"Fit" : mode == ViewMode::Stretch ? L"Stretch" : L"Fill";
     };
     if (anyLoaded && !scene.multiple && scene.barAlpha > 0) {
@@ -2623,13 +2625,15 @@ void App::showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anch
         return speed;
     };
     // On the bar and in Controls the zoom is one row, which stays open; in a
-    // submenu, as in the picture's menu, three commands.
+    // submenu, as in the picture's menu, three commands, of which a step
+    // leaves that row open in the submenu's place.
     const auto views = [&](bool row) {
         const auto mode = shownView(pane).mode;
         const float zoom = shownView(pane).zoom;
         PanelMenu view;
         view.option(CmdViewFit, L"Fit", mode == ViewMode::Fit)
             .option(CmdViewFill, L"Fill", mode == ViewMode::Fill)
+            .option(CmdViewSmartFill, L"Smart fill", mode == ViewMode::SmartFill)
             .option(CmdViewStretch, L"Stretch", mode == ViewMode::Stretch)
             .separator();
         if (row) {
@@ -2738,7 +2742,9 @@ void App::showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anch
             return;
         }
         runPaneMenuCommand(snapshot, command, index);
-        if (zoomRow && (command == CmdZoomIn || command == CmdZoomOut || command == CmdZoomReset)) {
+        // From a submenu too: one step is seldom enough, and the zoom's own row
+        // is left open for the next.
+        if (command == CmdZoomIn || command == CmdZoomOut || (zoomRow && command == CmdZoomReset)) {
             if (const auto current = paneOfVideo(snapshot.video)) reopenZoomRow(*current, anchor, command);
         }
     }, index);
