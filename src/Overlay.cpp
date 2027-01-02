@@ -2955,10 +2955,11 @@ void Overlay::drawPanel(const OverlayScene& scene) {
                     continue;
                 } else if (row.id == SettingId::EmbyNav && parts.size() == 4 && i == 2 && key.width < 42*s) {
                     icon = DeckIcon::Down;
-                } else if (!nav && key.width < 42*s) {
+                } else if (!nav && key.width < kBrowserSignBelow*s) {
                     if (i == 2) icon = DeckIcon::Play;
                     if (i == 4) icon = DeckIcon::Library;
-                    if (i == 7 || (i == 3 && row.id == SettingId::LocalToolbar)) icon = DeckIcon::Subtitles;
+                    if (i == kEmbyInProgressPart) icon = DeckIcon::InProgress;
+                    if (i == 8 || (i == 3 && row.id == SettingId::LocalToolbar)) icon = DeckIcon::Subtitles;
                 }
                 if (icon) deckIcon(*icon, key, 15*s, color);
                 else {

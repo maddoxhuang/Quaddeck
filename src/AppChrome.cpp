@@ -851,7 +851,10 @@ void App::updateHoverControls(POINT cursor) {
                         if (entry.tool == SheetTool::SubtitleSource)
                             tooltipText_ = part == 0 && !entry.on ? L"Subtitles" : entry.options[part];
                     } else if (part < panelLayout_.rows[row].parts.size() &&
-                               compactEmbyTool(entry, part, tooltipAnchor_.width, uiScale_)) {
+                               (compactEmbyTool(entry, part, tooltipAnchor_.width, uiScale_) ||
+                                // A sign of its own at any width its word has no room in.
+                                (entry.id == SettingId::EmbyToolbar && part == kEmbyInProgressPart &&
+                                 panelLayout_.rows[row].parts[part].width < kBrowserSignBelow * uiScale_))) {
                         tooltipAnchor_ = panelLayout_.rows[row].parts[part];
                         tooltipText_ = entry.options[part];
                         if (tooltipText_ == L"\x2665") tooltipText_ = L"Favorites";

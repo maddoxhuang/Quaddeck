@@ -664,14 +664,24 @@ struct ListArrangement {
     bool flat{};       // every video under the page, not its folders
     bool favorites{};  // only what the account marked, anywhere under the page
     ListFilter filter; // a library's titles of one genre, year, tag, studio
+    bool inProgress{}; // only the videos watched part way, anywhere under the page
 };
 
 // The Filters a list or a search is asked with; the server takes them as
 // one comma list, every one of them holding.
-inline std::string arrangementFilters(bool unplayed, bool favorites) {
-    if (favorites) return unplayed ? "IsFavorite,IsUnplayed" : "IsFavorite";
-    return unplayed ? "IsUnplayed" : "";
+inline std::string arrangementFilters(bool unplayed, bool favorites, bool inProgress = false) {
+    std::string filters;
+    for (const auto& [on, name] : {std::pair{favorites, "IsFavorite"}, std::pair{unplayed, "IsUnplayed"},
+                                   std::pair{inProgress, "IsResumable"}}) {
+        if (on) filters += (filters.empty() ? "" : ",") + std::string(name);
+    }
+    return filters;
 }
+
+// What has a place to go on from: a video. The server's IsResumable lets a
+// series, a season or a box set with such a video through as well, but no
+// folder on the way to one.
+inline constexpr const char* kInProgressItemTypes = "Movie,Episode,Video,MusicVideo,Trailer";
 
 // The one type a library lists recursively whatever its folders are, or
 // nothing for a library that is walked.
@@ -745,7 +755,7 @@ inline ItemsQuery listQuery(const ListPage& page, const ListArrangement& arrange
     query.startIndex = startIndex;
     query.limit = limit;
     query.fields = fields;
-    query.filters = arrangementFilters(arrangement.unplayed, arrangement.favorites);
+    query.filters = arrangementFilters(arrangement.unplayed, arrangement.favorites, arrangement.inProgress);
     const std::string type = libraryItemType(page);
     const bool flat = arrangement.flat && listTakesFlat(page);
     // Narrowed, a library walked by folder lists its matching titles from
@@ -765,20 +775,24 @@ inline ItemsQuery listQuery(const ListPage& page, const ListArrangement& arrange
     // set or a playlist, and their libraries, list what they hold, so the
     // filter keeps the marked among those.
     const bool marked = arrangement.favorites && !flat && (!type.empty() || listTakesFlat(page));
+    // Only what is watched part way, under the same pages: the videos alone,
+    // from every folder beneath, with whatever else narrows the page.
+    const bool started = arrangement.inProgress && (!type.empty() || listTakesFlat(page));
     if (page.kind == ListKind::Favorites) {
         // Every library at once, as one list: the series, folders and box
         // sets first, as a folder's page shows them, then the videos.
         query.parentId.clear();
-        query.includeTypes = kFavoriteItemTypes;
+        query.includeTypes = arrangement.inProgress ? kInProgressItemTypes : kFavoriteItemTypes;
         query.recursive = true;
-        query.filters = arrangementFilters(arrangement.unplayed, true);
+        query.filters = arrangementFilters(arrangement.unplayed, true, arrangement.inProgress);
         applySort(query, arrangement.sort, arrangement.descending, true);
     } else if (page.kind == ListKind::Person) {
         // Every library at once too; the page puts the films, series and
         // episodes under their own headings, so folders need not lead.
         query.parentId.clear();
         query.personIds = page.id;
-        query.includeTypes = kPersonItemTypes;
+        // Under the headings that page has, its series' aside.
+        query.includeTypes = arrangement.inProgress ? "Movie,Episode,Video" : kPersonItemTypes;
         query.recursive = true;
         applySort(query, arrangement.sort, arrangement.descending, false);
     } else if (page.kind == ListKind::Playlist) {
@@ -789,6 +803,10 @@ inline ItemsQuery listQuery(const ListPage& page, const ListArrangement& arrange
         } else {
             applySort(query, arrangement.sort, arrangement.descending, false);
         }
+    } else if (started) {
+        query.includeTypes = kInProgressItemTypes;
+        query.recursive = true;
+        applySort(query, arrangement.sort, arrangement.descending, false);
     } else if (marked) {
         // The favorites page's list, of this page alone: the series,
         // seasons, folders and box sets first, then the videos.

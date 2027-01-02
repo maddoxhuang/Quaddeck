@@ -437,9 +437,11 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
     const bool favoritesOffered = arrange && embyPages_.back().kind != EmbyPage::Kind::Favorites;
     const std::wstring view = embyBrowser_.view == 0 ? L"List" : posters ? L"Posters" : L"Thumbs";
     // View and Sort open their drop-downs. Each filter is a button of its
-    // own that switches it at once, lit while it is on: Unplayed, the
-    // favorites under the page, All videos where the page lists folders, a
-    // movie or TV library's information pages. A person's page lists every
+    // own that switches it at once, lit while it is on: Unplayed, In
+    // progress beside it (the last of the parts named here, so that the
+    // others keep their numbers), the favorites under the page, All videos
+    // where the page lists folders, a movie or TV library's information
+    // pages. A person's page lists every
     // library's titles, so its Info pages is a switch of its own
     // (EmbyBrowserPrefs::personDetails) and no library's. One the page does
     // not offer leaves its slot empty, so a part always names the same
@@ -454,7 +456,7 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
                     {view + L" \x25BE", arrange ? sort + L" \x25BE" : L"", arrange ? L"Unplayed" : L"",
                      favoritesOffered ? L"\x2665" : L"", flatOffered ? L"All videos" : L"",
                      libraryDetails || personPage ? L"Info pages" : L"",
-                     filterOffered ? embyFilterCaption() + L" \x25BE" : L""});
+                     filterOffered ? embyFilterCaption() + L" \x25BE" : L"", arrange ? L"In progress" : L""});
         rows.back().toolbar = true;
         rows.back().value = embyListCountText();
         rows.back().selected = embyShownView();
@@ -466,7 +468,8 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
                                             : libraryDetails && embyLibraryDetailsEnabled(embyLibraries_,
                                                                                           emby_.session().serverId,
                                                                                           libraryId, libraryType),
-                                 filterOffered && embyPages_.back().filter.any()};
+                                 filterOffered && embyPages_.back().filter.any(),
+                                 arrange && embyPages_.back().inProgress};
         if (externalSubtitleFilter_ && embyPageTakesExternal(embyPages_.back())) {
             rows.back().options.push_back(L"External subs");
             rows.back().buttonsOn.push_back(externalOnly);
@@ -874,6 +877,7 @@ std::string App::embyListPath(const EmbyPage& page, int startIndex, int limit) c
     arrangement.flat = embyPageFlat(page);
     arrangement.favorites = embyPageFavorites(page);
     arrangement.filter = page.filter;
+    arrangement.inProgress = page.inProgress;
     return emby::itemsPath(userId,
                            emby::listQuery(embyListPage(page), arrangement, startIndex, limit, kEmbyListFields));
 }
@@ -895,7 +899,8 @@ std::vector<std::string> App::embySearchParents(const EmbyPage& page) const {
 std::string App::embySearchPath(const std::string& parentId, const std::string& term) const {
     return emby::itemsPath(emby_.session().userId,
                            emby::searchQuery(parentId, term,
-                                             emby::arrangementFilters(embyBrowser_.unplayed, embyListsFavoritesOnly()),
+                                             emby::arrangementFilters(embyBrowser_.unplayed, embyListsFavoritesOnly(),
+                                                                      embyListsInProgress()),
                                              kEmbySearchPerLibrary,
                                              // The merged results are put in order here.
                                              std::string(kEmbyListFields) +
@@ -912,7 +917,7 @@ void App::embyToolbarAction(int part) {
         embyOpenFilterMenu();
         return;
     }
-    if (part == 7) {
+    if (part == 8) {
         if (embyPageTakesExternal(embyPages_.back())) setExternalSubtitlesOnly(!embyBrowser_.externalSubtitles);
         return;
     }
@@ -931,6 +936,7 @@ void App::embyToolbarAction(int part) {
     // page, which has its own switch over every library's titles.
     if (part >= 2) {
         if (part == 2 && arrange) embyToggleUnplayed();
+        else if (part == 7 && arrange) embyToggleInProgress();
         else if (part == 3 && arrange && embyPages_.back().kind != EmbyPage::Kind::Favorites) {
             embyToggleFavoritesFilter();
         } else if (part == 4 && arrange && embyPageAcceptsFlat()) embyToggleFlat();
@@ -1572,6 +1578,16 @@ void App::embyToggleUnplayed() {
     if (embyBrowserOpen_ && embyPageAcceptsFilters()) embyRequestPage();
 }
 
+void App::embyToggleInProgress() {
+    if (!embyPageAcceptsFilters()) return;
+    embyPages_.back().inProgress = !embyPages_.back().inProgress;
+    if (embyBrowserOpen_) embyRequestPage();
+}
+
+bool App::embyListsInProgress() const {
+    return !embyPages_.empty() && embyPages_.back().inProgress;
+}
+
 std::string App::embyFavoriteFilterKey(const EmbyPage& page) const {
     if (page.kind == EmbyPage::Kind::Search) {
         // Keep the choice for the search scope, independent of the words typed.
@@ -2050,7 +2066,7 @@ std::shared_ptr<App::EmbyKeptList> App::embyKeepList() {
     kept->serial = embyRequestSerial_;
     kept->arrangement = embyListArrangement_;
     kept->narrowsFavourites = embyListsFavoritesOnly();
-    kept->narrowsPlayed = embyBrowser_.unplayed && embyPageAcceptsFilters();
+    kept->narrowsPlayed = (embyBrowser_.unplayed || embyListsInProgress()) && embyPageAcceptsFilters();
     kept->upTo = embyListUpTo_;
     kept->items = std::move(embyItems_);
     embyItems_.clear();
@@ -2451,11 +2467,12 @@ void App::embyLoadMoreNearEnd() {
     // scrollbar can mark it without the list being scrolled to it.
     const auto playedFromHereStillToCome = [&] {
         const auto& shown = embyPages_.back();
-        // Narrowed -- Unplayed, the favorites alone, a filter -- the list
-        // can lack the video for good: watched since it was taken,
-        // unmarked, never matching. Chased, the list would be fetched to
-        // its end for it.
-        if ((embyBrowser_.unplayed && embyPageAcceptsFilters()) || embyListsFavoritesOnly() || embyListsExternalOnly() ||
+        // Narrowed -- Unplayed, In progress, the favorites alone, a filter
+        // -- the list can lack the video for good: watched since it was
+        // taken, unmarked, never matching. Chased, the list would be
+        // fetched to its end for it.
+        if ((embyBrowser_.unplayed && embyPageAcceptsFilters()) || embyListsInProgress() ||
+            embyListsFavoritesOnly() || embyListsExternalOnly() ||
             (embyPageTakesFilter() && shown.filter.any())) {
             return false;
         }
@@ -2704,6 +2721,7 @@ void App::embySearchArrived(std::uint64_t serial, const std::shared_ptr<EmbySear
         embyNoteError_ = true;
     } else {
         embyNote_ = !embyItems_.empty()  ? L"Matches the start of a word in a title."
+                  : embyListsInProgress() ? L"No title in progress starts a word with that."
                   : embyListsFavoritesOnly() ? L"No favorite's title starts a word with that."
                                            : L"No title starts a word with that.";
         embyNoteError_ = false;
@@ -2888,7 +2906,8 @@ void App::embyListParsed(std::uint64_t serial, int startIndex, const EmbyClient:
     const bool favorites = !embyPages_.empty() && embyPages_.back().kind == EmbyPage::Kind::Favorites;
     if (embyItems_.empty()) {
         const bool narrowed = !embyPages_.empty() && embyPageTakesFilter() && embyPages_.back().filter.any();
-        embyNote_ = embyBrowser_.unplayed && embyPageAcceptsFilters() ? L"No unplayed videos match these filters."
+        embyNote_ = embyListsInProgress() ? L"No video here is in progress."
+                  : embyBrowser_.unplayed && embyPageAcceptsFilters() ? L"No unplayed videos match these filters."
                   : narrowed ? L"Nothing matches the filter."
                   : favorites ? L"No favorites yet. Right-click an item to add it."
                   : embyListsFavoritesOnly() ? L"No favorites here."
@@ -3018,8 +3037,9 @@ bool App::embyPageTakesExternal(const EmbyPage& page) const {
     case EmbyPage::Kind::Search: return !page.term.empty();
     case EmbyPage::Kind::Library:
         if (page.collectionType == "boxsets" || page.collectionType == "playlists") return false;
-        // Its favorites can be episodes; else it lists its series.
-        return page.collectionType != "tvshows" || embyPageFavorites(page);
+        // Its favorites can be episodes, and what is in progress is; else
+        // it lists its series.
+        return page.collectionType != "tvshows" || embyPageFavorites(page) || page.inProgress;
     default: return false;
     }
 }

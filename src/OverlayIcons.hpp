@@ -20,7 +20,7 @@ enum class DeckIcon {
     Fullscreen, Windowed, Repeat, Close, Folder, Hide,
     // The browser's: its keys, the marks of its entries, and the way it lists.
     Back, Up, Down, Search, Heart, Home, Refresh, Check, Plus, Rows, Grid, Thumbs, Picture,
-    Solo, Headphones, Sizing, More, Minus,
+    Solo, Headphones, Sizing, More, InProgress, Minus,
 };
 inline constexpr std::size_t kDeckIconCount = static_cast<std::size_t>(DeckIcon::Minus) + 1;
 // The square the paths are drawn on.
@@ -70,6 +70,9 @@ inline DeckIconParts deckIconParts(DeckIcon icon) {
     case DeckIcon::More:
         return {{{"M3 12a1.9 1.9 0 1 0 3.8 0 1.9 1.9 0 1 0-3.8 0ZM10.1 12a1.9 1.9 0 1 0 3.8 0 1.9 1.9 0 1 0-3.8 0Z"
                   "M17.2 12a1.9 1.9 0 1 0 3.8 0 1.9 1.9 0 1 0-3.8 0Z", 0}, {}}};
+    // A clock face half gone round.
+    case DeckIcon::InProgress:
+        return {{{"M12 7a5 5 0 0 1 0 10Z", 0}, {"M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0Z", 1.9F}}};
     case DeckIcon::Minus: return {{{"M5 12h14", 2.0F}, {}}};
     case DeckIcon::Hide: return {{{"M5 5l7 7-7 7m8-14 7 7-7 7", 1.9F}, {}}};
     case DeckIcon::Back: return {{{"M14.5 5l-7 7 7 7", 1.9F}, {}}};

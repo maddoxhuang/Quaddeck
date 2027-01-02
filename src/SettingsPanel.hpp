@@ -1712,7 +1712,13 @@ inline bool browserToolbar(const PanelRow& row) {
            row.id == SettingId::EmbyToolbar || row.id == SettingId::LocalToolbar);
 }
 
-inline constexpr int kPanelViewList = 8, kPanelViewTiles = 9;
+// The halves of View, numbered past the toolbar's own parts.
+inline constexpr int kPanelViewList = 9, kPanelViewTiles = 10;
+// The Emby toolbar's In progress: the part it is, and not where it stands
+// (browserToolbarLayout).
+inline constexpr std::size_t kEmbyInProgressPart = 7;
+// Narrower than this a browser toolbar's key shows its sign, not its word.
+inline constexpr float kBrowserSignBelow = 42.0F;
 
 // Where a row of the sheet in its frame stands: a browser's entries, its
 // tiles and a toolbar among them so; the toolbars over them, the heading and
@@ -2091,6 +2097,7 @@ inline std::optional<DeckIcon> compactEmbyTool(const PanelRow& row, std::size_t 
         (row.id != SettingId::EmbyNav && row.id != SettingId::EmbyToolbar)) return std::nullopt;
     const auto& label = row.options[part];
     if (label == L"Unplayed") return DeckIcon::Play;
+    if (label == L"In progress") return DeckIcon::InProgress;
     if (label == L"All videos") return DeckIcon::Library;
     return panelToolbarFace(label).sign;
 }
@@ -2146,7 +2153,13 @@ inline float browserToolbarLayout(const PanelRow& row, float x, float y, float w
     const float button = (slim ? 22.0F : 25.0F)*s;
     float used = 0.0F;
     float top = y + 2*s;
-    for (std::size_t i = 0; i < count; ++i) {
+    for (std::size_t place = 0; place < count; ++place) {
+        // In progress stands beside Unplayed, before the parts numbered
+        // ahead of it.
+        std::size_t i = place;
+        if (!local && count > kEmbyInProgressPart && place > 2 && place <= kEmbyInProgressPart) {
+            i = place == 3 ? kEmbyInProgressPart : place - 1;
+        }
         if (row.options[i].empty()) continue;
         float w = button;
         if (i == 0) w = (slim ? 48 : 60)*s;
@@ -2160,7 +2173,10 @@ inline float browserToolbarLayout(const PanelRow& row, float x, float y, float w
         used += w + 2*s;
     }
     if (geometry) {
-        const float end = std::max(0.0F, std::min(reserved, width - used));
+        // Beside the last key where it has room for a number, and else
+        // not shown at all.
+        float end = std::max(0.0F, std::min(reserved, width - used));
+        if (end < 20*s) end = 0.0F;
         geometry->value = {x + width - end, top, end, 26*s};
     }
     return top - y + (row.columnNames ? 59.0F : 33.0F)*s;

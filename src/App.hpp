@@ -862,6 +862,8 @@ private:
         // A library's page narrowed to a genre, a year, a tag, a studio:
         // the page's own, for as long as it is one of the pages open.
         emby::ListFilter filter;
+        // Only the videos watched part way: the page's own, as the filter is.
+        bool inProgress{};
         // Where the page was left when another was opened from it, and how
         // many entries its list held then: Back asks for as many, so the
         // place is there when the reply gives it back.
@@ -1150,6 +1152,10 @@ private:
     // Re-orders the list being played; the entry playing stays the one playing.
     void embyReorderPlaylist(const std::function<void(std::vector<emby::Item>&)>& order);
     void embyToggleUnplayed();
+    void embyToggleInProgress();
+    // Whether the list shown, or the one under an information page, is
+    // narrowed to the videos watched part way.
+    bool embyListsInProgress() const;
     // The toolbar's Filter: whether the page shown offers it, what its
     // button says, its drop-down, and a choice made there -- a value of
     // one kind (an empty one for any), or none of any kind.
@@ -1233,8 +1239,9 @@ private:
         // The arrangement it was asked in: a sort, a switch or a filter
         // changed since makes the page another list, which is asked for.
         std::string arrangement;
-        // It lists favorites alone, or the unplayed alone: a mark changed
-        // on one of its titles leaves it out of date, and it is dropped.
+        // It lists favorites alone, or the unplayed or those watched part
+        // way alone (narrowsPlayed): a mark changed on one of its titles
+        // leaves it out of date, and it is dropped.
         bool narrowsFavourites{};
         bool narrowsPlayed{};
         // How many of this client's changes on the server (a mark, a video
