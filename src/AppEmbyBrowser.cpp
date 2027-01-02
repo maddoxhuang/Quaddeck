@@ -3157,10 +3157,11 @@ void App::embyListParsed(std::uint64_t serial, int startIndex, const EmbyClient:
     const bool resume = !embyPages_.empty() && embyPages_.back().kind == EmbyPage::Kind::Resume;
     if (favorites || person || resume) embyResolveLibraries(embyItems_);
     // A pane playing from this page takes the reply as its list only on
-    // emby::adoptQueue's terms: no shorter, every entry it holds still there
-    // in its order (new ones may join), reordered only by the sort chosen
-    // for that pane. A reply that lacks a held entry -- Unplayed only, an
-    // item gone from the server -- leaves the list being played as it was.
+    // emby::adoptQueue's terms: every entry it holds still there in its
+    // order (new ones may join), but for the one playing that was taken out
+    // of the playlist, and reordered only by the sort chosen for that pane.
+    // A reply that lacks another held entry -- Unplayed only, an item gone
+    // from the server -- leaves the list being played as it was.
     embyAdoptPlaylist();
     // Back's place for the page it went to, which may no longer be the face
     // shown.

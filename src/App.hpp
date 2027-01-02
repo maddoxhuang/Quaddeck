@@ -1904,11 +1904,13 @@ private:
     // until the server's answer to a question asked after it has come.
     void embyListsChanged();
     bool embyListOutOfDate(std::uint64_t upTo) const { return upTo < embyServerChanges_; }
-    // The titles of a list Back showed, asked again by id, a batch at a
-    // time, where asking the list again would not keep its order (the
-    // server's random order, a search): their marks, how far they were
-    // watched and a series' count take what the server holds now, the list
-    // staying in its order. Asked again for another page, it stops.
+    // The titles of the list shown, asked again by id, a batch at a time,
+    // where asking the list again would not keep its order: one in the
+    // server's random order or a search that Back showed, and a search
+    // after a title was marked played. Their marks, how far, how often and
+    // when last they were watched and a series' count take what the server
+    // holds now, the list staying in its order. Asked again for another
+    // page, it stops.
     void embyAskHeldTitles();
     void embyAskNextHeldTitles();
     void embyHeldTitlesArrived(std::uint64_t serial, const EmbyClient::Response& response);
@@ -3249,8 +3251,9 @@ private:
         std::optional<std::vector<std::string>> before;
     };
     std::optional<EmbyUnansweredPlaylist> embyPlaylistUnanswered_;
-    // The name of one the list could not tell of, its box gone or renamed
-    // by then: said again before another of that name is made.
+    // The name of one the list could not tell of, its box gone, renamed or
+    // without the typing by then: said again before another of that name is
+    // made.
     std::optional<std::wstring> embyPlaylistDoubted_;
     // F5 > General: whether the item and pane menus offer to delete from the
     // server.
@@ -3359,7 +3362,7 @@ private:
     std::uint64_t embyServerChanges_{};
     std::uint64_t embyListUpTo_{};
     std::uint64_t embyListAskingUpTo_{};
-    // The titles of a list Back showed being asked again by id
+    // The titles of the list shown being asked again by id
     // (embyAskHeldTitles): for which page and account, the batches, the
     // next to send.
     struct EmbyHeldTitles {

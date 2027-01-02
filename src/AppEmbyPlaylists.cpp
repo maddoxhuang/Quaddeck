@@ -342,8 +342,9 @@ void App::embyPlaylistCreated(std::uint64_t account, const std::wstring& name, c
 // The playlists have been listed since a new one got no clear answer: one of
 // its name that was not there before is it, and its box goes; otherwise Enter
 // sends it again. Where what was there before is not known, or the list is
-// not whole, the viewer is told and decides: at once with the name still in
-// the box, and otherwise when it is next typed there.
+// not whole, the viewer is told and decides: at once in a box that has the
+// typing with the name still in it, and otherwise when the name is next
+// entered there.
 void App::embyPlaylistFoundMade() {
     if (!embyPlaylistUnanswered_) return;
     const auto sent = std::move(*embyPlaylistUnanswered_);
@@ -505,12 +506,24 @@ void App::embyPlaylistEntryRemoved(std::uint64_t account, const EmbyPlaylistChan
     // its way from before is dropped with it, out of sight too: what plays
     // on from the playlist would take it, with the entry taken out in it.
     // A list in the server's random order would be drawn anew, and waits to
-    // be asked for by hand.
+    // be asked for by hand; of a further page on its way only that page is
+    // asked for again, from where the list ends without the entry.
     const auto out = embyListOut();
-    if (embyListInServerRandom() && out == EmbyListOut::None) return;
+    if (embyListInServerRandom() && (out == EmbyListOut::None || out == EmbyListOut::More)) {
+        if (out == EmbyListOut::More) embyRequestPage(static_cast<int>(embyItems_.size()));
+        return;
+    }
     const bool quiet = out != EmbyListOut::First;
+    const auto overtaken = embyRequestSerial_;
     embyRequestPage(0, quiet, embyCurrentReturnTo());
     embyRefreshQuiet_ = quiet;
+    // A sort chosen while the change was on its way still reaches what
+    // plays from the playlist, with the answer now asked for.
+    for (auto& slot : embyPanes_) {
+        if (slot && slot->queueReorderSerial == overtaken && slot->queue.page == "playlist:" + change.playlistId) {
+            slot->queueReorderSerial = embyRequestSerial_;
+        }
+    }
 }
 
 }  // namespace quaddeck
