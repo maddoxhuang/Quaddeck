@@ -397,6 +397,10 @@ std::vector<PanelRow> App::buildSettingsTabRows(SettingsTab tab, int video) cons
                        std::move(languages), subtitleSettings_.language, true);
             rows.back().description = L"Auto: the languages Windows lists, those other than English first.";
         }
+        add.toggle(SettingId::SubtitleAfterSkipBack, -1, L"Show after skipping back", subtitleSettings_.afterSkipBack);
+        rows.back().description = L"Subtitles that are off show until the video is back where it was.";
+        rows.back().hint = L"After a step back of up to a minute, with the keys or a seek bar. "
+                           L"The Subtitles switch stays off.";
         add.slider(SettingId::SubtitleSize, -1, L"Size",
                    (subtitleSettings_.size - kSubtitleSizeMinimum) / (kSubtitleSizeMaximum - kSubtitleSizeMinimum),
                    std::to_wstring(static_cast<int>(std::lround(subtitleSettings_.size * 100.0F))) + L"%");
@@ -2120,6 +2124,13 @@ void App::activatePanelRow(const PanelRow& row, const PanelHit& hit, std::option
         break;
     case SettingId::SubtitleBackground:
         subtitleSettings_.background = !subtitleSettings_.background;
+        scheduleAppSettingsSave();
+        break;
+    case SettingId::SubtitleAfterSkipBack:
+        subtitleSettings_.afterSkipBack = !subtitleSettings_.afterSkipBack;
+        if (!subtitleSettings_.afterSkipBack) {
+            for (auto& back : skipBackSubtitles_) back.until = 0.0;
+        }
         scheduleAppSettingsSave();
         break;
     case SettingId::SubtitleTrack:

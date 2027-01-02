@@ -910,6 +910,7 @@ void App::forEachVideoArray(Visit&& visit) {
     visit(subtitleFiles_);
     visit(subtitleFilesFailed_);
     visit(subtitleCycleAnchor_);
+    visit(skipBackSubtitles_);
     visit(subtitleSerial_);
     visit(subtitleChosenByViewer_);
     visit(subtitleEmbeddedPending_);

@@ -2175,6 +2175,17 @@ private:
     void toggleSubtitles(int pane);
     // Whether a video's switch is on: its lines shown and one chosen.
     bool subtitlesSwitchedOn(int pane) const;
+    // F5 > Subtitles > Show after skipping back: `from` is where each video
+    // stood before the step. Nothing is switched, chosen, saved or reported.
+    void skipBack(double seconds);
+    PaneArray<double> currentSourceTimes() const;
+    void showSubtitlesSkippedBack(const PaneArray<double>& from);
+    void endSkipBackSubtitles();
+    // The subtitle chosen, or while none is, the one a step back borrowed;
+    // and whether a video's lines are drawn, switched on or not.
+    const SubtitleSelection& drawnSubtitle(std::size_t pane) const;
+    bool subtitlesDrawn(std::size_t pane) const;
+    void loadSubtitle(std::size_t pane, const SubtitleSelection& selection);
     void cycleSubtitle(std::size_t pane);
     // Positive shows the lines later. PotPlayer's `,` `.` and `/`.
     void nudgeSubtitleDelay(std::size_t pane, double seconds);
@@ -3336,6 +3347,14 @@ private:
     // What Alt+L last chose, so the next step goes on from it even when it
     // showed nothing; cleared by any other choice.
     PaneArray<SubtitleSelection> subtitleCycleAnchor_{};
+    // After a step back: the source time lines that are off are drawn until,
+    // 0 for not, and the one drawn while none is chosen, kept so that the
+    // next step need not read it again.
+    struct SkipBackSubtitles {
+        double until{};
+        SubtitleSelection borrowed;
+    };
+    PaneArray<SkipBackSubtitles> skipBackSubtitles_{};
     // The entries of the Subtitles menu that is open, the pane they are of
     // and that pane's video then (its subtitleSerial_): a command names an
     // entry by its place, and what a pane offers -- or the video it plays --

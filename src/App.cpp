@@ -1079,6 +1079,8 @@ void App::tick() {
             (sourceLoopEnabled_[index] ||
              (activeSeekMode() == SeekMode::Independent && paneTiming(index).autoRepeat)));
     }
+    // Before what follows an end, which may start a video over.
+    endSkipBackSubtitles();
     // Emby sources own their EOF and queue independently. A shortest source
     // may finish or resolve its successor while every other pane keeps moving.
     finishEmbyPanes();
@@ -1125,6 +1127,7 @@ void App::tick() {
     const double masterLoopEnd = loopEnd(masterLoopA_, masterLoopB_, duration_);
     if (playing && masterLoopRuns() && position >= masterLoopEnd) {
         seekAbsolute(loopedTime(position, masterLoopA_, masterLoopEnd, true));
+        for (auto& back : skipBackSubtitles_) back.until = 0.0;
         position = clock_.position();
         positionSampled = std::chrono::steady_clock::now();
         playing = clock_.isPlaying();

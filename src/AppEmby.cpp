@@ -510,6 +510,7 @@ void App::resetPaneMediaState(std::size_t pane, bool sameMedia) {
         audioTrackChoices_[pane] = -1;
     }
     subtitleCycleAnchor_[pane] = {};
+    skipBackSubtitles_[pane] = {};
     subtitleEmbeddedPending_[pane] = false;
     // New media retires the serial. The same video opened again keeps it;
     // its libass is made again all the same, as it counts the events of the
@@ -692,7 +693,7 @@ std::optional<std::size_t> App::embySubtitleWanted(std::uint64_t serial, int str
     const auto found = embyPaneWithSerial(serial);
     if (!found || embyPanes_[*found]->subtitleStream != streamIndex) return std::nullopt;
     const SubtitleSelection asked{SubtitleKind::EmbyStream, streamIndex, {}};
-    if (!(subtitleSelection_[*found] == asked)) return std::nullopt;
+    if (!(drawnSubtitle(*found) == asked)) return std::nullopt;
     return found;
 }
 
@@ -734,6 +735,8 @@ void App::embySubtitleRead(std::size_t pane, int streamIndex, bool ass, Subtitle
     }
     if (!read.track) {
         embyPanes_[pane]->subtitleFailed = read.result;
+        // Borrowed by a step back: nobody chose it, so nothing is said.
+        if (subtitleSelection_[pane].kind == SubtitleKind::None) return;
         showNotice(read.result == SubtitleRead::TooLarge ? std::wstring(L"The subtitle stream is too large (over 16 MiB)")
                    : read.result == SubtitleRead::Unreadable ? L"Subtitles unavailable: " + utf8ToWideText(error)
                                                              : L"The subtitle stream has no lines");

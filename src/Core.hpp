@@ -146,8 +146,32 @@ struct SubtitleSettings {
     float size{1.0F};
     float position{};
     bool background{};
+    // Lines that are off drawn for a moment after a step back. Saved on a
+    // line of its own after the style, not on the `subtitles` line.
+    bool afterSkipBack{true};
     friend bool operator==(const SubtitleSettings&, const SubtitleSettings&) = default;
 };
+
+// A step back shows subtitles that are off until the video is past where it
+// was. Further back than this is a move to another scene.
+inline constexpr double kSkipBackMost = 60.0;
+inline constexpr double kSkipBackTail = 3.0;
+
+// The source time the lines are drawn until after a move from `from` to `to`,
+// `until` being what an earlier step left (0 none). Steps in a row count from
+// where the first was made.
+inline double skipBackSubtitlesUntil(double until, double from, double to) {
+    if (!(from - to > 0.05)) return until;
+    const double origin = std::max(from, until - kSkipBackTail);
+    if (origin - to <= kSkipBackMost) return origin + kSkipBackTail;
+    return from - to <= kSkipBackMost ? from + kSkipBackTail : 0.0;
+}
+
+// Past it, or taken much further back some other way; twice the step leaves
+// room for a keyframe before the time asked for.
+inline bool skipBackSubtitlesOver(double until, double at) {
+    return at >= until || until - at > 2.0 * kSkipBackMost;
+}
 
 inline constexpr float kSubtitleSizeMinimum = 0.5F;
 inline constexpr float kSubtitleSizeMaximum = 2.5F;

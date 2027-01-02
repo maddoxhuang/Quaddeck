@@ -128,8 +128,9 @@ void App::refreshSubtitleBrowser() {
                 std::chrono::steady_clock::now() - began).count();
             browser.readAt = now + kSubtitleReadMs + kSubtitleReadShare * static_cast<ULONGLONG>(took);
         }
-    } else if (browser.track != subtitles_[index]) {
-        browser.track = subtitles_[index];
+    } else if (const auto track = selection.kind == SubtitleKind::None ? nullptr : subtitles_[index];
+               browser.track != track) {  // a borrowed one is not the video's choice
+        browser.track = track;
         replaceList(browser.track ? subtitleListOf(browser.track->cues) : SubtitleList{});
     }
 

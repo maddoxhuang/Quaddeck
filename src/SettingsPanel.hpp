@@ -144,6 +144,7 @@ enum class SettingId {
     SubtitleSize,
     SubtitlePosition,
     SubtitleBackground,
+    SubtitleAfterSkipBack,
     SubtitleTrack,
     SubtitleDelay,
     EmbyDetailAction,

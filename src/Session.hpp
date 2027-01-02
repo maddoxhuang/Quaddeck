@@ -382,6 +382,7 @@ inline bool writeAppSettings(std::wostream& output, const AppSettings& state) {
         if (entry.sort.sort < kFolderSortKeysIn34) continue;
         output << L"foldersortkey " << utf8ToWideText(entry.key) << L' ' << entry.sort.sort << L'\n';
     }
+    if (!subtitles.afterSkipBack) output << L"subtitleskipback 0\n";
     return output.good();
 }
 
@@ -698,6 +699,10 @@ inline bool readAppSettings(std::wistream& input, AppSettings& state) {
                 for (auto& entry : state.folderSorts.entries) {
                     if (entry.key == folder) entry.sort.sort = sort;
                 }
+            } else if (key == L"subtitleskipback") {
+                bool on{};
+                if (!(fields >> on) || !(fields >> std::ws).eof()) continue;
+                state.subtitles.afterSkipBack = on;
             }
         }
     }

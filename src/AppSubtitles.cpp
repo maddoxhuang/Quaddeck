@@ -363,9 +363,15 @@ void App::selectSubtitle(std::size_t pane, const SubtitleSelection& selection, b
         setSubtitlesShownFor(subtitleSettings_, pane, true);
         scheduleAppSettingsSave();
     }
-    subtitles_[pane].reset();
     subtitleSelection_[pane] = selection;
     subtitleCycleAnchor_[pane] = {};
+    skipBackSubtitles_[pane] = {};
+    loadSubtitle(pane, selection);
+}
+
+// Has the lines of a subtitle read, for a choice or for a step back.
+void App::loadSubtitle(std::size_t pane, const SubtitleSelection& selection) {
+    subtitles_[pane].reset();
     if (embyPanes_[pane]) embyPanes_[pane]->subtitleStream = -1;
     switch (selection.kind) {
     case SubtitleKind::EmbyStream:
@@ -600,8 +606,14 @@ void App::loadSubtitleFile(std::size_t pane, const std::filesystem::path& file) 
             noteSubtitleRead(*found, file, read.result);
             // Another choice made while the file was being read stands.
             const SubtitleSelection asked{SubtitleKind::File, -1, file};
-            if (!(subtitleSelection_[*found] == asked)) return;
+            if (!(drawnSubtitle(*found) == asked)) return;
             if (!read.track) {
+                if (subtitleSelection_[*found].kind == SubtitleKind::None) {
+                    // Borrowed by a step back: nobody chose it, so nothing is
+                    // said. The next step passes this file over.
+                    skipBackSubtitles_[*found] = {};
+                    return;
+                }
                 subtitleSelection_[*found] = {};
                 showNotice(subtitleReadNotice(read.result, file));
                 // Chosen by the player, not the viewer: the next best takes
@@ -710,6 +722,7 @@ void App::toggleSubtitlesShown(std::size_t pane) {
     if (pane >= kMaxPanes) return;
     const bool shown = !subtitlesShownFor(subtitleSettings_, pane);
     setSubtitlesShownFor(subtitleSettings_, pane, shown);
+    skipBackSubtitles_[pane].until = 0.0;  // the switch has the last word
     showNotice(subtitleNoticeName(pane) + (shown ? L" shown" : L" hidden"));
     scheduleAppSettingsSave();
 }
@@ -718,6 +731,65 @@ bool App::subtitlesSwitchedOn(int pane) const {
     if (pane < 0 || pane >= static_cast<int>(kMaxPanes)) return false;
     const auto index = static_cast<std::size_t>(pane);
     return subtitlesShownFor(subtitleSettings_, index) && subtitleSelection_[index].kind != SubtitleKind::None;
+}
+
+const App::SubtitleSelection& App::drawnSubtitle(std::size_t pane) const {
+    const auto& chosen = subtitleSelection_[pane];
+    return chosen.kind != SubtitleKind::None ? chosen : skipBackSubtitles_[pane].borrowed;
+}
+
+bool App::subtitlesDrawn(std::size_t pane) const {
+    return subtitlesSwitchedOn(static_cast<int>(pane)) || skipBackSubtitles_[pane].until > 0.0;
+}
+
+PaneArray<double> App::currentSourceTimes() const {
+    PaneArray<double> times{};
+    for (std::size_t pane = 0; pane < sources_.size(); ++pane) times[pane] = currentSourceTime(pane);
+    return times;
+}
+
+void App::skipBack(double seconds) {
+    const auto from = currentSourceTimes();
+    seekRelative(-seconds);
+    showSubtitlesSkippedBack(from);
+}
+
+// Each video by its own time, so whichever the step moved -- all of them, one
+// with its own timeline, one paused alone -- and no other.
+void App::showSubtitlesSkippedBack(const PaneArray<double>& from) {
+    if (!subtitleSettings_.afterSkipBack) return;
+    for (std::size_t pane = 0; pane < sources_.size(); ++pane) {
+        const auto& source = sources_[pane];
+        if (!source || !source->ready() || !(source->duration() > 0.0) ||
+            subtitlesSwitchedOn(static_cast<int>(pane))) {
+            continue;
+        }
+        auto& back = skipBackSubtitles_[pane];
+        back.until = std::min(skipBackSubtitlesUntil(back.until, from[pane], currentSourceTime(pane)),
+                              source->duration());
+        if (!(back.until > 0.0) || drawnSubtitle(pane).kind != SubtitleKind::None) continue;
+        // None chosen: the one the switch would choose, without choosing it.
+        const auto options = subtitleOptions(pane);
+        const int best = preferredSubtitle(pane, options, -1);
+        if (best < 0) {
+            back.until = 0.0;
+            continue;
+        }
+        back.borrowed = options[static_cast<std::size_t>(best)].what;
+        loadSubtitle(pane, back.borrowed);
+    }
+}
+
+void App::endSkipBackSubtitles() {
+    for (std::size_t pane = 0; pane < sources_.size(); ++pane) {
+        double& until = skipBackSubtitles_[pane].until;
+        if (!(until > 0.0) || !sources_[pane]) continue;
+        const double at = currentSourceTime(pane);
+        // Back by its own loop or repeat, as tick() tells it: every seek
+        // moves lastVideoMappedTimes_ along.
+        const bool wrapped = lastVideoMappedTimes_[pane] >= 0.0 && at + 0.020 < lastVideoMappedTimes_[pane];
+        if (wrapped || skipBackSubtitlesOver(until, at)) until = 0.0;
+    }
 }
 
 void App::toggleSubtitles(int target) {
@@ -860,7 +932,7 @@ PlainSubtitleStyle App::plainSubtitleStyle() const {
 
 bool App::syncAssSubtitles(std::size_t pane) {
     if (pane >= sources_.size() || !sources_[pane]) return false;
-    const SubtitleSelection& selection = subtitleSelection_[pane];
+    const SubtitleSelection& selection = drawnSubtitle(pane);
     if (selection.kind == SubtitleKind::None) return false;
     AssPane& state = assPanes_[pane];
     // One libass per video: the fonts a video brought are not another's.

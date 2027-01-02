@@ -86,9 +86,9 @@ void App::runKeyAction(KeyAction action) {
             resumeSubtitleFollow();
         }
         break;
-    case KeyAction::SeekBack: seekRelative(-5.0); break;
+    case KeyAction::SeekBack: skipBack(5.0); break;
     case KeyAction::SeekForward: seekRelative(5.0); break;
-    case KeyAction::SeekBackLong: seekRelative(-30.0); break;
+    case KeyAction::SeekBackLong: skipBack(30.0); break;
     case KeyAction::SeekForwardLong: seekRelative(30.0); break;
     case KeyAction::ResetOffsets: resetAllOffsets(); break;
     case KeyAction::LoopA:

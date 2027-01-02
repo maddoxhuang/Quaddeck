@@ -1355,11 +1355,12 @@ void App::buildOverlayScene() {
                 out.progressLine = {progressLineRect(overlayRect(out.cell), look.thickness), out.position01,
                                     look.alpha, out.position, out.railLoop};
             }
-            if (subtitlesShownFor(subtitleSettings_, pane) && isActive) {
+            if (subtitlesDrawn(pane) && isActive) {
+                const SubtitleSelection& drawnNow = drawnSubtitle(pane);
                 const double at = shown - subtitleDelay_[pane];
                 bool drawn = false;
-                if (subtitleSelection_[pane].kind == SubtitleKind::Embedded &&
-                    sources_[pane]->subtitleStreamIsPictures(subtitleSelection_[pane].stream)) {
+                if (drawnNow.kind == SubtitleKind::Embedded &&
+                    sources_[pane]->subtitleStreamIsPictures(drawnNow.stream)) {
                     // A stream of pictures: what it painted, where it
                     // painted it; there is no line of text to fall back on.
                     out.subtitleImage = renderPictureSubtitles(pane, at);
@@ -1391,7 +1392,7 @@ void App::buildOverlayScene() {
                     // asked of the source, which is still reading it;
                     // anything else was parsed whole.
                     SubtitleLines lines;
-                    if (subtitleSelection_[pane].kind == SubtitleKind::Embedded) {
+                    if (drawnNow.kind == SubtitleKind::Embedded) {
                         lines = sources_[pane]->subtitleLinesAt(at);
                     } else if (subtitles_[pane]) {
                         lines = subtitleLinesAt(*subtitles_[pane], at);
@@ -2506,6 +2507,7 @@ void App::endControlDrag(bool commit) {
         return;
     }
     if (!commit) return;
+    const auto from = currentSourceTimes();
     switch (kind) {
     case ControlDrag::MasterSeek:
         if (!bottomTimelineVisible()) break;
@@ -2562,6 +2564,7 @@ void App::endControlDrag(bool commit) {
     default:
         break;
     }
+    if (kind == ControlDrag::MasterSeek || kind == ControlDrag::PaneSeek) showSubtitlesSkippedBack(from);
     updateTitle();
 }
 
