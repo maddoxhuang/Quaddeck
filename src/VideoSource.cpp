@@ -2843,7 +2843,7 @@ void VideoSource::audioWorkerMain() {
         if (slice.count == 0) return ReceiveResult::NeedInput;
         chunk.samples.resize(static_cast<std::size_t>(slice.skip + slice.count) * outputChannels);
         chunk.samples.erase(chunk.samples.begin(),
-                            chunk.samples.begin() + slice.skip * outputChannels);
+                            chunk.samples.begin() + static_cast<std::ptrdiff_t>(slice.skip) * outputChannels);
         std::int64_t firstSample = slice.firstSample;
         if (!generationStarted && firstSample - firstDue > kLeadingSilenceTolerance) {
             // The sound begins later than it is due: a stream that starts
@@ -3095,6 +3095,15 @@ void VideoSource::audioWorkerMain() {
             if (frame->sample_rate <= 0) {
                 av_frame_unref(frame);
                 failGeneration("Audio frame has no valid sample rate");
+                return ReceiveResult::Failed;
+            }
+            if (audioFrameTooLong(frame->nb_samples, frame->sample_rate)) {
+                // Before anything counts it at 48 kHz: the buffer it is
+                // converted into and the resampler's compensation do in int.
+                const std::string length = std::to_string(frame->nb_samples) + " samples at " +
+                                           std::to_string(frame->sample_rate) + " Hz";
+                av_frame_unref(frame);
+                failGeneration("Audio frame is too long (" + length + ")");
                 return ReceiveResult::Failed;
             }
             if (swr && (frame->sample_rate != swrRate || frame->format != swrFormat ||

@@ -8,6 +8,17 @@
 
 namespace quaddeck {
 
+// The longest decoded frame of sound that is played. A file may declare any
+// rate down to 1 Hz and put any number of samples in a frame, and what the
+// frame comes to at 48 kHz is counted in int from the resampler on. Real
+// frames last seconds at the most (a FLAC block 8 s at 8 kHz). A minute also
+// bounds what the voice's queue of 24 buffers holds: about half a gigabyte
+// in stereo.
+constexpr std::int64_t kMaxAudioFrameSeconds = 60;
+constexpr bool audioFrameTooLong(int samples, int rate) noexcept {
+    return samples > kMaxAudioFrameSeconds * rate;
+}
+
 // Resampler output is a continuous sequence of sample frames. Timestamp
 // quantization must not create gaps between buffers, and an empty conversion
 // must not consume the seek gate. All positions here are in output samples.
