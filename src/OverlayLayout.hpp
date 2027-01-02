@@ -1490,16 +1490,17 @@ enum class OverlayHitKind {
     None, Video, BarItem, PanePill, PaneChip, PaneVolume, PaneTimeline, CaptionItem, EmptyEmby, EmptyOpen,
     // A strip's time, which a click turns to the time left and back.
     PaneTime,
-    // A pane's Skip button, over its picture while there is an opening or
-    // credits to skip.
+    // A pane's Skip button, over its picture while there is an opening,
+    // credits or a commercial break to skip.
     PaneSkip
 };
 
-// One stable Skip button above the shared rail, including when it fades.
-inline OverlayRect skipButtonRect(const OverlayRect& area, float scale, bool credits) {
+// One stable Skip button above the shared rail, including when it fades;
+// `designWidth` is what its words take, in DIPs.
+inline OverlayRect skipButtonRect(const OverlayRect& area, float scale, float designWidth) {
     const float margin = 14 * scale;
     const float height = 36 * scale;
-    const float width = (credits ? 164 : 150) * scale;
+    const float width = designWidth * scale;
     if (scale <= 0 || area.width < width + 2*margin || area.height < height) return {};
     const float below = std::min(margin, std::floor((area.height - height) * 0.5F));
     return {area.right() - margin - width, area.bottom() - below - height, width, height};

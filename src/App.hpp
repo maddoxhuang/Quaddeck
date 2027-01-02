@@ -944,7 +944,8 @@ private:
         // on its rail and the menu's Chapters. From the item's reply, then
         // the version played where the server names that one's own.
         std::vector<emby::Chapter> chapters;
-        // Where its opening and its credits are, from the same replies.
+        // Its opening, its credits and its commercial breaks, from the same
+        // replies.
         std::vector<emby::SkipRange> skip;
         std::vector<emby::MediaStream> streams;
         // Those of before the same video was opened again, until the new
@@ -2529,9 +2530,10 @@ private:
     // The pane menu's Chapters: each with its time, the one playing marked.
     // False, and nothing appended, for a pane without chapters.
     bool appendChapterMenu(PanelMenu& menu, std::size_t pane);
-    // What a pane's video offers to skip where it plays now -- its opening
-    // or its credits, as its server marks them. Nothing for a video not
-    // from Emby, one still opening, waiting, or held at its end.
+    // What a pane's video offers to skip where it plays now -- its opening,
+    // its credits or a commercial break, as its server marks them. Nothing
+    // for a video not from Emby, one still opening, waiting, or held at its
+    // end.
     emby::SkipRange paneSkipRange(std::size_t pane) const;
     emby::SkipOffer paneSkipOffer(std::size_t pane) const { return paneSkipRange(pane).kind; }
     // The Skip button: to where that ends, as a drag of the video's rail;

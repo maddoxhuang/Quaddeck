@@ -82,9 +82,10 @@ struct Person {
 };
 
 // A point in a video the server names (ChapterInfo): a chapter, or, by its
-// MarkerType, where the opening or the credits begin or end -- "Chapter",
-// "IntroStart", "IntroEnd", "CreditsStart", "CreditsEnd", and others a later
-// server may add, which are kept as they came.
+// MarkerType, where the opening, the credits or a commercial break begins or
+// ends -- "Chapter", "IntroStart", "IntroEnd", "CreditsStart", "CreditsEnd",
+// "CommercialsStart", "CommercialsEnd", and others a later server may add,
+// which are kept as they came.
 struct Chapter {
     std::int64_t startTicks{};
     std::string name, marker;
@@ -333,11 +334,12 @@ inline std::string chapterTitle(const Chapter& chapter, std::size_t index) {
 }
 
 // What a stretch of a video that can be skipped is.
-enum class SkipOffer { None, Intro, Credits };
+enum class SkipOffer { None, Intro, Credits, Commercials };
 
-// A stretch its server marks among a video's chapters: its opening, or its
-// credits, which may come in parts with a scene between them. One with no
-// end of its own (-1) runs to the end of the video.
+// A stretch its server marks among a video's chapters: its opening, its
+// credits, which may come in parts with a scene between them, or a
+// commercial break, of which there may be several. One with no end of its
+// own (-1) runs to the end of the video.
 struct SkipRange {
     SkipOffer kind{SkipOffer::None};
     std::int64_t startTicks{}, endTicks{-1};
@@ -347,15 +349,17 @@ struct SkipRange {
 // From a video's chapters in the order of their starts: each marker that
 // begins a stretch inside the video, to the first after it that ends its
 // kind. Where its kind begins again before that no end is marked for it: an
-// opening then runs to whatever comes next, and the credits from where they
-// last begin to the end of the video.
+// opening then runs to whatever comes next, the credits from where they last
+// begin to the end of the video, and a break is left out -- a skip may not
+// pass over the programme.
 inline std::vector<SkipRange> skipMarks(const std::vector<Chapter>& all, std::int64_t runTimeTicks = 0) {
     struct Pair {
         std::string_view start, end;
         SkipOffer kind;
     };
     static constexpr std::array kPairs{Pair{"IntroStart", "IntroEnd", SkipOffer::Intro},
-                                       Pair{"CreditsStart", "CreditsEnd", SkipOffer::Credits}};
+                                       Pair{"CreditsStart", "CreditsEnd", SkipOffer::Credits},
+                                       Pair{"CommercialsStart", "CommercialsEnd", SkipOffer::Commercials}};
     const auto inside = [&](std::int64_t ticks) { return ticks >= 0 && (runTimeTicks <= 0 || ticks < runTimeTicks); };
     std::vector<SkipRange> ranges;
     for (std::size_t i = 0; i < all.size(); ++i) {
@@ -372,6 +376,7 @@ inline std::vector<SkipRange> skipMarks(const std::vector<Chapter>& all, std::in
         }
         if (again >= 0 && again < end) end = -1;
         if (end < 0) {
+            if (pair->kind == SkipOffer::Commercials) continue;
             if (pair->kind == SkipOffer::Credits && (again >= 0 || entry.startTicks == 0)) continue;
             if (pair->kind == SkipOffer::Intro) {
                 if (i + 1 >= all.size() || all[i + 1].startTicks <= entry.startTicks) continue;
@@ -385,7 +390,7 @@ inline std::vector<SkipRange> skipMarks(const std::vector<Chapter>& all, std::in
 
 // What there is to skip at a time of the video, until two seconds before it
 // ends -- by then the skip would save nothing; of two that overlap the one
-// begun last. Kind None for nothing. One with no more than that left of the
+// begun last, as a break among the credits. Kind None for nothing. One with no more than that left of the
 // video after it ends with the video: its end is then -1.
 inline SkipRange skipRangeAt(const std::vector<SkipRange>& ranges, std::int64_t ticks,
                              std::int64_t runTimeTicks = 0) {

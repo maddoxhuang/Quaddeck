@@ -37,6 +37,25 @@ constexpr float kPanelSlideMs = 200.0F;
 constexpr float kPanelMenuFadeMs = 110.0F;
 constexpr float kPanelMenuSlide = 6.0F;
 
+// The Skip button for what it skips: its words, its width with them, and
+// what goes before a video's name in its menu where the videos offer
+// different things. None is the button for several that do.
+struct SkipWords {
+    const wchar_t* caption;
+    const wchar_t* prefix;
+    float width;
+};
+
+SkipWords skipWords(emby::SkipOffer offer) {
+    switch (offer) {
+    case emby::SkipOffer::Intro: return {L"Skip intro", L"Intro / ", 150.0F};
+    case emby::SkipOffer::Credits: return {L"Skip credits", L"Credits / ", 164.0F};
+    case emby::SkipOffer::Commercials: return {L"Skip commercials", L"Commercials / ", 198.0F};
+    case emby::SkipOffer::None: break;
+    }
+    return {L"Skip", L"", 164.0F};
+}
+
 // The pointer is on the top row of its monitor, as far up as a pointer
 // pushed out of the way goes.
 bool pointerAtScreenTop(POINT cursor) {
@@ -1483,22 +1502,26 @@ void App::buildOverlayScene() {
     if (!fullEmby_ && !settingsOpen_ && settingsAlpha_ <= 0.0F && !syncPanel_) {
         int first = -1;
         int count = 0;
-        bool intro = false, credits = false;
+        auto kind = emby::SkipOffer::None;
+        bool mixed = false;
         for (std::size_t i = 0; i < kMaxPanes; ++i) {
             const auto offer = paneSkipOffer(i);
             if (offer == emby::SkipOffer::None || !scene.panes[i].active || !overlayRect(scene.panes[i].cell).visible()) continue;
-            if (first < 0) first = static_cast<int>(i);
-            if (offer == emby::SkipOffer::Intro) intro = true;
-            else credits = true;
+            if (first < 0) {
+                first = static_cast<int>(i);
+                kind = offer;
+            }
+            mixed |= offer != kind;
             ++count;
         }
         if (first >= 0) {
             const auto i = static_cast<std::size_t>(first);
             auto& item = scene.panes[i];
             const float bottom = barLayout_.row.visible() ? barLayout_.row.y : scene.height;
-            item.skip = skipButtonRect({0, captionInset(), scene.width, bottom - captionInset()}, uiScale_, credits);
+            const SkipWords words = skipWords(mixed ? emby::SkipOffer::None : kind);
+            item.skip = skipButtonRect({0, captionInset(), scene.width, bottom - captionInset()}, uiScale_, words.width);
             item.skipCount = count;
-            item.skipText = intro && credits ? L"Skip" : intro ? L"Skip intro" : L"Skip credits";
+            item.skipText = words.caption;
             item.skipHot = hotSkipPane_ == first;
             item.skipPressed = pressedSkipPane_ == first;
             paneSkipRects_[i] = item.skip;
@@ -1847,7 +1870,7 @@ void App::activatePaneSkip(std::size_t pane) {
     // What there is to skip now, not when the button was drawn.
     const auto range = paneSkipRange(pane);
     if (range.endTicks >= 0) {
-        // On with what comes after it: the episode, or the scene after the
+        // On with what comes after it: the programme, or the scene after the
         // credits.
         seekFromSourceBar(pane, emby::secondsFromTicks(range.endTicks));
     } else if (range.kind != emby::SkipOffer::None) {
@@ -2570,7 +2593,7 @@ void App::chooseVideoTarget(bool skipping) {
     }
     if (mixedOffers) {
         for (std::size_t i = 0; i < count; ++i) {
-            menu.items[i].label.insert(0, offers[i] == emby::SkipOffer::Intro ? L"Intro / " : L"Credits / ");
+            menu.items[i].label.insert(0, skipWords(offers[i]).prefix);
         }
     }
     menu.items.front().quickWidth = 244.0F;
