@@ -1821,7 +1821,7 @@ void App::choosePanelMenuItem(int index, std::size_t depth) {
     const unsigned command = item.command;
     const auto& layout = panelMenu_->layoutAt(depth);
     const POINT pointer = panelMenu_->pointer;
-    ChosenMenuLine chosen{layout.scroll, depth > 0, std::nullopt};
+    ChosenMenuLine chosen{panelMenu_->layout.scroll, layout.scroll, depth > 0, std::nullopt};
     if (layout.items[static_cast<std::size_t>(index)].contains(static_cast<float>(pointer.x),
                                                                 static_cast<float>(pointer.y))) {
         chosen.pointer = pointer;

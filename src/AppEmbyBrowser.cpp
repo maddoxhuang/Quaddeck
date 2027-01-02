@@ -855,15 +855,17 @@ bool App::embyPageAcceptsFlat() const {
     return emby::listTakesFlat(embyListPage(page));
 }
 
-bool App::embyPageAcceptsFilters() const {
-    if (embyDetails_) return false;
-    if (embyPages_.empty()) return false;
-    const auto kind = embyPages_.back().kind;
+bool App::embyPageTakesSort(const EmbyPage& page) {
+    const auto kind = page.kind;
     // Paging a show's seasons/episodes must not apply the unrelated
     // library's saved sort, Unplayed or Flatten choices to its hierarchy.
     return kind == EmbyPage::Kind::Library || kind == EmbyPage::Kind::Folder ||
            kind == EmbyPage::Kind::Playlist || kind == EmbyPage::Kind::Search ||
            kind == EmbyPage::Kind::Favorites || kind == EmbyPage::Kind::Person;
+}
+
+bool App::embyPageAcceptsFilters() const {
+    return !embyDetails_ && !embyPages_.empty() && embyPageTakesSort(embyPages_.back());
 }
 
 bool App::embyListInServerRandom() const {
@@ -1371,11 +1373,12 @@ void App::embySetSort(int sort) {
     if (ownFolderSorts_ && !embyPages_.empty()) {
         recordFolderSort(folderSorts_, embyPageSortKey(embyPages_.back()), next);
     }
-    if (embyPages_.size() <= 1 || embyPages_.back().kind == EmbyPage::Kind::Resume) {
-        // The home page is in no sort, nor is all of Continue watching:
-        // nothing is asked for them, but what the information page closed
-        // over them dropped -- the libraries, Continue watching and the
-        // shelves -- goes on.
+    if (embyPages_.size() <= 1 || !embyPageTakesSort(embyPages_.back())) {
+        // The home page is in no sort, nor are all of Continue watching, a
+        // show's seasons and a season's episodes: nothing is asked for
+        // them, but what the information page closed over them dropped --
+        // the libraries, Continue watching and the shelves, the list --
+        // goes on.
         if (closedDetails) embyResumeList();
         return;
     }
@@ -1697,10 +1700,12 @@ void App::sortListBy(int sort) {
     orderLocalList();
     std::wstring notice = std::wstring(L"Sort: ") + emby::sortKeyName(key);
     if (key != emby::SortKey::Random) notice += embyBrowser_.descending ? L", descending" : L", ascending";
-    // The one list on show that stays as it is.
-    if (browserOpen && source == BrowserSource::Emby && !embyPages_.empty() &&
-        embyPages_.back().kind == EmbyPage::Kind::Resume) {
-        notice += L"  (Continue watching keeps its own order)";
+    // The lists that stay as they are, where one is on show.
+    if (browserOpen && source == BrowserSource::Emby && !embyPages_.empty()) {
+        const auto kind = embyPages_.back().kind;
+        if (kind == EmbyPage::Kind::Resume) notice += L"  (Continue watching keeps its own order)";
+        else if (kind == EmbyPage::Kind::Series) notice += L"  (Seasons keep their own order)";
+        else if (kind == EmbyPage::Kind::Season) notice += L"  (Episodes keep their own order)";
     }
     showNotice(notice);
     scheduleAppSettingsSave();
@@ -3732,7 +3737,10 @@ void App::showEmbyItemMenu(POINT local) {
             embyHideFromResume(item.id, utf8ToWideText(emby::displayTitle(item)));
         }
         if (command == CmdEmbyNewPlaylist) embyBeginNewPlaylist(item.id, utf8ToWideText(emby::displayTitle(item)));
-        if (playlists && command >= CmdEmbyPlaylistFirst && command - CmdEmbyPlaylistFirst < playlists->size()) {
+        // The account can have more than the menu lists, and the commands
+        // after the last are other lines'.
+        if (playlists && command >= CmdEmbyPlaylistFirst && command <= CmdEmbyPlaylistLast &&
+            command - CmdEmbyPlaylistFirst < playlists->size()) {
             const auto& chosen = (*playlists)[command - CmdEmbyPlaylistFirst];
             embyAddToPlaylist({chosen.id, chosen.name, item.id, utf8ToWideText(emby::displayTitle(item)), {}});
         }

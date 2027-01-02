@@ -246,7 +246,10 @@ void App::showContextMenu(int pane, WindowMenuAnchor anchor) {
                        // One step is seldom enough: the zoom's own row is left
                        // open for the next.
                        if (command == CmdZoomIn || command == CmdZoomOut) {
-                           if (const auto current = paneOfVideo(snapshot.video)) reopenZoomRow(*current, anchor, command);
+                           if (const auto current = paneOfVideo(snapshot.video)) {
+                               reopenZoomRow(*current, anchor, command,
+                                             [&] { showContextMenu(static_cast<int>(*current), anchor); });
+                           }
                        }
                    },
                    pane);

@@ -29,6 +29,13 @@ namespace {
 // made on another client is listed then.
 constexpr unsigned long long kPlaylistsKeptMs = 30'000;
 
+// What is said of a playlist sent without a clear answer where the list
+// cannot tell: one of its name is listed, or not all of them are.
+std::wstring playlistDoubt(const std::wstring& name, bool listed) {
+    return listed ? L"Emby has a playlist named " + name + L", perhaps the new one"
+                  : L"Emby has too many playlists to tell whether " + name + L" was created";
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -258,6 +265,17 @@ void App::embyCreatePlaylist() {
         showNotice(L"Asking Emby first whether the playlist was created\x2026");
         return;
     }
+    // Nor is another of a name that may just have been made, before that has
+    // been said with the name in the box.
+    if (embyPlaylistDoubted_ == name) {
+        embyPlaylistDoubted_.reset();
+        const bool listed = std::any_of(embyPlaylists_.begin(), embyPlaylists_.end(),
+                                        [&](const EmbyPlaylistChoice& each) { return each.name == name; });
+        if (listed || !embyPlaylistsWhole_) {
+            showNotice(playlistDoubt(name, listed) + L"; Enter creates another");
+            return;
+        }
+    }
     embyNewPlaylist_->sending = true;
     embyNewPlaylist_->page = embyPages_.empty() ? std::string{} : embyPageKey(embyPages_.back());
     embyNewPlaylist_->before.reset();
@@ -324,7 +342,8 @@ void App::embyPlaylistCreated(std::uint64_t account, const std::wstring& name, c
 // The playlists have been listed since a new one got no clear answer: one of
 // its name that was not there before is it, and its box goes; otherwise Enter
 // sends it again. Where what was there before is not known, or the list is
-// not whole, the viewer is told and decides.
+// not whole, the viewer is told and decides: at once with the name still in
+// the box, and otherwise when it is next typed there.
 void App::embyPlaylistFoundMade() {
     if (!embyPlaylistUnanswered_) return;
     const auto sent = std::move(*embyPlaylistUnanswered_);
@@ -337,15 +356,15 @@ void App::embyPlaylistFoundMade() {
         made = made || (sent.before && std::find(sent.before->begin(), sent.before->end(), listed.id) == sent.before->end());
     }
     if (!made) {
+        if (named ? !sent.before : !embyPlaylistsWhole_) {
+            const bool typed = embyNewPlaylist_ && cleanVideoSetName(embyNewPlaylist_->name.text) == sent.name;
+            if (!typed) embyPlaylistDoubted_ = sent.name;
+            showNotice(playlistDoubt(sent.name, named) + (typed ? L"; Enter creates another" : L""));
+            return;
+        }
         // Given up meanwhile: there is nothing to send again.
         if (!embyNewPlaylist_) return;
-        if (named && !sent.before) {
-            showNotice(L"Emby has a playlist named " + sent.name + L", perhaps the new one; Enter creates another");
-        } else if (!named && !embyPlaylistsWhole_) {
-            showNotice(L"Emby has too many playlists to tell whether " + sent.name + L" was created; Enter creates another");
-        } else {
-            showNotice(L"Emby lists no playlist named " + sent.name + L"; Enter tries again");
-        }
+        showNotice(L"Emby lists no playlist named " + sent.name + L"; Enter tries again");
         return;
     }
     appendDiagnostic("Emby: a playlist that got no answer was created");

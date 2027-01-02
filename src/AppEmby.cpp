@@ -163,6 +163,7 @@ void App::embyConfigure(const emby::Session& session) {
         embyPlaylistMenuWaiting_.reset();
         embyNewPlaylist_.reset();
         embyPlaylistUnanswered_.reset();
+        embyPlaylistDoubted_.reset();
     }
     emby_.configure(session);
     embyImages_.setAccept("image/*");

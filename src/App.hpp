@@ -777,8 +777,13 @@ private:
     // The View menu again after `pressed` of its zoom row, with the new
     // zoom and that key still lit: where it stood and as far scrolled, or,
     // after a step chosen in a submenu with the pointer, with that key under
-    // the pointer.
-    void reopenZoomRow(std::size_t pane, WindowMenuAnchor anchor, unsigned pressed);
+    // the pointer. Where the window has no room for that, `menuAgain` opens
+    // the submenu's menu and the submenu stands as it was.
+    void reopenZoomRow(std::size_t pane, WindowMenuAnchor anchor, unsigned pressed,
+                       const std::function<void()>& menuAgain);
+    // The submenu of the menu just opened again that `command` was chosen in
+    // (chosenMenuLine_), both as far scrolled as they were.
+    void reopenSubmenuOf(unsigned command);
     void chooseVideoTarget(bool skipping);
     void updateRowVolume(POINT local);
     void closeSyncPanel();
@@ -1219,6 +1224,9 @@ private:
     void embyAskRetiredList();
     bool embyPageAcceptsFlat() const;
     bool embyPageAcceptsFilters() const;
+    // Whether a page's list is in the browser's sort: not the home page, all
+    // of Continue watching, a show's seasons or a season's episodes.
+    static bool embyPageTakesSort(const EmbyPage& page);
     // Lists and TV hierarchy pages are asked for page by page.
     bool embyPageIsPaged() const;
     // The page shown is in the server's random order, drawn anew by every
@@ -3241,6 +3249,9 @@ private:
         std::optional<std::vector<std::string>> before;
     };
     std::optional<EmbyUnansweredPlaylist> embyPlaylistUnanswered_;
+    // The name of one the list could not tell of, its box gone or renamed
+    // by then: said again before another of that name is made.
+    std::optional<std::wstring> embyPlaylistDoubted_;
     // F5 > General: whether the item and pane menus offer to delete from the
     // server.
     bool embyDeleteEnabled_{};
@@ -3840,9 +3851,10 @@ private:
     };
     std::optional<OpenPanelMenu> panelMenu_;
     // While a choice made in a menu is carried out, the menu closed: how far
-    // the card it was made in was scrolled, whether that was a submenu's,
-    // and the pointer where it was on the line.
+    // the menu and the card it was made in were scrolled, whether that was a
+    // submenu's, and the pointer where it was on the line.
     struct ChosenMenuLine {
+        float menuScroll{};
         float scroll{};
         bool submenu{};
         std::optional<POINT> pointer;

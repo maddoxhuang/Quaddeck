@@ -2730,7 +2730,8 @@ void App::showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anch
     auto snapshot = takePaneMenuSnapshot();
     snapshot.video = paneVideo(pane);
     const bool zoomRow = item == BarItem::View;
-    openWindowMenu(std::move(menu), anchor, [this, snapshot = std::move(snapshot), index, anchor, zoomRow](unsigned command) {
+    openWindowMenu(std::move(menu), anchor,
+                   [this, snapshot = std::move(snapshot), index, anchor, item, zoomRow](unsigned command) {
         if (command == 102 || command == 103 || command == CmdResetPaneOffset) {
             if (const auto current = paneOfVideo(snapshot.video); current && sources_[*current]) {
                 if (command == CmdResetPaneOffset) resetPaneOffset(*current);
@@ -2748,12 +2749,41 @@ void App::showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anch
         // From a submenu too: one step is seldom enough, and the zoom's own row
         // is left open for the next.
         if (command == CmdZoomIn || command == CmdZoomOut || (zoomRow && command == CmdZoomReset)) {
-            if (const auto current = paneOfVideo(snapshot.video)) reopenZoomRow(*current, anchor, command);
+            if (const auto current = paneOfVideo(snapshot.video)) {
+                reopenZoomRow(*current, anchor, command, [&] { showVideoControl(item, *current, anchor); });
+            }
         }
     }, index);
 }
 
-void App::reopenZoomRow(std::size_t pane, WindowMenuAnchor anchor, unsigned pressed) {
+void App::reopenSubmenuOf(unsigned command) {
+    if (!panelMenu_ || !chosenMenuLine_) return;
+    const auto at = [](const std::vector<PanelMenuItem>& items, const auto& wanted) {
+        const auto found = std::find_if(items.begin(), items.end(), wanted);
+        return found == items.end() ? -1 : static_cast<int>(found - items.begin());
+    };
+    const int line = at(panelMenu_->menu.items, [&](const PanelMenuItem& each) {
+        return each.kind == PanelMenuItemKind::Submenu && PanelMenu::find(each.children, command);
+    });
+    if (line < 0) return;
+    panelMenu_->layout.scroll = chosenMenuLine_->menuScroll;
+    layoutPanelMenu();
+    openPanelSubmenu(0, line, false);
+    if (!panelMenu_ || panelMenu_->submenus.empty()) return;
+    panelMenu_->submenus.front().layout.scroll = chosenMenuLine_->scroll;
+    layoutPanelMenu();
+    if (!panelMenu_ || panelMenu_->submenus.empty()) return;
+    auto& open = *panelMenu_;
+    // The cards that were there: they do not fade in again.
+    open.openedAt = open.submenus.front().openedAt = 0;
+    open.keyDepth = 1;
+    open.submenus.front().highlighted = at(open.itemsAt(1), [&](const PanelMenuItem& each) {
+        return each.command == command && panelMenuSelectable(each);
+    });
+}
+
+void App::reopenZoomRow(std::size_t pane, WindowMenuAnchor anchor, unsigned pressed,
+                        const std::function<void()>& menuAgain) {
     const auto chosen = chosenMenuLine_;
     showVideoControl(BarItem::View, pane, anchor);
     if (!panelMenu_) return;
@@ -2794,6 +2824,19 @@ void App::reopenZoomRow(std::size_t pane, WindowMenuAnchor anchor, unsigned pres
         panelMenu_->layout.scroll = scroll;
         layoutPanelMenu();
         if (!panelMenu_) return;
+    }
+    if (underPointer) {
+        // Near a side of the window or in a short one the row cannot lie
+        // there, and the next press would be on another key or line: the
+        // submenu then stays instead, the same line under the pointer.
+        const auto& laid = panelMenu_->layout;
+        const auto x = static_cast<float>(chosen->pointer->x);
+        const auto y = static_cast<float>(chosen->pointer->y);
+        if (!laid.view.contains(x, y) || !laid.items[static_cast<std::size_t>(index)].contains(x, y)) {
+            menuAgain();
+            reopenSubmenuOf(pressed);
+            return;
+        }
     }
     auto& open = *panelMenu_;
     // The menu that was there: it does not fade in again.
