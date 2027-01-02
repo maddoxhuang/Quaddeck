@@ -78,6 +78,7 @@ if(WIN32)
     src/AppEmbySearch.cpp
     src/AppEmbyDelete.cpp
     src/AppEmbyDeleteWindow.cpp
+    src/AppEmbyPlaylists.cpp
     src/AppTextFields.cpp
     src/AppKeys.cpp
     src/AppSubtitles.cpp

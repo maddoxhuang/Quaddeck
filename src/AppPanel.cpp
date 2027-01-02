@@ -252,6 +252,7 @@ void App::closeSettingsPanel() {
     embyCancelReplacement();
     localCancelReplacement();
     if (!settingsOpen_) return;
+    embyCancelNewPlaylist();
     // Its drop-down goes with it; a menu over the picture stays.
     if (panelMenu_ && panelMenu_->inSheet) closePanelMenu();
     rememberSheetScroll();

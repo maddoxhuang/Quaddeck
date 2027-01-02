@@ -1318,6 +1318,57 @@ inline bool singleItemId(std::string_view id) {
     });
 }
 
+// --- playlists ---------------------------------------------------------------
+
+// What the browser adds to a playlist: one video. A series, a season or a
+// folder would go in as every video under it.
+inline bool takesPlaylist(const Item& item) { return isPlayableVideo(item) && singleItemId(item.id); }
+
+// How many playlists a menu lists; more than these are left to Emby's own
+// clients.
+inline constexpr int kMaximumPlaylistChoices = 200;
+
+// The playlists the account sees, by name.
+inline std::string playlistsPath(const std::string& userId) {
+    ItemsQuery query;
+    query.includeTypes = "Playlist";
+    query.recursive = true;
+    query.limit = kMaximumPlaylistChoices;
+    return itemsPath(userId, query);
+}
+
+// Makes a playlist of videos holding one item (POST, no body); the reply
+// names it.
+// https://dev.emby.media/reference/RestAPI/PlaylistService/postPlaylists.html
+inline std::string createPlaylistPath(const std::string& userId, const std::string& name, const std::string& itemId) {
+    return "/Playlists?UserId=" + urlEncode(userId) + "&Name=" + urlEncode(name) + "&Ids=" + urlEncode(itemId) +
+           "&MediaType=Video";
+}
+
+// What adding an item would do (GET): whether the playlist holds it.
+// https://dev.emby.media/reference/RestAPI/PlaylistService/getPlaylistsByIdAddtoplaylistinfo.html
+inline std::string addToPlaylistInfoPath(const std::string& playlistId, const std::string& userId,
+                                         const std::string& itemId) {
+    return "/Playlists/" + urlEncode(playlistId) + "/AddToPlaylistInfo?UserId=" + urlEncode(userId) +
+           "&Ids=" + urlEncode(itemId);
+}
+
+// Adds an item at a playlist's end (POST, no body).
+// https://dev.emby.media/reference/RestAPI/PlaylistService/postPlaylistsByIdItems.html
+inline std::string addToPlaylistPath(const std::string& playlistId, const std::string& userId,
+                                     const std::string& itemId) {
+    return "/Playlists/" + urlEncode(playlistId) + "/Items?UserId=" + urlEncode(userId) + "&Ids=" + urlEncode(itemId);
+}
+
+// Takes one entry, named by its PlaylistItemId, out of a playlist (POST, no
+// body). The request takes a comma-separated list, so an entry id that could
+// name more than one makes no request: an empty path.
+// https://dev.emby.media/reference/RestAPI/PlaylistService/postPlaylistsByIdItemsDelete.html
+inline std::string removeFromPlaylistPath(const std::string& playlistId, const std::string& entryId) {
+    if (!singleItemId(playlistId) || !singleItemId(entryId)) return {};
+    return "/Playlists/" + urlEncode(playlistId) + "/Items/Delete?EntryIds=" + urlEncode(entryId);
+}
+
 // The items whose favorite mark keeps an item from being deleted besides
 // its own: an episode's series and its season.
 inline std::vector<std::string> deleteGuardIds(const Item& item) {
@@ -2086,6 +2137,35 @@ inline std::optional<bool> parsePlayedReply(const std::string& text) {
     const auto played = j->find("Played");
     if (played == j->end() || !played->is_boolean()) return std::nullopt;
     return played->get<bool>();
+}
+
+// Whether an AddToPlaylistInfo reply says the playlist holds the item.
+inline bool parsePlaylistHolds(const std::string& text) {
+    if (text.size() > kMaximumItemReplyBytes) return false;
+    const auto j = detail::parseJson(text);
+    if (!j || !j->is_object()) return false;
+    const auto held = j->find("ContainsDuplicates");
+    return held != j->end() && held->is_boolean() && held->get<bool>();
+}
+
+// What a server says of a playlist it made or added to: its id, where it
+// gives one, and how many items went in, where it says.
+struct PlaylistReply {
+    std::string id;
+    std::optional<int> added;
+};
+
+inline PlaylistReply parsePlaylistReply(const std::string& text) {
+    PlaylistReply reply;
+    if (text.size() > kMaximumItemReplyBytes) return reply;
+    const auto j = detail::parseJson(text);
+    if (!j || !j->is_object()) return reply;
+    reply.id = detail::str(*j, "Id");
+    const auto added = j->find("ItemAddedCount");
+    if (added != j->end() && added->is_number_integer()) {
+        reply.added = static_cast<int>(std::clamp<std::int64_t>(added->get<std::int64_t>(), 0, 1'000'000));
+    }
+    return reply;
 }
 
 // The mark on every copy of an item in `items`, and on what it takes with

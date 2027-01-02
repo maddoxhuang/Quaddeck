@@ -75,7 +75,7 @@ enum class SeekStyle { Synchronized, Fast, Exact };
 // The one-line boxes typed into where the sheet draws them
 // (AppTextFields.cpp): the Emby browser's search and the Emby sign-in's
 // server, user and password.
-enum class TextFieldId { None, EmbySearch, EmbyServer, EmbyUser, EmbyPassword, VideoSetName };
+enum class TextFieldId { None, EmbySearch, EmbyServer, EmbyUser, EmbyPassword, VideoSetName, EmbyPlaylistName };
 
 class App {
 public:
@@ -859,6 +859,9 @@ private:
         // A playlist opens in the order it was put together; choosing one
         // of the browser's orders on its page gives that up for the page.
         bool ownOrder{true};
+        // An entry was taken out of this playlist and the list has not come
+        // again since: what the server calls its entries may have changed.
+        bool entriesStale{};
         // A library's page narrowed to a genre, a year, a tag, a studio:
         // the page's own, for as long as it is one of the pages open.
         emby::ListFilter filter;
@@ -1359,8 +1362,59 @@ private:
     void embyHideFromResume(const std::string& itemId, const std::wstring& title);
     void embyHideFromResumeArrived(std::uint64_t account, const std::string& itemId, const std::wstring& title,
                                    const EmbyClient::Response& response);
+    // What `hit` names of the lists shown, as embyParamList counts them;
+    // none for anything else of the sheet.
+    std::optional<int> embyListedParam(const PanelHit& hit) const;
     // Whether `hit` is on a title of the home page's Continue watching.
     bool embyOnContinueWatching(const PanelHit& hit) const;
+    // The account's playlists edited from the browser (AppEmbyPlaylists.cpp).
+    // A playlist a menu lists; and a change to one: the video, and the entry
+    // it is there where one is taken out.
+    struct EmbyPlaylistChoice {
+        std::string id;
+        std::wstring name;
+    };
+    struct EmbyPlaylistChange {
+        std::string playlistId;
+        std::wstring playlist;
+        std::string itemId;
+        std::wstring title;
+        std::string entryId;
+    };
+    // The submenu that adds a video to one: its lines, none listed yet where
+    // `playlists` is null, and the playlists its commands count from
+    // CmdEmbyPlaylistFirst.
+    PanelMenu embyPlaylistLines(const std::vector<EmbyPlaylistChoice>* playlists) const;
+    std::shared_ptr<std::vector<EmbyPlaylistChoice>> appendEmbyPlaylistMenu(PanelMenu& menu);
+    void embyAskPlaylists(bool now = false);
+    void embyPlaylistsArrived(std::uint64_t account, const EmbyClient::Response& response);
+    // Asked first whether the playlist holds the video, which is then left
+    // as it is; otherwise it goes in at the end.
+    void embyAddToPlaylist(const EmbyPlaylistChange& change);
+    void embyPlaylistChecked(std::uint64_t account, const EmbyPlaylistChange& change,
+                             const EmbyClient::Response& response);
+    void embyPlaylistAdded(std::uint64_t account, const EmbyPlaylistChange& change,
+                           const EmbyClient::Response& response);
+    void embyPlaylistFailed(const EmbyPlaylistChange& change, const EmbyClient::Response& response);
+    void embyRefreshPlaylistPage(const std::string& playlistId);
+    // A new playlist is named in a box over the list: Enter makes it with
+    // the video it was asked for, Esc gives it up. Leaving the box sends
+    // nothing; a name typed stays in it, and a box left empty goes.
+    void embyBeginNewPlaylist(const std::string& itemId, const std::wstring& title);
+    void embyCancelNewPlaylist();
+    void embyCreatePlaylist();
+    void embyPlaylistCreated(std::uint64_t account, const std::wstring& name, const EmbyClient::Response& response);
+    bool embyNewPlaylistShown() const;
+    PanelRow embyNewPlaylistRow() const;
+    // The entry of the playlist shown that `hit` names, whether the list
+    // still names it so, and that entry taken out: of the list and what
+    // plays on from it once the server has answered, and the list is asked
+    // for again.
+    std::optional<EmbyPlaylistChange> embyPlaylistEntryAt(const PanelHit& hit) const;
+    bool embyPlaylistEntryCurrent(const EmbyPlaylistChange& change) const;
+    void embyRemoveFromPlaylist(const EmbyPlaylistChange& change);
+    void embyPlaylistEntryRemoved(std::uint64_t account, const EmbyPlaylistChange& change,
+                                  const EmbyClient::Response& response);
     // The item under a right-click in the browser: a list row or tile, or on
     // an information page an episode's tile or anywhere on its title's row;
     // nothing elsewhere, and nothing the favorites page would not list.
@@ -1371,8 +1425,9 @@ private:
     int embyDetailEpisodeAtHit(const PanelHit& hit) const;
     // A right-click on a browser item offers to mark or unmark it, with
     // deleting allowed to delete it from the server, an information page's
-    // episode to play or add it from its beginning, and a title of Continue
-    // watching to take it off that shelf.
+    // episode to play or add it from its beginning, a title of Continue
+    // watching to take it off that shelf, and a video to put it in a
+    // playlist or, on a playlist's page, to take it out.
     void showEmbyItemMenu(POINT local);
     // Deleting a video from the server (AppEmbyDelete.cpp). Asked from the
     // browser item's menu or the menu of a pane playing it, the server is
@@ -3084,6 +3139,23 @@ private:
     // And those whose played mark is.
     std::unordered_set<std::string> embyPlayedAsking_;
     std::unordered_set<std::string> embyHideAsking_;
+    // The playlists with a change out; the playlists as last listed, whether
+    // they have been, a question out for them and when it was asked; the
+    // list of a menu opened before the first answer, which fills it.
+    std::unordered_set<std::string> embyPlaylistAsking_;
+    std::vector<EmbyPlaylistChoice> embyPlaylists_;
+    bool embyPlaylistsLoaded_{};
+    bool embyPlaylistsAsking_{};
+    unsigned long long embyPlaylistsAskedTick_{};
+    std::weak_ptr<std::vector<EmbyPlaylistChoice>> embyPlaylistMenuWaiting_;
+    // A new playlist being named, or sent: the video it is made with.
+    struct EmbyNewPlaylist {
+        std::string itemId;
+        std::wstring title;
+        TextFieldState name;
+        bool sending{};
+    };
+    std::optional<EmbyNewPlaylist> embyNewPlaylist_;
     // F5 > General: whether the item and pane menus offer to delete from the
     // server.
     bool embyDeleteEnabled_{};

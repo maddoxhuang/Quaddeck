@@ -233,6 +233,8 @@ enum class SettingId {
     VideoSetEntry,
     VideoSetName,
     VideoSetsOrder,
+    // The box a new Emby playlist is named in, over the browser's list.
+    EmbyPlaylistName,
     // A line of the subtitle browser (AppSubtitleBrowser.cpp), `param` its
     // place in the list.
     SubtitleSource,

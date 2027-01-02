@@ -98,6 +98,21 @@ inline void removeFromQueue(PlaybackQueue& queue, const std::string& itemId) {
     queue.cursor = cursor;
 }
 
+// An entry taken out of the playlist a queue came from leaves the queue
+// too: that entry alone, not another of the same video. The one the cursor
+// names stays, so that Next is still the one that follows it.
+inline void removeEntryFromQueue(PlaybackQueue& queue, const std::string& itemId, const std::string& entryId) {
+    if (entryId.empty()) return;
+    for (std::size_t i = 0; i < queue.items.size(); ++i) {
+        if (queue.items[i].id != itemId || queue.items[i].playlistItemId != entryId) continue;
+        const int at = static_cast<int>(i);
+        if (at == queue.cursor) return;
+        queue.items.erase(queue.items.begin() + at);
+        if (at < queue.cursor) --queue.cursor;
+        return;
+    }
+}
+
 namespace playback_detail {
 
 inline bool sameEntry(const Item& a, const Item& b) {

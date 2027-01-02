@@ -698,6 +698,7 @@ std::vector<PanelRow> App::buildEmbyDetailRows(float clientWidth) const {
     // Stays under the header while the page and its episodes scroll.
     navigation.pinned = true;
     rows.push_back(std::move(navigation));
+    if (embyNewPlaylistShown()) rows.push_back(embyNewPlaylistRow());
     PanelRow hero;
     hero.kind = PanelRowKind::MediaDetail;
     hero.id = SettingId::EmbyDetailAction;

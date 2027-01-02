@@ -155,6 +155,13 @@ void App::embyConfigure(const emby::Session& session) {
         embyFavoriteAsking_.clear();
         embyPlayedAsking_.clear();
         embyHideAsking_.clear();
+        // The playlists were the old account's, and so is a new one named.
+        embyPlaylistAsking_.clear();
+        embyPlaylists_.clear();
+        embyPlaylistsLoaded_ = embyPlaylistsAsking_ = false;
+        embyPlaylistsAskedTick_ = 0;
+        embyPlaylistMenuWaiting_.reset();
+        embyNewPlaylist_.reset();
     }
     emby_.configure(session);
     embyImages_.setAccept("image/*");

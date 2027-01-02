@@ -77,6 +77,7 @@ TextFieldState* App::fieldState(TextFieldId id) {
     case TextFieldId::EmbyUser: return &embySignInForm_.user;
     case TextFieldId::EmbyPassword: return &embySignInForm_.password;
     case TextFieldId::VideoSetName: return &videoSetNameField_;
+    case TextFieldId::EmbyPlaylistName: return embyNewPlaylist_ ? &embyNewPlaylist_->name : nullptr;
     case TextFieldId::None: break;
     }
     return nullptr;
@@ -88,6 +89,7 @@ bool App::fieldShown(TextFieldId id) const {
     if (id == TextFieldId::EmbySearch) return embySearchShown();
     // A sign-in on its way holds the boxes as they were sent.
     if (signInField(id)) return embySignInShown() && !embyLoading_;
+    if (id == TextFieldId::EmbyPlaylistName) return embyNewPlaylistShown();
     if (id == TextFieldId::VideoSetName) {
         return settingsOpen_ && videoSetsOpen_ && !embyBrowserOpen_ && videoSetRenaming_ >= 0 &&
                static_cast<std::size_t>(videoSetRenaming_) < videoSets_.sets.size();
@@ -101,6 +103,7 @@ TextFieldId App::fieldOfRow(const PanelRow& row) {
     if (row.kind != PanelRowKind::TextField) return TextFieldId::None;
     if (row.id == SettingId::EmbySearch) return TextFieldId::EmbySearch;
     if (row.id == SettingId::VideoSetName) return TextFieldId::VideoSetName;
+    if (row.id == SettingId::EmbyPlaylistName) return TextFieldId::EmbyPlaylistName;
     if (row.id != SettingId::EmbySignInField) return TextFieldId::None;
     switch (row.param) {
     case 0: return TextFieldId::EmbyServer;
@@ -170,6 +173,12 @@ void App::blurField() {
     if (id == TextFieldId::EmbySearch && embySearchEditedTick_ != 0) embySearchCommit();
     // A set's new name is kept when the box is left, as by Enter.
     if (id == TextFieldId::VideoSetName) commitVideoSetRename();
+    // A playlist is made by Enter alone: a name typed waits in its box, and
+    // a box left empty goes.
+    if (id == TextFieldId::EmbyPlaylistName && embyNewPlaylist_ &&
+        cleanVideoSetName(embyNewPlaylist_->name.text).empty()) {
+        embyCancelNewPlaylist();
+    }
 }
 
 void App::fieldCancelComposition() {
@@ -265,6 +274,9 @@ void App::fieldKey(WPARAM key, bool ctrl, bool shift) {
         } else if (id == TextFieldId::VideoSetName) {
             commitVideoSetRename();
             return;
+        } else if (id == TextFieldId::EmbyPlaylistName) {
+            embyCreatePlaylist();
+            return;
         } else {
             // Any of the sign-in's boxes sends the form, as its button does.
             embySubmitSignIn();
@@ -283,6 +295,7 @@ void App::fieldKey(WPARAM key, bool ctrl, bool shift) {
         break;
     case VK_ESCAPE:
         if (id == TextFieldId::VideoSetName) cancelVideoSetRename();
+        else if (id == TextFieldId::EmbyPlaylistName) embyCancelNewPlaylist();
         else if (fullEmby_ && fieldComposition_.empty()) returnFromFullEmby();
         else blurField();
         return;

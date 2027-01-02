@@ -423,6 +423,7 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
         rows.back().toolbar = true;
     }
     if (searchPage && !embyPages_.back().scopeId.empty()) rows.push_back(embySearchScopeRow());
+    if (embyNewPlaylistShown()) rows.push_back(embyNewPlaylistRow());
     const std::string libraryId = embyCurrentLibraryId();
     const std::string libraryType = embyLibraryType(libraryId);
     const bool arrange = !home && embyPageAcceptsFilters() && !searchEmpty;
@@ -2896,6 +2897,7 @@ void App::embyListParsed(std::uint64_t serial, int startIndex, const EmbyClient:
         }
         // As the server held it when asked, the changes made by then with it.
         embyListUpTo_ = embyListAskingUpTo_;
+        if (!embyPages_.empty()) embyPages_.back().entriesStale = false;
     }
     embyExternalList_.reset();
     embyKeepPressOn(pressed);
@@ -3348,17 +3350,23 @@ void App::embyHideFromResumeArrived(std::uint64_t account, const std::string& it
     if (embyPages_.size() <= 1) embyWantRefresh();
 }
 
-bool App::embyOnContinueWatching(const PanelHit& hit) const {
-    if (embyDetails_ || hit.row < 0 || static_cast<std::size_t>(hit.row) >= panelRows_.size()) return false;
+std::optional<int> App::embyListedParam(const PanelHit& hit) const {
+    if (embyDetails_ || hit.row < 0 || static_cast<std::size_t>(hit.row) >= panelRows_.size()) return std::nullopt;
     const auto& row = panelRows_[static_cast<std::size_t>(hit.row)];
-    // A part outside the line's would read as -1, the shelf's first title.
+    // A part outside the line's would read as -1, Continue watching's first
+    // title.
     if (row.id != SettingId::EmbyItem ||
         (row.kind == PanelRowKind::Tiles &&
          (hit.part < 0 || static_cast<std::size_t>(hit.part) >= row.tileParams.size()))) {
-        return false;
+        return std::nullopt;
     }
+    return panelRowParam(row, hit.part);
+}
+
+bool App::embyOnContinueWatching(const PanelHit& hit) const {
+    const auto param = embyListedParam(hit);
     std::size_t index = 0;
-    return embyParamList(panelRowParam(row, hit.part), index) == &embyResume_;
+    return param && embyParamList(*param, index) == &embyResume_;
 }
 
 std::optional<emby::Item> App::embyItemAtHit(const PanelHit& hit) const {
@@ -3450,6 +3458,13 @@ void App::showEmbyItemMenu(POINT local) {
         menu.option(CmdEmbyHideFromResume, L"Remove from Continue watching");
         menu.items.back().enabled = !embyHideAsking_.contains(item->id);
     }
+    std::shared_ptr<std::vector<EmbyPlaylistChoice>> playlists;
+    if (emby::takesPlaylist(*item)) playlists = appendEmbyPlaylistMenu(menu);
+    const auto entry = embyPlaylistEntryAt(panelHitAt(local));
+    if (entry) {
+        menu.option(CmdEmbyPlaylistRemove, L"Remove from this playlist");
+        menu.items.back().enabled = embyPlaylistEntryCurrent(*entry) && !embyPlaylistAsking_.contains(entry->playlistId);
+    }
     // A favorite is never deleted: the entry says so rather than leave.
     if (embyDeleteEnabled_ && emby::deletableType(*item)) {
         menu.separator();
@@ -3457,7 +3472,8 @@ void App::showEmbyItemMenu(POINT local) {
                     item->favorite ? L"Delete from server  (a favorite)" : L"Delete from server\x2026", false, {},
                     !item->favorite && !embyPendingDelete_);
     }
-    openPanelMenuAt(std::move(menu), local, [this, account, episode, item = *item](unsigned command) {
+    openPanelMenuAt(std::move(menu), local,
+                    [this, account, episode, item = *item, playlists, entry](unsigned command) {
         // What the menu offered, for the account it was offered under.
         if (account != embyAccountSerial_) return;
         if (command == CmdEmbyPlayFromBeginning || command == CmdEmbyAddFromBeginning) {
@@ -3477,6 +3493,12 @@ void App::showEmbyItemMenu(POINT local) {
         if (command == CmdEmbyHideFromResume) {
             embyHideFromResume(item.id, utf8ToWideText(emby::displayTitle(item)));
         }
+        if (command == CmdEmbyNewPlaylist) embyBeginNewPlaylist(item.id, utf8ToWideText(emby::displayTitle(item)));
+        if (playlists && command >= CmdEmbyPlaylistFirst && command - CmdEmbyPlaylistFirst < playlists->size()) {
+            const auto& chosen = (*playlists)[command - CmdEmbyPlaylistFirst];
+            embyAddToPlaylist({chosen.id, chosen.name, item.id, utf8ToWideText(emby::displayTitle(item)), {}});
+        }
+        if (command == CmdEmbyPlaylistRemove && entry) embyRemoveFromPlaylist(*entry);
         if (command == CmdEmbyDelete) embyAskDelete(item);
     });
 }

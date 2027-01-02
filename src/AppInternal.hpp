@@ -331,6 +331,11 @@ enum ContextCommand : unsigned {
     CmdEmbyPlayed,
     // And taken off Continue watching, on that shelf.
     CmdEmbyHideFromResume,
+    // And put in a new playlist or in one of those the menu listed, or on a
+    // playlist's page taken out of it.
+    CmdEmbyNewPlaylist,
+    CmdEmbyPlaylistFirst, CmdEmbyPlaylistLast = CmdEmbyPlaylistFirst + 199,
+    CmdEmbyPlaylistRemove,
     // A chapter of a pane's video, by its place in the menu's list.
     CmdChapterFirst, CmdChapterLast = CmdChapterFirst + 127,
     // A text box's right-click menu (AppTextFields.cpp), and a spin box's
