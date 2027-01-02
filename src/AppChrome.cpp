@@ -1831,24 +1831,26 @@ std::wstring App::paneChapterNote(std::size_t pane, double seconds) const {
                                                                  static_cast<std::size_t>(at)));
 }
 
-emby::SkipOffer App::paneSkipOffer(std::size_t pane) const {
-    if (pane >= embyPanes_.size() || !embyPanes_[pane] || !embyPaneAccountMatches(pane)) return emby::SkipOffer::None;
+emby::SkipRange App::paneSkipRange(std::size_t pane) const {
+    if (pane >= embyPanes_.size() || !embyPanes_[pane] || !embyPaneAccountMatches(pane)) return {};
     const auto& state = *embyPanes_[pane];
     if (state.photo || state.resolving || state.endHandled || !sources_[pane] || !sources_[pane]->ready() ||
         sources_[pane]->duration() <= 0.0 ||
         !sourceIsActive(clock_.position(), startDelays_[pane], syncAdjustments_[pane], playbackRates_[pane])) {
-        return emby::SkipOffer::None;
+        return {};
     }
-    return emby::skipOfferAt(state.skip, emby::ticksFromSeconds(currentSourceTime(pane)),
+    return emby::skipRangeAt(state.skip, emby::ticksFromSeconds(currentSourceTime(pane)),
                              emby::ticksFromSeconds(sources_[pane]->duration()));
 }
 
 void App::activatePaneSkip(std::size_t pane) {
     // What there is to skip now, not when the button was drawn.
-    const auto offer = paneSkipOffer(pane);
-    if (offer == emby::SkipOffer::Intro) {
-        seekFromSourceBar(pane, emby::secondsFromTicks(embyPanes_[pane]->skip.introEnd));
-    } else if (offer == emby::SkipOffer::Credits) {
+    const auto range = paneSkipRange(pane);
+    if (range.endTicks >= 0) {
+        // On with what comes after it: the episode, or the scene after the
+        // credits.
+        seekFromSourceBar(pane, emby::secondsFromTicks(range.endTicks));
+    } else if (range.kind != emby::SkipOffer::None) {
         // The video is over for the viewer: it ends as it would at its last
         // frame, and what plays next is the playback order's to say.
         embyFinishPane(pane);

@@ -945,7 +945,7 @@ private:
         // the version played where the server names that one's own.
         std::vector<emby::Chapter> chapters;
         // Where its opening and its credits are, from the same replies.
-        emby::SkipMarks skip;
+        std::vector<emby::SkipRange> skip;
         std::vector<emby::MediaStream> streams;
         // Those of before the same video was opened again, until the new
         // reply has come: what the viewer chose goes by their numbers.
@@ -2532,9 +2532,10 @@ private:
     // What a pane's video offers to skip where it plays now -- its opening
     // or its credits, as its server marks them. Nothing for a video not
     // from Emby, one still opening, waiting, or held at its end.
-    emby::SkipOffer paneSkipOffer(std::size_t pane) const;
-    // The Skip button: past the opening, as a drag of the video's rail to
-    // where it ends; the credits as the video ending, whatever comes next.
+    emby::SkipRange paneSkipRange(std::size_t pane) const;
+    emby::SkipOffer paneSkipOffer(std::size_t pane) const { return paneSkipRange(pane).kind; }
+    // The Skip button: to where that ends, as a drag of the video's rail;
+    // with nothing after it, as the video ending, whatever comes next.
     void activatePaneSkip(std::size_t pane);
     // What the transport bar and title show: the master clock and deck length,
     // the only browser pane's own time, or the linked browser target time and

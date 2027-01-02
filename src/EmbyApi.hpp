@@ -83,8 +83,8 @@ struct Person {
 
 // A point in a video the server names (ChapterInfo): a chapter, or, by its
 // MarkerType, where the opening or the credits begin or end -- "Chapter",
-// "IntroStart", "IntroEnd", "CreditsStart", and others a later server may
-// add, which are kept as they came.
+// "IntroStart", "IntroEnd", "CreditsStart", "CreditsEnd", and others a later
+// server may add, which are kept as they came.
 struct Chapter {
     std::int64_t startTicks{};
     std::string name, marker;
@@ -332,48 +332,71 @@ inline std::string chapterTitle(const Chapter& chapter, std::size_t index) {
     return chapter.name.empty() ? "Chapter " + std::to_string(index + 1) : chapter.name;
 }
 
-// Where a video's opening and its credits are, as its server marks them
-// among its chapters; -1 for one it does not mark.
-struct SkipMarks {
-    std::int64_t introStart{-1}, introEnd{-1}, creditsStart{-1};
-};
-
-// From a video's chapters in the order of their starts. The opening runs
-// from its first IntroStart to the IntroEnd after it, or, on a server that
-// marks no end, to whatever comes next; the credits from the last
-// CreditsStart inside the video.
-inline SkipMarks skipMarks(const std::vector<Chapter>& all, std::int64_t runTimeTicks = 0) {
-    SkipMarks marks;
-    for (std::size_t i = 0; i < all.size(); ++i) {
-        const auto& entry = all[i];
-        if (entry.startTicks < 0 || (runTimeTicks > 0 && entry.startTicks >= runTimeTicks)) continue;
-        if (entry.marker == "CreditsStart" && entry.startTicks > 0) marks.creditsStart = entry.startTicks;
-        if (entry.marker != "IntroStart" || marks.introStart >= 0) continue;
-        std::int64_t end = -1;
-        for (std::size_t later = i + 1; later < all.size() && end < 0; ++later) {
-            if (all[later].marker == "IntroEnd" && all[later].startTicks > entry.startTicks) end = all[later].startTicks;
-        }
-        if (end < 0 && i + 1 < all.size() && all[i + 1].startTicks > entry.startTicks) end = all[i + 1].startTicks;
-        if (end > entry.startTicks) {
-            marks.introStart = entry.startTicks;
-            marks.introEnd = end;
-        }
-    }
-    return marks;
-}
-
+// What a stretch of a video that can be skipped is.
 enum class SkipOffer { None, Intro, Credits };
 
-// What there is to skip at a time of the video: its opening until two
-// seconds before that ends, its credits until two seconds before the video
-// does -- by then the skip would save nothing.
-inline SkipOffer skipOfferAt(const SkipMarks& marks, std::int64_t ticks, std::int64_t runTimeTicks = 0) {
+// A stretch its server marks among a video's chapters: its opening, or its
+// credits, which may come in parts with a scene between them. One with no
+// end of its own (-1) runs to the end of the video.
+struct SkipRange {
+    SkipOffer kind{SkipOffer::None};
+    std::int64_t startTicks{}, endTicks{-1};
+    bool operator==(const SkipRange&) const = default;
+};
+
+// From a video's chapters in the order of their starts: each marker that
+// begins a stretch inside the video, to the first after it that ends its
+// kind. Where its kind begins again before that no end is marked for it: an
+// opening then runs to whatever comes next, and the credits from where they
+// last begin to the end of the video.
+inline std::vector<SkipRange> skipMarks(const std::vector<Chapter>& all, std::int64_t runTimeTicks = 0) {
+    struct Pair {
+        std::string_view start, end;
+        SkipOffer kind;
+    };
+    static constexpr std::array kPairs{Pair{"IntroStart", "IntroEnd", SkipOffer::Intro},
+                                       Pair{"CreditsStart", "CreditsEnd", SkipOffer::Credits}};
+    const auto inside = [&](std::int64_t ticks) { return ticks >= 0 && (runTimeTicks <= 0 || ticks < runTimeTicks); };
+    std::vector<SkipRange> ranges;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const auto& entry = all[i];
+        const auto pair = std::find_if(kPairs.begin(), kPairs.end(),
+                                       [&](const Pair& each) { return each.start == entry.marker; });
+        if (pair == kPairs.end() || !inside(entry.startTicks)) continue;
+        std::int64_t end = -1, again = -1;
+        for (std::size_t later = i + 1; later < all.size(); ++later) {
+            const std::int64_t at = all[later].startTicks;
+            if (at <= entry.startTicks) continue;
+            if (end < 0 && all[later].marker == pair->end) end = at;
+            if (again < 0 && all[later].marker == pair->start && inside(at)) again = at;
+        }
+        if (again >= 0 && again < end) end = -1;
+        if (end < 0) {
+            if (pair->kind == SkipOffer::Credits && (again >= 0 || entry.startTicks == 0)) continue;
+            if (pair->kind == SkipOffer::Intro) {
+                if (i + 1 >= all.size() || all[i + 1].startTicks <= entry.startTicks) continue;
+                end = all[i + 1].startTicks;
+            }
+        }
+        ranges.push_back({pair->kind, entry.startTicks, end});
+    }
+    return ranges;
+}
+
+// What there is to skip at a time of the video, until two seconds before it
+// ends -- by then the skip would save nothing; of two that overlap the one
+// begun last. Kind None for nothing. One with no more than that left of the
+// video after it ends with the video: its end is then -1.
+inline SkipRange skipRangeAt(const std::vector<SkipRange>& ranges, std::int64_t ticks,
+                             std::int64_t runTimeTicks = 0) {
     const std::int64_t margin = 2 * kTicksPerSecond;
-    if (marks.introStart >= 0 && marks.introEnd > marks.introStart && ticks >= marks.introStart &&
-        ticks < marks.introEnd - margin) return SkipOffer::Intro;
-    if (marks.creditsStart > 0 && ticks >= marks.creditsStart &&
-        (runTimeTicks <= 0 || ticks < runTimeTicks - margin)) return SkipOffer::Credits;
-    return SkipOffer::None;
+    for (auto each = ranges.rbegin(); each != ranges.rend(); ++each) {
+        SkipRange range = *each;
+        if (runTimeTicks > 0 && range.endTicks >= runTimeTicks - margin) range.endTicks = -1;
+        const std::int64_t end = range.endTicks >= 0 ? range.endTicks : runTimeTicks;
+        if (ticks >= range.startTicks && (end <= 0 || ticks < end - margin)) return range;
+    }
+    return {};
 }
 
 // --- classification --------------------------------------------------------
