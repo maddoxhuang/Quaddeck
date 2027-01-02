@@ -737,6 +737,7 @@ private:
     void panelMenuPress(POINT local);
     void panelMenuRelease(POINT local);
     void panelMenuRightClick(POINT local);
+    bool panelMenuJustMoved() const;
     void panelMenuKey(WPARAM key);
     void scrollPanelMenu(int wheelDelta);
     // Opens the submenu a line rested on and closes those the pointer has
@@ -946,6 +947,9 @@ private:
         // Where its opening and its credits are, from the same replies.
         emby::SkipMarks skip;
         std::vector<emby::MediaStream> streams;
+        // Those of before the same video was opened again, until the new
+        // reply has come: what the viewer chose goes by their numbers.
+        std::vector<emby::MediaStream> streamsBefore;
         int subtitleStream{-1};
         // Why that stream's text has not come and will not: said where its
         // lines would be listed.
@@ -1407,6 +1411,7 @@ private:
     void embyCancelNewPlaylist();
     void embyCreatePlaylist();
     void embyPlaylistCreated(std::uint64_t account, const std::wstring& name, const EmbyClient::Response& response);
+    void embyPlaylistFoundMade();
     bool embyNewPlaylistShown() const;
     PanelRow embyNewPlaylistRow() const;
     // The entry of the playlist shown that `hit` names, whether the list
@@ -1976,6 +1981,11 @@ private:
     // key.
     void embyOpenAdjacent(std::size_t pane, int step, bool selectTarget = true, bool atEnd = false);
     emby::TrackChoice embyTracksToReport(std::size_t pane) const;
+    // The pane's choices numbered as `after`, a newer list of its video's
+    // streams than `before`, has them; a subtitle it has no more is no
+    // longer chosen.
+    void embyRenumberChoices(std::size_t pane, const std::vector<emby::MediaStream>& before,
+                             const std::vector<emby::MediaStream>& after);
     std::optional<emby::Report> embyReportForPane(std::size_t pane) const;
     void embyReport(std::size_t pane, const char* kind, const std::string& eventName = {});
     // At exit: drops what is queued on emby_ and not yet sent, then queues
@@ -3160,6 +3170,14 @@ private:
         std::wstring title;
         TextFieldState name;
         bool sending{};
+        // The page it was sent from: a refusal gives the box the typing back
+        // only there.
+        std::string page;
+        // Sent and not answered: the server may have made it. The name it
+        // was sent with, until the playlists have been listed again, and
+        // those that had that name before.
+        std::wstring unanswered;
+        std::vector<std::string> before;
     };
     std::optional<EmbyNewPlaylist> embyNewPlaylist_;
     // F5 > General: whether the item and pane menus offer to delete from the
@@ -3714,6 +3732,9 @@ private:
         // takes the highlight from the keyboard.
         POINT pointer{};
         ULONGLONG openedAt{};
+        // When an answer last moved the lines of a card under the pointer: a
+        // press then on its way was aimed at what stood there before.
+        ULONGLONG movedAt{};
         // Its submenus that are open, outermost first: the line of the card
         // before each that opened it, where it stands, its lit line.
         struct Submenu {

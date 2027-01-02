@@ -905,7 +905,9 @@ std::string App::embySearchPath(const std::string& parentId, const std::string& 
                                              kEmbySearchPerLibrary,
                                              // The merged results are put in order here.
                                              std::string(kEmbyListFields) +
-                                                 emby::sortFields(emby::sortKeyFromIndex(embyBrowser_.sort))));
+                                                 emby::sortFields(emby::sortKeyFromIndex(embyBrowser_.sort)),
+                                             embyListsInProgress() ? emby::kInProgressItemTypes
+                                                                   : emby::kSearchItemTypes));
 }
 
 void App::embyToolbarAction(int part) {
@@ -986,7 +988,7 @@ void App::embyToolbarAction(int part) {
 
 bool App::embyPageTakesFilter() const {
     if (embyDetails_ || embyPages_.size() <= 1) return false;
-    return emby::listTakesFilter(embyListPage(embyPages_.back()));
+    return emby::listTakesFilter(embyListPage(embyPages_.back()), embyPages_.back().inProgress);
 }
 
 std::wstring App::embyFilterCaption() const {
@@ -1551,7 +1553,7 @@ void App::embyPlayFromPlaylist(int index, std::size_t pane, bool selectTarget) {
     if (existing == static_cast<int>(pane)) {
         // Repeated playlist entries are distinct queue positions, even
         // though the item still has just one decoder/reporting session.
-        embyPanes_[pane]->queue.cursor = index;
+        emby::moveQueueCursor(embyPanes_[pane]->queue, index);
         if (embyPanes_[pane]->endHandled && sources_[pane]) {
             sourcePaused_[pane] = false;
             seekPaneTo(pane, 0.0);
@@ -1564,7 +1566,7 @@ void App::embyPlayFromPlaylist(int index, std::size_t pane, bool selectTarget) {
         showNotice(L"Already open in V" + std::to_wstring(positionForPane(static_cast<std::size_t>(existing)) + 1));
         return;
     }
-    queue.cursor = index;
+    emby::moveQueueCursor(queue, index);
     embyPlayItem(entry, pane, false, false, selectTarget);
     if (embyPanes_[pane] && embyPanes_[pane]->itemId == entry.id) embyPanes_[pane]->queue = std::move(queue);
 }
@@ -2722,6 +2724,8 @@ void App::embySearchArrived(std::uint64_t serial, const std::shared_ptr<EmbySear
         embyNoteError_ = true;
     } else {
         embyNote_ = !embyItems_.empty()  ? L"Matches the start of a word in a title."
+                  : embyListsInProgress() && (embyBrowser_.unplayed || embyListsFavoritesOnly())
+                      ? L"No title in progress that matches these filters starts a word with that."
                   : embyListsInProgress() ? L"No title in progress starts a word with that."
                   : embyListsFavoritesOnly() ? L"No favorite's title starts a word with that."
                                            : L"No title starts a word with that.";
@@ -2908,7 +2912,9 @@ void App::embyListParsed(std::uint64_t serial, int startIndex, const EmbyClient:
     const bool favorites = !embyPages_.empty() && embyPages_.back().kind == EmbyPage::Kind::Favorites;
     if (embyItems_.empty()) {
         const bool narrowed = !embyPages_.empty() && embyPageTakesFilter() && embyPages_.back().filter.any();
-        embyNote_ = embyListsInProgress() ? L"No video here is in progress."
+        const bool alsoNarrowed = embyBrowser_.unplayed || narrowed || (!favorites && embyListsFavoritesOnly());
+        embyNote_ = embyListsInProgress() ? (alsoNarrowed ? L"No video in progress matches these filters."
+                                                          : L"No video here is in progress.")
                   : embyBrowser_.unplayed && embyPageAcceptsFilters() ? L"No unplayed videos match these filters."
                   : narrowed ? L"Nothing matches the filter."
                   : favorites ? L"No favorites yet. Right-click an item to add it."

@@ -541,6 +541,29 @@ emby::TrackChoice App::embyTracksToReport(std::size_t pane) const {
     return emby::reportedTracks(state.namedTracks, viewer, state.streams);
 }
 
+void App::embyRenumberChoices(std::size_t pane, const std::vector<emby::MediaStream>& before,
+                              const std::vector<emby::MediaStream>& after) {
+    auto& state = *embyPanes_[pane];
+    state.viewerTracks = emby::renumberedTracks(state.viewerTracks, before, after);
+    auto& selection = subtitleSelection_[pane];
+    if (selection.kind != SubtitleKind::EmbyStream) return;
+    const auto now = emby::renumberedTracks({std::nullopt, selection.stream}, before, after).subtitle;
+    if (now == selection.stream) return;
+    if (now) {
+        // Its text still on its way is asked for by the new number; the
+        // answer to the old one no longer finds it.
+        const bool waiting = !subtitles_[pane] && state.subtitleStream == selection.stream && !state.subtitleFailed;
+        if (state.subtitleStream == selection.stream) state.subtitleStream = *now;
+        selection.stream = *now;
+        if (waiting) embyLoadSubtitle(pane, *now);
+        return;
+    }
+    selection = {};
+    subtitleChosenByViewer_[pane] = false;
+    state.subtitleStream = -1;
+    subtitles_[pane].reset();
+}
+
 std::optional<emby::Report> App::embyReportForPane(std::size_t pane) const {
     if (!embyPaneAccountMatches(pane)) return std::nullopt;
     const auto& state = *embyPanes_[pane];
@@ -587,7 +610,17 @@ void App::embyReportStoppedAtExit() {
     // Subtitle questions, a page, a refresh: no answer is read after this,
     // and the reports must not wait behind them for the drain to run out.
     emby_.clearPending();
-    for (std::size_t pane = 0; pane < sources_.size(); ++pane) embyReport(pane, "stopped");
+    for (std::size_t pane = 0; pane < sources_.size(); ++pane) {
+        // The tracks picked, told again: what told them may have been among
+        // the requests dropped, or not been made yet, and a server keeps
+        // what a Progress says, not a Stopped.
+        if (pane < embyPanes_.size() && embyPanes_[pane] && embyPanes_[pane]->started) {
+            const auto tracks = embyTracksToReport(pane);
+            const auto& named = embyPanes_[pane]->namedTracks;
+            if (tracks != named) embyReport(pane, "progress", emby::trackChangeEvent(named, tracks));
+        }
+        embyReport(pane, "stopped");
+    }
 }
 
 void App::embyTick() {
@@ -616,8 +649,7 @@ void App::embyTick() {
             continue;
         }
         if (const auto tracks = embyTracksToReport(pane); tracks != slot->toldTracks) {
-            embyReport(pane, "progress",
-                       tracks.audio != slot->toldTracks.audio ? "AudioTrackChange" : "SubtitleTrackChange");
+            embyReport(pane, "progress", emby::trackChangeEvent(slot->toldTracks, tracks));
             continue;
         }
         if (now - slot->lastReport >= kEmbyProgressInterval) embyReport(pane, "progress", "TimeUpdate");

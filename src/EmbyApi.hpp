@@ -700,9 +700,13 @@ inline const char* libraryItemType(const ListPage& page) {
 // Whether a library's page offers to narrow its titles by genre, year, tag
 // and studio: a library of videos, as the home page's latest are of. Its
 // folders' pages do not -- a folder is walked, and what it holds is seen.
-inline bool listTakesFilter(const ListPage& page) {
+// Nor does a TV library while only what is in progress is listed: that
+// lists episodes, which the server does not match by their series' genre,
+// tag or studio.
+inline bool listTakesFilter(const ListPage& page, bool inProgress = false) {
     if (page.kind != ListKind::Library) return false;
     const std::string& type = page.collectionType;
+    if (inProgress && type == "tvshows") return false;
     return type.empty() || type == "movies" || type == "tvshows" || type == "homevideos" || type == "musicvideos";
 }
 
@@ -765,7 +769,7 @@ inline ItemsQuery listQuery(const ListPage& page, const ListArrangement& arrange
     const bool flat = arrangement.flat && listTakesFlat(page);
     // Narrowed, a library walked by folder lists its matching titles from
     // every folder beneath it, as its favorites are.
-    const bool narrowed = listTakesFilter(page) && arrangement.filter.any();
+    const bool narrowed = listTakesFilter(page, arrangement.inProgress) && arrangement.filter.any();
     if (narrowed) {
         query.genres = arrangement.filter.of(FilterKind::Genre).name;
         query.tags = arrangement.filter.of(FilterKind::Tag).name;
@@ -877,11 +881,11 @@ inline bool searchableUnder(const ListPage& page) {
 }
 
 inline ItemsQuery searchQuery(const std::string& parentId, const std::string& term, const std::string& filters,
-                              int limit, const std::string& fields) {
+                              int limit, const std::string& fields, const char* types = kSearchItemTypes) {
     ItemsQuery query;
     query.parentId = parentId;
     query.recursive = true;
-    query.includeTypes = kSearchItemTypes;
+    query.includeTypes = types;
     query.searchTerm = term;
     query.filters = filters;
     query.limit = limit;
@@ -1703,9 +1707,16 @@ inline TrackChoice reportedTracks(const TrackChoice& named, const TrackChoice& v
     return told;
 }
 
+// What the report that tells of them is about, where the tracks it names
+// are not those told last.
+inline const char* trackChangeEvent(const TrackChoice& told, const TrackChoice& now) {
+    return now.audio != told.audio ? "AudioTrackChange" : "SubtitleTrackChange";
+}
+
 // The same streams in a newer list of the video's: a file put beside it
 // moves the numbers of the others there, which are known by their paths. One
-// the newer list has not is no longer named.
+// the newer list has not is no longer named; one the server gives no path
+// for keeps its number.
 inline TrackChoice renumberedTracks(TrackChoice tracks, const std::vector<MediaStream>& before,
                                     const std::vector<MediaStream>& after) {
     const auto renumber = [&](std::optional<int>& index, const char* type) {
@@ -1713,9 +1724,9 @@ inline TrackChoice renumberedTracks(TrackChoice tracks, const std::vector<MediaS
         const auto was = std::find_if(before.begin(), before.end(), [&](const MediaStream& stream) {
             return stream.index == *index && stream.type == type;
         });
-        if (was == before.end() || !was->isExternal) return;
+        if (was == before.end() || !was->isExternal || was->path.empty()) return;
         const auto now = std::find_if(after.begin(), after.end(), [&](const MediaStream& stream) {
-            return stream.isExternal && stream.type == type && !stream.path.empty() && stream.path == was->path;
+            return stream.isExternal && stream.type == type && stream.path == was->path;
         });
         if (now == after.end()) index.reset();
         else index = now->index;

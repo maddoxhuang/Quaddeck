@@ -431,6 +431,10 @@ void App::embyStartResolved(std::size_t pane, const emby::Item& item, const emby
     state.resolving = false;
     state.mediaSourceId = source->id;
     state.playSessionId = info.playSessionId;
+    if (!state.streamsBefore.empty()) {
+        // Nothing of the old number is loaded: the choice is made again below.
+        embyRenumberChoices(pane, std::exchange(state.streamsBefore, {}), source->streams);
+    }
     state.streams = source->streams;
     state.namedTracks = state.toldTracks = emby::namedTracks(*source);
     if (source->runTimeTicks > 0) state.runTimeTicks = source->runTimeTicks;
@@ -470,12 +474,17 @@ void App::embyStartResolved(std::size_t pane, const emby::Item& item, const emby
     // The stream the server names for this account, or, when it names none
     // -- an account set to show subtitles only over foreign audio with no
     // language given names none for anything -- the player's own choice.
-    // The viewer's own, kept when the same video is opened again, goes to
-    // the new source instead.
+    // Named as off, which is what the viewer last made them, they stay off
+    // until one is picked. The viewer's own, kept when the same video is
+    // opened again, goes to the new source instead.
     state.subtitleStream = -1;
     if (subtitleChosenByViewer_[pane]) {
         const SubtitleSelection viewerChoice = subtitleSelection_[pane];
         selectSubtitle(pane, viewerChoice, false);
+    } else if (source->subtitlesOff) {
+        selectSubtitle(pane, {}, false);
+        subtitleChosenByViewer_[pane] = true;
+        appendDiagnostic("Emby: the server has subtitles off for item " + state.itemId);
     } else {
         autoChooseSubtitle(pane, source->defaultSubtitleStreamIndex);
     }

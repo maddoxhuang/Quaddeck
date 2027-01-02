@@ -1411,8 +1411,9 @@ std::vector<PanelRow> App::buildLocalRows(float sheetWidth, std::vector<PanelLis
     {
         const auto folderSort = localFolderSort(localDirectory_);
         const auto key = emby::sortKeyFromIndex(folderSort.sort);
-        std::wstring sort = localSortName(std::max(0, localSortChoice(key)));
-        if (key != emby::SortKey::Random) sort += folderSort.descending ? L" \x2193" : L" \x2191";
+        const int choice = localSortChoice(key);
+        std::wstring sort = localSortName(std::max(0, choice));
+        if (key != emby::SortKey::Random) sort += choice >= 0 && folderSort.descending ? L" \x2193" : L" \x2191";
         // Sort opens its drop-down; Thumbnails and All videos switch at once,
         // lit while they are on, as the Emby browser's filters do.
         PanelRow& toolbar = add.buttons(SettingId::LocalToolbar, {L"Thumbnails", sort + L" \x25BE", L"All videos"});

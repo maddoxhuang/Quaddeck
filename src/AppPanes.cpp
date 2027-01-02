@@ -92,6 +92,9 @@ void App::openSource(std::size_t pane, const std::wstring& path, bool resetAdjus
                                         : std::nullopt;
     const bool retainedAddedMuted = retainEmbyQueue && embyPanes_[pane]->addedMuted;
     const auto retainedTracks = retainEmbyQueue ? embyPanes_[pane]->viewerTracks : emby::TrackChoice{};
+    auto retainedStreams = !retainEmbyQueue ? std::vector<emby::MediaStream>{}
+                         : embyPanes_[pane]->streams.empty() ? embyPanes_[pane]->streamsBefore
+                                                             : embyPanes_[pane]->streams;
     auto retainedLocal = sameMedia ? localPanes_[pane] : std::optional<LocalPanePlayback>{};
     if (perPaneTimelines() || emby::isLocator(path)) detachPaneSeekBarrier(pane);
     const double position = clock_.position();
@@ -160,6 +163,7 @@ void App::openSource(std::size_t pane, const std::wstring& path, bool resetAdjus
             embyPanes_[pane]->queue = std::move(*retainedQueue);
             embyPanes_[pane]->addedMuted = retainedAddedMuted;
             embyPanes_[pane]->viewerTracks = retainedTracks;
+            embyPanes_[pane]->streamsBefore = std::move(retainedStreams);
         }
         refreshAutoLayoutFocus(paneAspectRatios());
         return;

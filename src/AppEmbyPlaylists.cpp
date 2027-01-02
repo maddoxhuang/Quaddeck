@@ -99,6 +99,7 @@ void App::embyPlaylistsArrived(std::uint64_t account, const EmbyClient::Response
             embyPlaylists_.push_back({item.id, utf8ToWideText(emby::displayTitle(item))});
         }
         embyPlaylistsLoaded_ = true;
+        embyPlaylistFoundMade();
     }
     // A menu that is open and still says Loading.
     const auto waiting = std::exchange(embyPlaylistMenuWaiting_, {}).lock();
@@ -108,8 +109,18 @@ void App::embyPlaylistsArrived(std::uint64_t account, const EmbyClient::Response
         if (list) *waiting = embyPlaylists_;
         PanelMenu lines = embyPlaylistLines(waiting.get());
         if (!list) lines.option(0, L"The server did not list them", false, {}, false);
+        // Longer than it was, the card may have to stand higher.
+        const auto place = [&] {
+            return panelMenu_->submenus.empty() ? 0.0F : panelMenu_->submenus.front().layout.card.y;
+        };
+        const float before = place();
         item.children = std::move(lines.items);
         layoutPanelMenu();
+        if (panelMenu_ && place() != before) {
+            panelMenu_->pressing = false;
+            panelMenu_->pressed = -1;
+            panelMenu_->movedAt = GetTickCount64();
+        }
         return;
     }
 }
@@ -217,6 +228,7 @@ void App::embyBeginNewPlaylist(const std::string& itemId, const std::wstring& ti
     }
     blurField();
     embyNewPlaylist_.emplace();
+    embyNewPlaylist_->page = embyPages_.empty() ? std::string{} : embyPageKey(embyPages_.back());
     embyNewPlaylist_->itemId = itemId;
     embyNewPlaylist_->title = title;
     // Typed in, the sheet no longer goes with the pointer.
@@ -236,7 +248,19 @@ void App::embyCreatePlaylist() {
     const std::wstring name = cleanVideoSetName(embyNewPlaylist_->name.text);
     // One without a name is not made: the box waits for it.
     if (name.empty()) return;
+    // The last Enter got no answer: whether it made the playlist is asked
+    // before another is, of the same name or another.
+    if (!embyNewPlaylist_->unanswered.empty()) {
+        embyAskPlaylists(true);
+        showNotice(L"Asking Emby first whether the playlist was created\x2026");
+        return;
+    }
     embyNewPlaylist_->sending = true;
+    embyNewPlaylist_->page = embyPages_.empty() ? std::string{} : embyPageKey(embyPages_.back());
+    embyNewPlaylist_->before.clear();
+    for (const auto& listed : embyPlaylists_) {
+        if (listed.name == name) embyNewPlaylist_->before.push_back(listed.id);
+    }
     if (typingField_ == TextFieldId::EmbyPlaylistName) blurField();
     emby_.request("POST", emby::createPlaylistPath(session.userId, wideToUtf8Text(name), embyNewPlaylist_->itemId), "",
                   [this, account = embyAccountSerial_, name](const EmbyClient::Response& response) {
@@ -252,21 +276,59 @@ void App::embyPlaylistCreated(std::uint64_t account, const std::wstring& name, c
             embySessionExpired();
             return;
         }
-        // The box comes back with the name as it was typed.
+        // The box comes back with the name as it was typed, and the typing
+        // with it where nothing else has been turned to meanwhile.
         embyNewPlaylist_->sending = false;
-        focusField(TextFieldId::EmbyPlaylistName, false);
+        if (typingField_ == TextFieldId::None && !embyPages_.empty() && !embyDetails_ &&
+            embyNewPlaylist_->page == embyPageKey(embyPages_.back()) && embyNewPlaylistShown()) {
+            // Typed in, the sheet no longer goes with the pointer.
+            embyBrowserByEdge_ = false;
+            focusField(TextFieldId::EmbyPlaylistName, false);
+        }
         appendDiagnostic("Emby: a playlist could not be created: " + response.error);
-        showNotice(L"Emby: the playlist was not created (" + utf8ToWideText(response.error) + L")");
+        if (response.status != 0) {
+            showNotice(L"Emby: the playlist was not created (" + utf8ToWideText(response.error) + L")");
+            return;
+        }
+        // It may have been: the playlists, listed again, say.
+        embyNewPlaylist_->unanswered = name;
+        embyPlaylistsLoaded_ = false;
+        embyAskPlaylists(true);
+        showNotice(L"Emby did not answer; the playlist may have been created (" + utf8ToWideText(response.error) + L")");
         return;
     }
     const auto made = std::exchange(embyNewPlaylist_, std::nullopt);
-    appendDiagnostic("Emby: playlist " + emby::parsePlaylistReply(response.body).id + " was created with item " +
-                     made->itemId);
-    showNotice(L"Created " + name + L" with " + made->title);
+    const auto reply = emby::parsePlaylistReply(response.body);
+    appendDiagnostic("Emby: playlist " + reply.id + " was created with item " + made->itemId);
+    // A reply that does not say how many it took is taken as done.
+    if (reply.added.value_or(1) > 0) showNotice(L"Created " + name + L" with " + made->title);
+    else showNotice(L"Created " + name + L", but Emby did not add " + made->title);
     // The menus list it from the next answer on; until then they say that
     // the list is on its way.
     embyPlaylistsLoaded_ = false;
     embyAskPlaylists(true);
+    embyListsChanged();
+    embyRefreshPlaylistPage({});
+}
+
+// The playlists have been listed since a new one got no answer: one of its
+// name that was not there before is it, and the box goes; otherwise Enter
+// sends it again.
+void App::embyPlaylistFoundMade() {
+    if (!embyNewPlaylist_ || embyNewPlaylist_->unanswered.empty()) return;
+    const std::wstring name = std::exchange(embyNewPlaylist_->unanswered, {});
+    const auto& before = embyNewPlaylist_->before;
+    const bool made = std::any_of(embyPlaylists_.begin(), embyPlaylists_.end(), [&](const EmbyPlaylistChoice& listed) {
+        return listed.name == name && std::find(before.begin(), before.end(), listed.id) == before.end();
+    });
+    if (!made) {
+        showNotice(L"Emby did not create " + name + L"; Enter tries again");
+        return;
+    }
+    appendDiagnostic("Emby: a playlist that got no answer was created");
+    // A name typed over it since is another playlist's.
+    if (cleanVideoSetName(embyNewPlaylist_->name.text) == name) embyCancelNewPlaylist();
+    showNotice(L"Created " + name);
     embyListsChanged();
     embyRefreshPlaylistPage({});
 }
@@ -359,6 +421,20 @@ void App::embyPlaylistEntryRemoved(std::uint64_t account, const EmbyPlaylistChan
         if (embyPendingPlay_ && embyPendingPlay_->queue.page == key) {
             emby::removeEntryFromQueue(embyPendingPlay_->queue, change.itemId, change.entryId);
         }
+        // And out of what an information page opened from that playlist
+        // would play on from, but for the entry it was opened from.
+        embyForEachHeldCopy([](std::vector<emby::Item>&, int*) {}, [&](EmbyDetails& details) {
+            if (details.sourcePage != key) return;
+            for (std::size_t i = 0; i < details.sourceItems.size(); ++i) {
+                const auto& entry = details.sourceItems[i];
+                if (entry.id != change.itemId || entry.playlistItemId != change.entryId) continue;
+                const int at = static_cast<int>(i);
+                if (at == details.sourceChosen) return;
+                details.sourceItems.erase(details.sourceItems.begin() + at);
+                if (at < details.sourceChosen) --details.sourceChosen;
+                return;
+            }
+        });
         appendDiagnostic("Emby: entry " + change.entryId + " was taken out of playlist " + change.playlistId);
         showNotice(L"Removed from " + change.playlist + L": " + change.title);
     }

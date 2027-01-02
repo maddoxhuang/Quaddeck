@@ -62,8 +62,9 @@ inline bool localHasSubtitles(const LocalEntry& entry) {
 
 // Orders entries already sorted by name (Explorer's order): by size, date
 // or length on top of that, reversed on request, or shuffled -- one shuffle
-// per seed, so the order holds while a folder is being walked. Release and
-// last played mean nothing to a folder and stay by name.
+// per seed, so the order holds while a folder is being walked. An order only
+// Emby has means nothing to a folder, which stays by name, whichever way
+// that order runs.
 inline void orderLocalEntries(std::vector<LocalEntry>& entries, emby::SortKey key, bool descending,
                               std::uint64_t seed) {
     if (key == emby::SortKey::Random) {
@@ -87,6 +88,8 @@ inline void orderLocalEntries(std::vector<LocalEntry>& entries, emby::SortKey ke
         std::stable_sort(entries.begin(), entries.end(), [&](const LocalEntry& left, const LocalEntry& right) {
             return key == emby::SortKey::Size ? left.size < right.size : left.written < right.written;
         });
+    } else if (key != emby::SortKey::Name) {
+        return;
     }
     if (descending) std::reverse(entries.begin(), entries.end());
 }

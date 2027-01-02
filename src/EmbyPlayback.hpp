@@ -25,6 +25,9 @@ struct PlaybackQueue {
     // page or adopted.
     std::optional<SortKey> sortedHere;
     bool sortedHereDescending{};
+    // The entry under the cursor was taken out of the playlist: it goes
+    // once the cursor leaves it (moveQueueCursor).
+    bool cursorTakenOut{};
 };
 
 // A list a sort key put in an order here takes its page's answer in that
@@ -88,7 +91,10 @@ inline void removeFromQueue(PlaybackQueue& queue, const std::string& itemId) {
     for (std::size_t i = 0; i < queue.items.size(); ++i) {
         const bool current = queue.cursor >= 0 && i == static_cast<std::size_t>(queue.cursor);
         if (queue.items[i].id == itemId) {
-            if (current) cursor = static_cast<int>(kept.size()) - 1;
+            if (current) {
+                cursor = static_cast<int>(kept.size()) - 1;
+                queue.cursorTakenOut = false;
+            }
             continue;
         }
         if (current) cursor = static_cast<int>(kept.size());
@@ -100,17 +106,33 @@ inline void removeFromQueue(PlaybackQueue& queue, const std::string& itemId) {
 
 // An entry taken out of the playlist a queue came from leaves the queue
 // too: that entry alone, not another of the same video. The one the cursor
-// names stays, so that Next is still the one that follows it.
+// names stays until the cursor leaves it, so that Next is still the one
+// that follows it.
 inline void removeEntryFromQueue(PlaybackQueue& queue, const std::string& itemId, const std::string& entryId) {
     if (entryId.empty()) return;
     for (std::size_t i = 0; i < queue.items.size(); ++i) {
         if (queue.items[i].id != itemId || queue.items[i].playlistItemId != entryId) continue;
         const int at = static_cast<int>(i);
-        if (at == queue.cursor) return;
+        if (at == queue.cursor) {
+            queue.cursorTakenOut = true;
+            return;
+        }
         queue.items.erase(queue.items.begin() + at);
         if (at < queue.cursor) --queue.cursor;
         return;
     }
+}
+
+// The cursor goes to another entry, and the one it leaves goes from the
+// queue where it was taken out of the playlist while it played.
+inline void moveQueueCursor(PlaybackQueue& queue, int index) {
+    const int left = queue.cursor;
+    queue.cursor = index;
+    if (!queue.cursorTakenOut || left == index) return;
+    queue.cursorTakenOut = false;
+    if (left < 0 || static_cast<std::size_t>(left) >= queue.items.size()) return;
+    queue.items.erase(queue.items.begin() + left);
+    if (left < queue.cursor) --queue.cursor;
 }
 
 namespace playback_detail {

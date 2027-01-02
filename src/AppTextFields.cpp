@@ -173,12 +173,6 @@ void App::blurField() {
     if (id == TextFieldId::EmbySearch && embySearchEditedTick_ != 0) embySearchCommit();
     // A set's new name is kept when the box is left, as by Enter.
     if (id == TextFieldId::VideoSetName) commitVideoSetRename();
-    // A playlist is made by Enter alone: a name typed waits in its box, and
-    // a box left empty goes.
-    if (id == TextFieldId::EmbyPlaylistName && embyNewPlaylist_ &&
-        cleanVideoSetName(embyNewPlaylist_->name.text).empty()) {
-        embyCancelNewPlaylist();
-    }
 }
 
 void App::fieldCancelComposition() {
@@ -401,6 +395,14 @@ void App::fieldsWhenDue(unsigned long long now) {
     // is on its way.
     if (typingField_ != TextFieldId::None && !fieldShown(typingField_)) blurField();
     embySearchWhenDue(now);
+    // A playlist is made by Enter alone: a name typed waits in its box, and
+    // a box left empty goes -- once the press that left it is let go and
+    // has done what it does, for the rows under the box move up as it goes.
+    if (embyNewPlaylist_ && !embyNewPlaylist_->sending && typingField_ != TextFieldId::EmbyPlaylistName &&
+        pressedPanelKind_ == PanelHitKind::None && !panelPressArmed_ && controlDrag_ == ControlDrag::None &&
+        cleanVideoSetName(embyNewPlaylist_->name.text).empty()) {
+        embyCancelNewPlaylist();
+    }
 }
 
 const PanelRowGeometry* App::fieldGeometry(TextFieldId id, const PanelRow** row) const {

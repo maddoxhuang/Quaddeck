@@ -1595,6 +1595,7 @@ void App::panelMenuPress(POINT local) {
         closePanelMenu();
         return;
     }
+    if (panelMenuJustMoved()) return;
     const auto depth = static_cast<std::size_t>(card);
     open.pressing = true;
     open.pressedDepth = depth;
@@ -1652,10 +1653,17 @@ void App::panelMenuRightClick(POINT local) {
         closePanelMenu();
         return;
     }
+    if (panelMenuJustMoved()) return;
     const auto depth = static_cast<std::size_t>(card);
     const int index = panelMenuItemAt(panelMenu_->layoutAt(depth), panelMenu_->itemsAt(depth),
                                       static_cast<float>(local.x), static_cast<float>(local.y));
     if (index >= 0) choosePanelMenuItem(index, depth);
+}
+
+// A card an answer has just laid out anew somewhere else takes no press for
+// a moment: one made then was on its way to the line that stood there.
+bool App::panelMenuJustMoved() const {
+    return panelMenu_ && panelMenu_->movedAt != 0 && GetTickCount64() - panelMenu_->movedAt < GetDoubleClickTime();
 }
 
 void App::panelMenuKey(WPARAM key) {
