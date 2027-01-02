@@ -1220,6 +1220,16 @@ private:
     static emby::ListPage embyListPage(const EmbyPage& page);
     // The request a list or TV hierarchy page makes, without the server.
     std::string embyListPath(const EmbyPage& page, int startIndex, int limit) const;
+    // The page's list is in the order of the server's SortName.
+    bool embyListsByName(const EmbyPage& page) const;
+    // Sort's ways to a letter, and where each goes: an entry's place, and
+    // its id for a list that changes under the open menu.
+    struct EmbyLetterTarget {
+        int index{};
+        std::string id;
+    };
+    std::vector<EmbyLetterTarget> embyAppendLetters(PanelMenu& menu) const;
+    void embyGoToEntry(const EmbyLetterTarget& to);
     // What a Search page asks under: every library, one request each, or
     // the folder it was opened in alone.
     std::vector<std::string> embySearchParents(const EmbyPage& page) const;

@@ -92,6 +92,36 @@ struct Chapter {
     bool isMarker() const { return !marker.empty() && marker != "Chapter"; }
 };
 
+// Where a list by name has a title, from the server's SortName: 'A' to 'Z',
+// '#' for a digit or a sign, and for the scripts the server keeps together
+// 'h' (Chinese characters, kanji among them), 'k' (kana), 'g' (Hangul) and
+// 'o' (any other). 0 for none, and for a marked Latin letter, which stands
+// among the plain ones and must not start a group of its own.
+inline char titleLetter(std::string_view sortName) {
+    if (sortName.empty()) return 0;
+    const auto byte = [&](std::size_t i) -> std::uint32_t {
+        return i < sortName.size() ? static_cast<unsigned char>(sortName[i]) : 0U;
+    };
+    const auto tail = [&](std::size_t i) { return byte(i) & 0x3FU; };
+    std::uint32_t code = byte(0);
+    if (code >= 0xF0) code = (code & 0x07U) << 18 | tail(1) << 12 | tail(2) << 6 | tail(3);
+    else if (code >= 0xE0) code = (code & 0x0FU) << 12 | tail(1) << 6 | tail(2);
+    else if (code >= 0x80) code = (code & 0x1FU) << 6 | tail(1);
+    const auto within = [&](std::uint32_t first, std::uint32_t last) { return code >= first && code <= last; };
+    // A full-width form stands with what it is a form of.
+    if (within(0xFF01, 0xFF5E)) code -= 0xFEE0;
+    if (within('a', 'z')) return static_cast<char>(code - 'a' + 'A');
+    if (within('A', 'Z')) return static_cast<char>(code);
+    // Signs: also general and CJK punctuation, symbols and emoji.
+    if (code < 0xC0 || within(0x2000, 0x2E7F) || within(0x3000, 0x303F) || code == 0x30FB ||
+        within(0x1F000, 0x1FFFF)) return '#';
+    if (code < 0x250) return 0;
+    if (within(0x3040, 0x30FF) || within(0x31F0, 0x31FF) || within(0xFF61, 0xFF9F)) return 'k';
+    if (within(0x2E80, 0x2FFF) || within(0x3400, 0x9FFF) || within(0xF900, 0xFAFF) || within(0x20000, 0x3FFFF)) return 'h';
+    if (within(0x1100, 0x11FF) || within(0x3130, 0x318F) || within(0xAC00, 0xD7FF)) return 'g';
+    return 'o';
+}
+
 // One library entry: a view, folder, series, season, episode, movie, home
 // video or photo. Emby sends the same BaseItemDto for all of them.
 struct Item {
@@ -102,6 +132,7 @@ struct Item {
     int indexNumberEnd{-1};
     int productionYear{};
     bool isFolder{};
+    char letter{};  // its place in a list by name (titleLetter), with Fields=SortName
     std::int64_t runTimeTicks{};
     std::int64_t positionTicks{};
     bool played{};
@@ -1949,6 +1980,43 @@ inline bool hasExternalTextSubtitle(const json& streams) {
     });
 }
 
+// The picture's range by its usual name. ExtendedVideoType is the field meant
+// for it; without it, VideoRange as the server words it.
+inline std::string videoRangeName(const json& stream) {
+    const auto type = metadataString(stream, "ExtendedVideoType", 64);
+    if (type == "DolbyVision") {
+        auto profile = metadataString(stream, "ExtendedVideoSubTypeDescription", 64);
+        if (!profile.starts_with("Profile ")) return "Dolby Vision";
+        profile.front() = 'p';
+        return "Dolby Vision " + profile;
+    }
+    if (type == "Hdr10Plus") return "HDR10+";
+    if (type == "Hdr10") return "HDR10";
+    if (type == "HyperLogGamma") return "HLG";
+    const auto range = metadataString(stream, "VideoRange", 64);
+    return range == "SDR" ? std::string{} : range;
+}
+
+// What a track carries over its channels, which its codec does not say. In
+// its Profile from server 4.11.0.22; before, only its title may name it.
+inline std::string objectSoundName(const json& stream) {
+    const auto lowered = [&](const char* key) {
+        std::string text = metadataString(stream, key);
+        std::transform(text.begin(), text.end(), text.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return text;
+    };
+    const auto codec = lowered("Codec");
+    for (const char* key : {"Profile", "Title"}) {
+        const auto words = lowered(key);
+        const auto has = [&](const char* word) { return words.find(word) != std::string::npos; };
+        if ((codec == "truehd" || codec == "eac3") && has("atmos")) return "Dolby Atmos";
+        // Not "DTS-XLL", the lossless part of DTS-HD MA.
+        if ((codec == "dts" || codec == "dca") && (has("dts:x") || (has("dts-x") && !has("dts-xll")))) return "DTS:X";
+    }
+    return {};
+}
+
 inline void metadataTechnicalInfo(Item& item, const json& streams) {
     if (!streams.is_array()) return;
     const auto append = [](std::string& text, const std::string& part) {
@@ -1967,7 +2035,10 @@ inline void metadataTechnicalInfo(Item& item, const json& streams) {
         std::transform(codec.begin(), codec.end(), codec.begin(),
                        [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
         std::string info;
-        append(info, codec);
+        const auto sound = type == "Audio" ? objectSoundName(stream) : std::string{};
+        // DTS:X names its codec too; Atmos rides on TrueHD or E-AC-3.
+        if (sound != "DTS:X") append(info, codec);
+        append(info, sound);
         if (type == "Video") {
             if (!item.videoInfo.empty()) continue;
             const int width = nonnegativeInt(stream, "Width", 0);
@@ -1975,8 +2046,7 @@ inline void metadataTechnicalInfo(Item& item, const json& streams) {
             if (width > 0 && width <= 32768 && height > 0 && height <= 32768) {
                 append(info, std::to_string(width) + "\xC3\x97" + std::to_string(height));
             }
-            const auto range = metadataString(stream, "VideoRange", 64);
-            if (range != "SDR") append(info, range);
+            append(info, videoRangeName(stream));
             if (info.empty()) info = metadataString(stream, "DisplayTitle");
             item.videoInfo = std::move(info);
         } else {
@@ -2109,6 +2179,7 @@ inline Item itemFromJson(const json& j) {
     const int year = nonnegativeInt(j, "ProductionYear", 0);
     item.productionYear = year > 0 && year <= 9999 ? year : 0;
     item.isFolder = flag(j, "IsFolder");
+    item.letter = titleLetter(metadataString(j, "SortName"));
     item.runTimeTicks = integer(j, "RunTimeTicks");
     item.width = static_cast<int>(integer(j, "Width"));
     item.height = static_cast<int>(integer(j, "Height"));

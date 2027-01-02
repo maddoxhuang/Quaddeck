@@ -939,9 +939,10 @@ std::string App::embyListPath(const EmbyPage& page, int startIndex, int limit) c
     arrangement.favorites = embyPageFavorites(page);
     arrangement.filter = page.filter;
     arrangement.inProgress = page.inProgress;
-    // With what its entries then say of that order (embyShownOrder).
-    const std::string fields =
-        std::string(kEmbyListFields) + (pageSort.ownOrder ? "" : emby::sortFields(arrangement.sort));
+    // With what its entries then say of that order (embyShownOrder), and by
+    // name what puts each under its letter (embyAppendLetters).
+    std::string fields = std::string(kEmbyListFields) + (pageSort.ownOrder ? "" : emby::sortFields(arrangement.sort));
+    if (embyListsByName(page)) fields += ",SortName";
     return emby::itemsPath(userId, emby::listQuery(embyListPage(page), arrangement, startIndex, limit, fields));
 }
 
@@ -970,6 +971,112 @@ std::string App::embySearchPath(const std::string& parentId, const std::string& 
                                                  emby::sortFields(emby::sortKeyFromIndex(embyBrowser_.sort)),
                                              embyListsInProgress() ? emby::kInProgressItemTypes
                                                                    : emby::kSearchItemTypes));
+}
+
+namespace {
+// Sort's commands for letters start past its orders'.
+constexpr unsigned kLetterCommand = 1000;
+// Fewer entries are found by looking, as in Emby's own client.
+constexpr std::size_t kLettersOver = 30;
+constexpr std::size_t kLettersPerLine = 9;
+constexpr std::string_view kLetters = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+struct ScriptLine {
+    char letter;
+    const wchar_t* label;
+};
+constexpr ScriptLine kScriptLines[]{
+    {'h', L"Chinese characters"}, {'k', L"Kana"}, {'g', L"Hangul"}, {'o', L"Other scripts"}};
+}  // namespace
+
+bool App::embyListsByName(const EmbyPage& page) const {
+    using Kind = EmbyPage::Kind;
+    if (page.kind != Kind::Library && page.kind != Kind::Folder && page.kind != Kind::Playlist &&
+        page.kind != Kind::Favorites) return false;
+    return !emby::listInOwnOrder(embyListPage(page)) &&
+           emby::sortKeyFromIndex(embyPageSort(page).sort) == emby::SortKey::Name;
+}
+
+std::vector<App::EmbyLetterTarget> App::embyAppendLetters(PanelMenu& menu) const {
+    std::vector<EmbyLetterTarget> targets;
+    if (embyPages_.empty() || !embyListsByName(embyPages_.back()) || embyLoading_) return targets;
+    const auto* only = embyListsExternalOnly() ? embyExternalList().shown.get() : nullptr;
+    const std::size_t shown = only ? only->size() : embyItems_.size();
+    const auto indexAt = [&](std::size_t place) { return only ? (*only)[place] : static_cast<int>(place); };
+    const auto itemAt = [&](std::size_t place) -> const emby::Item& {
+        return embyItems_[static_cast<std::size_t>(indexAt(place))];
+    };
+    // Folders first, then the videos, each in order from its first letter
+    // again; a list that mixes them is one run.
+    std::size_t folders = 0;
+    while (folders < shown && itemAt(folders).isFolder) ++folders;
+    for (std::size_t place = folders; place < shown; ++place) {
+        if (itemAt(place).isFolder) {
+            folders = 0;
+            break;
+        }
+    }
+    const auto top = panelListPlaceAt(panelLayout_, panelRuns_, panelLayout_.scroll, uiScale_);
+    const auto topRow = top ? panelListRowOf(panelRuns_, SettingId::EmbyItem, top->param) : std::nullopt;
+    const auto append = [&](std::size_t begin, std::size_t end, const wchar_t* label) {
+        if (end - begin <= kLettersOver) return;
+        std::array<int, 128> first;
+        first.fill(-1);
+        int found = 0;
+        for (std::size_t place = begin; place < end; ++place) {
+            const auto letter = static_cast<std::size_t>(itemAt(place).letter);
+            if (!letter || first[letter] >= 0) continue;
+            first[letter] = indexAt(place);
+            ++found;
+        }
+        if (found < 2) return;
+        // The letter the list's top line is in, or the last to start there.
+        std::size_t current = 0;
+        if (topRow && top->param >= indexAt(begin) && top->param <= indexAt(end - 1)) {
+            for (std::size_t letter = 1; letter < first.size(); ++letter) {
+                if (first[letter] < 0 || (current && first[letter] < first[current])) continue;
+                const auto row = panelListRowOf(panelRuns_, SettingId::EmbyItem, first[letter]);
+                if (row && *row <= *topRow) current = letter;
+            }
+        }
+        if (targets.empty()) menu.separator();
+        const auto commandFor = [&](std::size_t letter) {
+            const int index = first[letter];
+            targets.push_back({index, embyItems_[static_cast<std::size_t>(index)].id});
+            return kLetterCommand + static_cast<unsigned>(targets.size() - 1);
+        };
+        PanelMenu card;
+        for (std::size_t i = 0; i < kLetters.size(); ++i) {
+            if (i && i % kLettersPerLine == 0) card.separator();
+            const auto letter = static_cast<std::size_t>(kLetters[i]);
+            const bool has = first[letter] >= 0;
+            card.segment(has ? commandFor(letter) : 0, std::wstring(1, static_cast<wchar_t>(kLetters[i])),
+                         letter == current, has);
+        }
+        card.separator();
+        for (const auto& line : kScriptLines) {
+            const auto letter = static_cast<std::size_t>(line.letter);
+            if (first[letter] >= 0) card.option(commandFor(letter), line.label, letter == current);
+        }
+        if (embyTotal_ > static_cast<int>(embyItems_.size())) {
+            card.separator().option(0, embyLoadingMore_ ? L"Loading more\x2026" : L"Not all loaded", false, {}, false);
+        }
+        menu.submenu(label, std::move(card));
+    };
+    const bool both = folders > kLettersOver && shown - folders > kLettersOver;
+    append(0, folders, both ? L"Go to folder" : L"Go to letter");
+    append(folders, shown, both ? L"Go to video" : L"Go to letter");
+    return targets;
+}
+
+void App::embyGoToEntry(const EmbyLetterTarget& to) {
+    // By its id: a page that came under the open menu may have moved it.
+    const auto param = listEntryParam(utf8ToWideText(to.id), to.index);
+    if (!param) return;
+    const auto scroll = panelScrollToListPlace(panelLayout_, panelRuns_, SettingId::EmbyItem,
+                                               PanelListPlace{*param}, uiScale_);
+    if (!scroll) return;
+    listFollow_.reset();
+    settingsScroll_ = *scroll;
 }
 
 void App::embyToolbarAction(int part) {
@@ -1012,6 +1119,7 @@ void App::embyToolbarAction(int part) {
     }
     if (part == 1 && !arrange) return;
     PanelMenu menu;
+    std::vector<EmbyLetterTarget> letters;
     if (part == 0) {
         const int view = embyShownView();
         menu.option(1, L"List", view == 0);
@@ -1025,13 +1133,19 @@ void App::embyToolbarAction(int part) {
             menu.option(static_cast<unsigned>(10 + index), emby::sortKeyName(key),
                         !ownOrder && pageSort == index, sortShortcut(key));
         }
+        letters = embyAppendLetters(menu);
     }
     openPanelMenu(std::move(menu), SettingId::EmbyToolbar, part, -1,
-                  [this, part, account, pageKey, playlist](unsigned command) {
+                  [this, part, account, pageKey, playlist, letters](unsigned command) {
         // Chosen later: replies may have moved the account or the page on.
         if (!command || account != embyAccountSerial_ || embyDetails_ || embyPages_.empty() ||
             pageKey != embyPageKey(embyPages_.back()) || !settingsOpen_ || !embyBrowserOpen_ ||
             browserSource_ != BrowserSource::Emby) return;
+        // A letter moves the list; there is nothing to save.
+        if (command >= kLetterCommand) {
+            if (command - kLetterCommand < letters.size()) embyGoToEntry(letters[command - kLetterCommand]);
+            return;
+        }
         // The thumbnails shown over the browser's Posters leave it alone when
         // chosen, so the view already shown is no choice at all.
         if (part == 0 && command <= 3) {

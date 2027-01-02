@@ -1484,7 +1484,8 @@ void App::openPanelSubmenu(std::size_t depth, int index, bool byKeyboard) {
     // than half of it shows, comes into view first: a submenu hangs only
     // from a line in view.
     open.layoutAt(depth).scroll = panelMenuScrollToShow(open.layoutAt(depth), index);
-    if (depth == open.submenus.size() || open.submenus[depth].from != index) {
+    const bool opened = depth == open.submenus.size() || open.submenus[depth].from != index;
+    if (opened) {
         closePanelSubmenus(depth);
         open.submenus.push_back({index, {}, -1, GetTickCount64()});
     }
@@ -1492,6 +1493,15 @@ void App::openPanelSubmenu(std::size_t depth, int index, bool byKeyboard) {
         open.keyDepth = depth + 1;
         open.highlightedAt(depth + 1) = panelMenuStep(open.itemsAt(depth + 1), -1, 1);
     }
+    layoutPanelMenu();
+    // Laid out, a card cut to its room is known: it opens at what is ticked.
+    // The layout may have closed the menu.
+    if ((!opened && !byKeyboard) || !panelMenu_ || panelMenu_->submenus.size() <= depth) return;
+    auto& laid = *panelMenu_;
+    const int ticked = panelMenuOpeningLine(laid.layoutAt(depth + 1), laid.itemsAt(depth + 1));
+    if (ticked < 0) return;
+    laid.layoutAt(depth + 1).scroll = panelMenuScrollToCentre(laid.layoutAt(depth + 1), ticked);
+    if (byKeyboard) laid.highlightedAt(depth + 1) = ticked;
     layoutPanelMenu();
 }
 

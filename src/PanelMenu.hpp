@@ -36,9 +36,8 @@ enum class PanelMenuItemKind {
     Option,
     // On or off by itself: it wears a switch.
     Check,
-    // Segments in a row share one line, the chosen one filled. No menu has
-    // them now: the sort's direction is gone, and the browsers' Folders /
-    // All videos is a toolbar button of its own.
+    // Segments in a row share one line, the chosen one filled: the letters
+    // of Sort's Go to letter, the picture's zoom.
     Segment,
     Separator,
     // A line that opens a card of its own beside it, its `children`, as a
@@ -569,6 +568,28 @@ inline int panelMenuStep(const std::vector<PanelMenuItem>& items, int from, int 
         if (panelMenuSelectable(items[static_cast<std::size_t>(index)])) return index;
     }
     return -1;
+}
+
+// The line a submenu's card too tall for its room opens at: its ticked
+// option, as the chapter playing is. -1 where every line shows, or none is
+// ticked: it opens at its top.
+inline int panelMenuOpeningLine(const PanelMenuLayout& layout, const std::vector<PanelMenuItem>& items) {
+    if (layout.maxScroll <= 0.0F) return -1;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (items[i].kind == PanelMenuItemKind::Option && items[i].checked && panelMenuSelectable(items[i])) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+// The scroll that puts item `index`'s line in the middle of the view, as far
+// as the card's ends let it.
+inline float panelMenuScrollToCentre(const PanelMenuLayout& layout, int index) {
+    if (index < 0 || static_cast<std::size_t>(index) >= layout.items.size()) return layout.scroll;
+    const OverlayRect& line = layout.items[static_cast<std::size_t>(index)];
+    const float off = line.y + line.height * 0.5F - (layout.view.y + layout.view.height * 0.5F);
+    return std::clamp(layout.scroll + off, 0.0F, layout.maxScroll);
 }
 
 }  // namespace quaddeck
