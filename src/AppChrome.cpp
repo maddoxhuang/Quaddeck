@@ -2754,15 +2754,52 @@ void App::showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anch
 }
 
 void App::reopenZoomRow(std::size_t pane, WindowMenuAnchor anchor, unsigned pressed) {
+    const auto chosen = chosenMenuLine_;
     showVideoControl(BarItem::View, pane, anchor);
     if (!panelMenu_) return;
+    const auto keyAt = [&] {
+        const auto& items = panelMenu_->menu.items;
+        const auto key = std::find_if(items.begin(), items.end(), [&](const auto& each) { return each.command == pressed; });
+        return key == items.end() ? -1 : static_cast<int>(key - items.begin());
+    };
+    const int index = keyAt();
+    if (index < 0) return;
+    const auto middle = [&] {
+        const OverlayRect& key = panelMenu_->layout.items[static_cast<std::size_t>(index)];
+        return std::pair{key.x + key.width / 2.0F, key.y + key.height / 2.0F};
+    };
+    const bool underPointer = chosen && chosen->submenu && chosen->pointer;
+    if (underPointer) {
+        // Opened anew rather than moved, so that the next step finds it here
+        // again. Kept in the window by its anchor: a card past the edge is
+        // turned to the other side of it.
+        const OverlayRect card = panelMenu_->layout.card;
+        const OverlayRect bounds = windowMenuBounds();
+        const float margin = panelMenu_->metrics.margin * uiScale_;
+        const auto [x, y] = middle();
+        const auto corner = [margin](float wanted, float from, float to, float size) {
+            return static_cast<LONG>(std::floor(std::max(from + margin, std::min(wanted, to - margin - size))));
+        };
+        showVideoControl(BarItem::View, pane, WindowMenuAnchor{POINT{
+            corner(static_cast<float>(chosen->pointer->x) - (x - card.x), bounds.x, bounds.right(), card.width),
+            corner(static_cast<float>(chosen->pointer->y) - (y - card.y), bounds.y, bounds.bottom(), card.height)}});
+        if (!panelMenu_ || keyAt() != index) return;
+    }
+    // In a card cut to a short window the row stays where it was, and comes
+    // into view where it was not.
+    const float scroll = underPointer ? middle().second - static_cast<float>(chosen->pointer->y)
+                         : chosen && !chosen->submenu ? chosen->scroll
+                                                      : panelMenuScrollToShow(panelMenu_->layout, index);
+    if (panelMenu_->layout.maxScroll > 0.0F) {
+        panelMenu_->layout.scroll = scroll;
+        layoutPanelMenu();
+        if (!panelMenu_) return;
+    }
     auto& open = *panelMenu_;
     // The menu that was there: it does not fade in again.
     open.openedAt = 0;
     const auto& items = open.menu.items;
-    const auto key = std::find_if(items.begin(), items.end(), [&](const auto& each) { return each.command == pressed; });
-    if (key == items.end()) return;
-    const int index = static_cast<int>(key - items.begin());
+    const auto key = items.begin() + index;
     if (panelMenuSelectable(*key)) {
         open.highlighted = index;
         return;

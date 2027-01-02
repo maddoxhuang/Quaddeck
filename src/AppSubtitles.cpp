@@ -765,30 +765,51 @@ void App::showSubtitlesSkippedBack(const PaneArray<double>& from) {
             continue;
         }
         auto& back = skipBackSubtitles_[pane];
-        back.until = std::min(skipBackSubtitlesUntil(back.until, from[pane], currentSourceTime(pane)),
-                              source->duration());
-        if (!(back.until > 0.0) || drawnSubtitle(pane).kind != SubtitleKind::None) continue;
+        back.seen = currentSourceTime(pane);
+        back.until = std::min(skipBackSubtitlesUntil(back.until, from[pane], back.seen), source->duration());
+        if (!(back.until > 0.0) || subtitleSelection_[pane].kind != SubtitleKind::None) continue;
         // None chosen: the one the switch would choose, without choosing it.
-        const auto options = subtitleOptions(pane);
-        const int best = preferredSubtitle(pane, options, -1);
-        if (best < 0) {
+        // Looked for at each step: the language wanted, the files and the
+        // server's list may be others by now.
+        const auto wanted = subtitleToBorrow(pane);
+        if (wanted.kind == SubtitleKind::None) {
             back.until = 0.0;
-            continue;
+        } else if (!(back.borrowed == wanted)) {
+            back.borrowed = wanted;
+            loadSubtitle(pane, wanted);
         }
-        back.borrowed = options[static_cast<std::size_t>(best)].what;
-        loadSubtitle(pane, back.borrowed);
+    }
+}
+
+App::SubtitleSelection App::subtitleToBorrow(std::size_t pane) {
+    auto options = subtitleOptions(pane);
+    auto* refused = embyPanes_[pane] ? &embyPanes_[pane]->subtitlesRefused : nullptr;
+    for (;;) {
+        for (auto& option : options) {
+            option.unreadable = option.unreadable || (refused && option.what.kind == SubtitleKind::EmbyStream &&
+                                                      refused->contains(option.what.stream));
+        }
+        const int best = preferredSubtitle(pane, options, -1);
+        if (best >= 0) return options[static_cast<std::size_t>(best)].what;
+        // With nothing else to show, one the server would not hand over is
+        // asked for again; one without lines is not.
+        if (!refused || std::erase_if(*refused, [](const auto& each) { return each.second == SubtitleRead::Unreadable; }) == 0) {
+            return {};
+        }
+        options = subtitleOptions(pane);
     }
 }
 
 void App::endSkipBackSubtitles() {
     for (std::size_t pane = 0; pane < sources_.size(); ++pane) {
-        double& until = skipBackSubtitles_[pane].until;
-        if (!(until > 0.0) || !sources_[pane]) continue;
+        auto& back = skipBackSubtitles_[pane];
+        if (!(back.until > 0.0) || !sources_[pane]) continue;
         const double at = currentSourceTime(pane);
-        // Back by its own loop or repeat, as tick() tells it: every seek
-        // moves lastVideoMappedTimes_ along.
+        // Back by its own loop, however short, as tick() tells it: every
+        // seek moves lastVideoMappedTimes_ along.
         const bool wrapped = lastVideoMappedTimes_[pane] >= 0.0 && at + 0.020 < lastVideoMappedTimes_[pane];
-        if (wrapped || skipBackSubtitlesOver(until, at)) until = 0.0;
+        if (wrapped || skipBackSubtitlesOver(back.until, back.seen, at)) back.until = 0.0;
+        back.seen = at;
     }
 }
 

@@ -1371,10 +1371,11 @@ void App::embySetSort(int sort) {
     if (ownFolderSorts_ && !embyPages_.empty()) {
         recordFolderSort(folderSorts_, embyPageSortKey(embyPages_.back()), next);
     }
-    if (embyPages_.size() <= 1) {
-        // The home page is in no sort: nothing is asked for it, but what
-        // the information page closed over it dropped -- its libraries,
-        // Continue watching and the shelves -- goes on.
+    if (embyPages_.size() <= 1 || embyPages_.back().kind == EmbyPage::Kind::Resume) {
+        // The home page is in no sort, nor is all of Continue watching:
+        // nothing is asked for them, but what the information page closed
+        // over them dropped -- the libraries, Continue watching and the
+        // shelves -- goes on.
         if (closedDetails) embyResumeList();
         return;
     }
@@ -1696,6 +1697,11 @@ void App::sortListBy(int sort) {
     orderLocalList();
     std::wstring notice = std::wstring(L"Sort: ") + emby::sortKeyName(key);
     if (key != emby::SortKey::Random) notice += embyBrowser_.descending ? L", descending" : L", ascending";
+    // The one list on show that stays as it is.
+    if (browserOpen && source == BrowserSource::Emby && !embyPages_.empty() &&
+        embyPages_.back().kind == EmbyPage::Kind::Resume) {
+        notice += L"  (Continue watching keeps its own order)";
+    }
     showNotice(notice);
     scheduleAppSettingsSave();
 }

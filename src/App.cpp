@@ -1115,6 +1115,8 @@ void App::tick() {
             clock_.seek(timeline);
         }
         lastVideoMappedTimes_[index] = landing->seconds;
+        // Still the step that asked for it, if one did.
+        skipBackSubtitles_[index].seen = landing->seconds;
         audio_.flush(index, landing->audioGeneration);
         std::ostringstream message;
         message << "Seek landed on keyframe pane=" << (index + 1) << " at=" << std::fixed

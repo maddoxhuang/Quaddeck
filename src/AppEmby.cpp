@@ -158,10 +158,11 @@ void App::embyConfigure(const emby::Session& session) {
         // The playlists were the old account's, and so is a new one named.
         embyPlaylistAsking_.clear();
         embyPlaylists_.clear();
-        embyPlaylistsLoaded_ = embyPlaylistsAsking_ = false;
+        embyPlaylistsLoaded_ = embyPlaylistsWhole_ = embyPlaylistsAsking_ = false;
         embyPlaylistsAskedTick_ = 0;
         embyPlaylistMenuWaiting_.reset();
         embyNewPlaylist_.reset();
+        embyPlaylistUnanswered_.reset();
     }
     emby_.configure(session);
     embyImages_.setAccept("image/*");
@@ -546,7 +547,10 @@ void App::embyRenumberChoices(std::size_t pane, const std::vector<emby::MediaStr
                               const std::vector<emby::MediaStream>& after) {
     auto& state = *embyPanes_[pane];
     state.viewerTracks = emby::renumberedTracks(state.viewerTracks, before, after);
-    auto& selection = subtitleSelection_[pane];
+    state.subtitlesRefused.clear();
+    // The one chosen or, with none, the one a step back borrowed.
+    const bool chosen = subtitleSelection_[pane].kind != SubtitleKind::None;
+    auto& selection = chosen ? subtitleSelection_[pane] : skipBackSubtitles_[pane].borrowed;
     if (selection.kind != SubtitleKind::EmbyStream) return;
     const auto now = emby::renumberedTracks({std::nullopt, selection.stream}, before, after).subtitle;
     if (now == selection.stream) return;
@@ -560,7 +564,7 @@ void App::embyRenumberChoices(std::size_t pane, const std::vector<emby::MediaStr
         return;
     }
     selection = {};
-    subtitleChosenByViewer_[pane] = false;
+    if (chosen) subtitleChosenByViewer_[pane] = false;
     state.subtitleStream = -1;
     subtitles_[pane].reset();
 }
@@ -592,10 +596,21 @@ void App::embyReport(std::size_t pane, const char* kind, const std::string& even
     report.eventName = eventName;
     const std::string path = stopped ? emby::stoppedPath()
                            : what == "playing" ? emby::playingPath() : emby::progressPath();
-    emby_.request("POST", path, emby::reportBody(report), {});
+    EmbyClient::Handler answered;
+    if (what == "progress") {
+        state.toldTracks = report.tracks;
+        if (state.heldTracks != report.tracks) state.heldTracks.reset();
+        // Only the last one's answer says what the server is left with.
+        answered = [this, serial = state.serial, sent = ++state.progressSent,
+                    tracks = report.tracks](const EmbyClient::Response& response) {
+            const auto found = embyPaneWithSerial(serial);
+            if (!response.ok || !found || embyPanes_[*found]->progressSent != sent) return;
+            embyPanes_[*found]->heldTracks = tracks;
+        };
+    }
+    emby_.request("POST", path, emby::reportBody(report), std::move(answered));
     state.lastReport = std::chrono::steady_clock::now();
     state.lastPaused = report.paused;
-    if (what == "progress") state.toldTracks = report.tracks;
     if (what == "playing") state.started = true;
     if (stopped) state.started = false;
     // What the list says of this video -- how far it was watched, when it
@@ -612,13 +627,18 @@ void App::embyReportStoppedAtExit() {
     // and the reports must not wait behind them for the drain to run out.
     emby_.clearPending();
     for (std::size_t pane = 0; pane < sources_.size(); ++pane) {
-        // The tracks picked, told again: what told them may have been among
-        // the requests dropped, or not been made yet, and a server keeps
-        // what a Progress says, not a Stopped.
+        // The tracks the server is not known to have, back to its own ones
+        // too: what told them may have been among the requests dropped, or
+        // not been made yet, and a server keeps what a Progress says, not a
+        // Stopped.
         if (pane < embyPanes_.size() && embyPanes_[pane] && embyPanes_[pane]->started) {
+            const auto& state = *embyPanes_[pane];
             const auto tracks = embyTracksToReport(pane);
-            const auto& named = embyPanes_[pane]->namedTracks;
-            if (tracks != named) embyReport(pane, "progress", emby::trackChangeEvent(named, tracks));
+            if (state.heldTracks != tracks) {
+                const auto before = state.heldTracks.value_or(state.namedTracks);
+                const bool audio = before == tracks ? state.viewerTracks.audio.has_value() : before.audio != tracks.audio;
+                embyReport(pane, "progress", audio ? "AudioTrackChange" : "SubtitleTrackChange");
+            }
         }
         embyReport(pane, "stopped");
     }
@@ -701,7 +721,8 @@ void App::embySubtitleArrived(std::uint64_t serial, int streamIndex, bool ass, E
     const auto found = embySubtitleWanted(serial, streamIndex);
     if (!found) return;
     if (response.status == 401) {
-        embyPanes_[*found]->subtitleFailed = SubtitleRead::Unreadable;
+        if (subtitleSelection_[*found].kind == SubtitleKind::None) skipBackSubtitles_[*found] = {};
+        else embyPanes_[*found]->subtitleFailed = SubtitleRead::Unreadable;
         embySessionExpired();
         return;
     }
@@ -710,7 +731,7 @@ void App::embySubtitleArrived(std::uint64_t serial, int streamIndex, bool ass, E
         embySubtitleRead(*found, streamIndex, ass,
                          response.tooLarge ? SubtitleReadResult{SubtitleRead::TooLarge, nullptr}
                                            : SubtitleReadResult{SubtitleRead::Unreadable, nullptr},
-                         response.error);
+                         response.error, response.status != 0);
         return;
     }
     // Decoded, checked and parsed off this thread, as a file is; what comes
@@ -726,7 +747,7 @@ void App::embySubtitleArrived(std::uint64_t serial, int streamIndex, bool ass, E
 }
 
 void App::embySubtitleRead(std::size_t pane, int streamIndex, bool ass, SubtitleReadResult read,
-                           const std::string& error) {
+                           const std::string& error, bool answered) {
     if (ass && !read.track) {
         appendDiagnostic("Emby: subtitle stream " + std::to_string(streamIndex) +
                          " did not come as ASS; asking for SRT");
@@ -734,9 +755,17 @@ void App::embySubtitleRead(std::size_t pane, int streamIndex, bool ass, Subtitle
         return;
     }
     if (!read.track) {
-        embyPanes_[pane]->subtitleFailed = read.result;
-        // Borrowed by a step back: nobody chose it, so nothing is said.
-        if (subtitleSelection_[pane].kind == SubtitleKind::None) return;
+        auto& state = *embyPanes_[pane];
+        if (subtitleSelection_[pane].kind == SubtitleKind::None) {
+            // Borrowed by a step back: nobody chose it, so nothing is said.
+            // The next step asks again where the server was not reached, and
+            // otherwise takes another.
+            if (answered) state.subtitlesRefused[streamIndex] = read.result;
+            state.subtitleStream = -1;
+            skipBackSubtitles_[pane] = {};
+            return;
+        }
+        state.subtitleFailed = read.result;
         showNotice(read.result == SubtitleRead::TooLarge ? std::wstring(L"The subtitle stream is too large (over 16 MiB)")
                    : read.result == SubtitleRead::Unreadable ? L"Subtitles unavailable: " + utf8ToWideText(error)
                                                              : L"The subtitle stream has no lines");

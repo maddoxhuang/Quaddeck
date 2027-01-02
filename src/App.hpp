@@ -775,7 +775,9 @@ private:
     void toggleSyncPanel();
     void showVideoControl(BarItem item, std::size_t pane, WindowMenuAnchor anchor);
     // The View menu again after `pressed` of its zoom row, with the new
-    // zoom and that key still lit.
+    // zoom and that key still lit: where it stood and as far scrolled, or,
+    // after a step chosen in a submenu with the pointer, with that key under
+    // the pointer.
     void reopenZoomRow(std::size_t pane, WindowMenuAnchor anchor, unsigned pressed);
     void chooseVideoTarget(bool skipping);
     void updateRowVolume(POINT local);
@@ -960,6 +962,9 @@ private:
         // Why that stream's text has not come and will not: said where its
         // lines would be listed.
         std::optional<SubtitleRead> subtitleFailed;
+        // Streams a step back asked the server for and got no lines of, by
+        // number: the next step takes another.
+        std::map<int, SubtitleRead> subtitlesRefused;
         // The account's favorite mark as the item reply gave it, then as
         // QuadDeck set it; nothing until the item has come.
         std::optional<bool> favorite;
@@ -979,6 +984,11 @@ private:
         // The tracks its reports name: those the server's reply named,
         // those the viewer picked since, and what the last Progress said.
         emby::TrackChoice namedTracks, viewerTracks, toldTracks;
+        // What the server is known to have: what it named, then what the
+        // last Progress said, once answered; nothing while one that changes
+        // it is out. That last one's number, counted in the pane.
+        std::optional<emby::TrackChoice> heldTracks{emby::TrackChoice{}};
+        std::uint64_t progressSent{};
         std::uint64_t serial{};
         // A step to the server's neighbour asked for and not yet answered
         // (embyOpenAdjacent): one request an item, which the presses made,
@@ -2133,8 +2143,9 @@ private:
     void embySubtitleArrived(std::uint64_t serial, int streamIndex, bool ass, EmbyClient::Response& response);
     // What a reply came to, on the window thread: the track, a notice, or
     // for an ASS request that gave nothing the same stream as SRT.
+    // `answered` is false where the server was not reached.
     void embySubtitleRead(std::size_t pane, int streamIndex, bool ass, SubtitleReadResult read,
-                          const std::string& error);
+                          const std::string& error, bool answered = true);
     std::vector<SubtitleOption> subtitleOptions(std::size_t pane) const;
     // An Emby item's text stream inside its file, which the source reads:
     // as the server lists it until the source is open, then as the source
@@ -2190,6 +2201,8 @@ private:
     void skipBack(double seconds);
     PaneArray<double> currentSourceTimes() const;
     void showSubtitlesSkippedBack(const PaneArray<double>& from);
+    // The one it draws for a video with none chosen; none where it has none.
+    SubtitleSelection subtitleToBorrow(std::size_t pane);
     void endSkipBackSubtitles();
     // The subtitle chosen, or while none is, the one a step back borrowed;
     // and whether a video's lines are drawn, switched on or not.
@@ -3195,11 +3208,13 @@ private:
     std::unordered_set<std::string> embyPlayedAsking_;
     std::unordered_set<std::string> embyHideAsking_;
     // The playlists with a change out; the playlists as last listed, whether
-    // they have been, a question out for them and when it was asked; the
-    // list of a menu opened before the first answer, which fills it.
+    // they have been and all of them were, a question out for them and when
+    // it was asked; the list of a menu opened before the first answer, which
+    // fills it.
     std::unordered_set<std::string> embyPlaylistAsking_;
     std::vector<EmbyPlaylistChoice> embyPlaylists_;
     bool embyPlaylistsLoaded_{};
+    bool embyPlaylistsWhole_{};
     bool embyPlaylistsAsking_{};
     unsigned long long embyPlaylistsAskedTick_{};
     std::weak_ptr<std::vector<EmbyPlaylistChoice>> embyPlaylistMenuWaiting_;
@@ -3212,13 +3227,20 @@ private:
         // The page it was sent from: a refusal gives the box the typing back
         // only there.
         std::string page;
-        // Sent and not answered: the server may have made it. The name it
-        // was sent with, until the playlists have been listed again, and
-        // those that had that name before.
-        std::wstring unanswered;
-        std::vector<std::string> before;
+        // The playlists that had its name when it was sent; nothing where
+        // not all of them were known.
+        std::optional<std::vector<std::string>> before;
     };
     std::optional<EmbyNewPlaylist> embyNewPlaylist_;
+    // One sent without a clear answer: the server may have made it. Kept,
+    // whatever becomes of its box, until the playlists have been listed
+    // again, and no other is sent before that.
+    struct EmbyUnansweredPlaylist {
+        std::wstring name;
+        std::string itemId;
+        std::optional<std::vector<std::string>> before;
+    };
+    std::optional<EmbyUnansweredPlaylist> embyPlaylistUnanswered_;
     // F5 > General: whether the item and pane menus offer to delete from the
     // server.
     bool embyDeleteEnabled_{};
@@ -3358,10 +3380,11 @@ private:
     // showed nothing; cleared by any other choice.
     PaneArray<SubtitleSelection> subtitleCycleAnchor_{};
     // After a step back: the source time lines that are off are drawn until,
-    // 0 for not, and the one drawn while none is chosen, kept so that the
-    // next step need not read it again.
+    // 0 for not, where the video was last seen meanwhile, and the one drawn
+    // while none is chosen, kept so that the next step need not read it again.
     struct SkipBackSubtitles {
         double until{};
+        double seen{};
         SubtitleSelection borrowed;
     };
     PaneArray<SkipBackSubtitles> skipBackSubtitles_{};
@@ -3816,6 +3839,15 @@ private:
         int& highlightedAt(std::size_t depth) { return depth == 0 ? highlighted : submenus[depth - 1].highlighted; }
     };
     std::optional<OpenPanelMenu> panelMenu_;
+    // While a choice made in a menu is carried out, the menu closed: how far
+    // the card it was made in was scrolled, whether that was a submenu's,
+    // and the pointer where it was on the line.
+    struct ChosenMenuLine {
+        float scroll{};
+        bool submenu{};
+        std::optional<POINT> pointer;
+    };
+    std::optional<ChosenMenuLine> chosenMenuLine_;
     // The sync panel that is open: where it stands, the pane of each of its
     // rows, and what is under the pointer and pressed.
     struct OpenSyncPanel {

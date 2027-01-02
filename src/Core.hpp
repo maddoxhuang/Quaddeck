@@ -167,10 +167,10 @@ inline double skipBackSubtitlesUntil(double until, double from, double to) {
     return from - to <= kSkipBackMost ? from + kSkipBackTail : 0.0;
 }
 
-// Past it, or taken much further back some other way; twice the step leaves
-// room for a keyframe before the time asked for.
-inline bool skipBackSubtitlesOver(double until, double at) {
-    return at >= until || until - at > 2.0 * kSkipBackMost;
+// Past it, or taken back from where it was last seen in some other way: to
+// the start, to a chapter, or round by a repeat. A frame or two back is not.
+inline bool skipBackSubtitlesOver(double until, double seen, double at) {
+    return at >= until || at + 0.25 < seen;
 }
 
 inline constexpr float kSubtitleSizeMinimum = 0.5F;

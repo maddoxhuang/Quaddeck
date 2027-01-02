@@ -42,7 +42,8 @@ PanelMenu App::embyPlaylistLines(const std::vector<EmbyPlaylistChoice>* playlist
         lines.option(0, L"Loading\x2026", false, {}, false);
         return lines;
     }
-    for (std::size_t i = 0; i < playlists->size(); ++i) {
+    const auto listed = std::min(playlists->size(), static_cast<std::size_t>(emby::kMaximumPlaylistChoices));
+    for (std::size_t i = 0; i < listed; ++i) {
         std::wstring name = (*playlists)[i].name;
         std::replace(name.begin(), name.end(), L'\t', L' ');
         lines.option(CmdEmbyPlaylistFirst + static_cast<unsigned>(i), std::move(name), false, {},
@@ -88,17 +89,19 @@ void App::embyPlaylistsArrived(std::uint64_t account, const EmbyClient::Response
         embyPlaylistsAskedTick_ = 0;
         appendDiagnostic("Emby: the playlists could not be listed: " +
                          (response.ok ? std::string("unreadable reply") : response.error));
+        if (embyPlaylistUnanswered_ && embyNewPlaylistShown()) {
+            showNotice(L"Emby did not say whether " + embyPlaylistUnanswered_->name +
+                       L" was created; Enter asks again");
+        }
     } else {
         embyPlaylists_.clear();
         for (const auto& item : list->items) {
             // One of music takes no video.
-            if (!emby::isPlaylist(item) || item.mediaType == "Audio" || !emby::singleItemId(item.id) ||
-                embyPlaylists_.size() >= static_cast<std::size_t>(emby::kMaximumPlaylistChoices)) {
-                continue;
-            }
+            if (!emby::isPlaylist(item) || item.mediaType == "Audio" || !emby::singleItemId(item.id)) continue;
             embyPlaylists_.push_back({item.id, utf8ToWideText(emby::displayTitle(item))});
         }
         embyPlaylistsLoaded_ = true;
+        embyPlaylistsWhole_ = list->total <= static_cast<int>(list->items.size());
         embyPlaylistFoundMade();
     }
     // A menu that is open and still says Loading.
@@ -248,18 +251,21 @@ void App::embyCreatePlaylist() {
     const std::wstring name = cleanVideoSetName(embyNewPlaylist_->name.text);
     // One without a name is not made: the box waits for it.
     if (name.empty()) return;
-    // The last Enter got no answer: whether it made the playlist is asked
+    // The last one sent got no clear answer: whether it was made is asked
     // before another is, of the same name or another.
-    if (!embyNewPlaylist_->unanswered.empty()) {
+    if (embyPlaylistUnanswered_) {
         embyAskPlaylists(true);
         showNotice(L"Asking Emby first whether the playlist was created\x2026");
         return;
     }
     embyNewPlaylist_->sending = true;
     embyNewPlaylist_->page = embyPages_.empty() ? std::string{} : embyPageKey(embyPages_.back());
-    embyNewPlaylist_->before.clear();
-    for (const auto& listed : embyPlaylists_) {
-        if (listed.name == name) embyNewPlaylist_->before.push_back(listed.id);
+    embyNewPlaylist_->before.reset();
+    if (embyPlaylistsLoaded_ && embyPlaylistsWhole_) {
+        auto& before = embyNewPlaylist_->before.emplace();
+        for (const auto& listed : embyPlaylists_) {
+            if (listed.name == name) before.push_back(listed.id);
+        }
     }
     if (typingField_ == TextFieldId::EmbyPlaylistName) blurField();
     emby_.request("POST", emby::createPlaylistPath(session.userId, wideToUtf8Text(name), embyNewPlaylist_->itemId), "",
@@ -286,15 +292,19 @@ void App::embyPlaylistCreated(std::uint64_t account, const std::wstring& name, c
             focusField(TextFieldId::EmbyPlaylistName, false);
         }
         appendDiagnostic("Emby: a playlist could not be created: " + response.error);
-        if (response.status != 0) {
-            showNotice(L"Emby: the playlist was not created (" + utf8ToWideText(response.error) + L")");
+        const std::wstring error = L" (" + utf8ToWideText(response.error) + L")";
+        // Only a refusal says that it was not. With no answer, one that broke
+        // off, or an error of the server's or of a proxy before it, it may
+        // have been: the playlists, listed again, say.
+        if (response.status >= 300 && response.status < 500) {
+            showNotice(L"Emby: the playlist was not created" + error);
             return;
         }
-        // It may have been: the playlists, listed again, say.
-        embyNewPlaylist_->unanswered = name;
+        embyPlaylistUnanswered_ = {name, embyNewPlaylist_->itemId, embyNewPlaylist_->before};
         embyPlaylistsLoaded_ = false;
         embyAskPlaylists(true);
-        showNotice(L"Emby did not answer; the playlist may have been created (" + utf8ToWideText(response.error) + L")");
+        showNotice((response.status == 0 ? L"Emby did not answer; the playlist may have been created"
+                                         : L"Emby: the playlist may have been created") + error);
         return;
     }
     const auto made = std::exchange(embyNewPlaylist_, std::nullopt);
@@ -311,24 +321,41 @@ void App::embyPlaylistCreated(std::uint64_t account, const std::wstring& name, c
     embyRefreshPlaylistPage({});
 }
 
-// The playlists have been listed since a new one got no answer: one of its
-// name that was not there before is it, and the box goes; otherwise Enter
-// sends it again.
+// The playlists have been listed since a new one got no clear answer: one of
+// its name that was not there before is it, and its box goes; otherwise Enter
+// sends it again. Where what was there before is not known, or the list is
+// not whole, the viewer is told and decides.
 void App::embyPlaylistFoundMade() {
-    if (!embyNewPlaylist_ || embyNewPlaylist_->unanswered.empty()) return;
-    const std::wstring name = std::exchange(embyNewPlaylist_->unanswered, {});
-    const auto& before = embyNewPlaylist_->before;
-    const bool made = std::any_of(embyPlaylists_.begin(), embyPlaylists_.end(), [&](const EmbyPlaylistChoice& listed) {
-        return listed.name == name && std::find(before.begin(), before.end(), listed.id) == before.end();
-    });
+    if (!embyPlaylistUnanswered_) return;
+    const auto sent = std::move(*embyPlaylistUnanswered_);
+    embyPlaylistUnanswered_.reset();
+    bool named = false;
+    bool made = false;
+    for (const auto& listed : embyPlaylists_) {
+        if (listed.name != sent.name) continue;
+        named = true;
+        made = made || (sent.before && std::find(sent.before->begin(), sent.before->end(), listed.id) == sent.before->end());
+    }
     if (!made) {
-        showNotice(L"Emby did not create " + name + L"; Enter tries again");
+        // Given up meanwhile: there is nothing to send again.
+        if (!embyNewPlaylist_) return;
+        if (named && !sent.before) {
+            showNotice(L"Emby has a playlist named " + sent.name + L", perhaps the new one; Enter creates another");
+        } else if (!named && !embyPlaylistsWhole_) {
+            showNotice(L"Emby has too many playlists to tell whether " + sent.name + L" was created; Enter creates another");
+        } else {
+            showNotice(L"Emby lists no playlist named " + sent.name + L"; Enter tries again");
+        }
         return;
     }
     appendDiagnostic("Emby: a playlist that got no answer was created");
-    // A name typed over it since is another playlist's.
-    if (cleanVideoSetName(embyNewPlaylist_->name.text) == name) embyCancelNewPlaylist();
-    showNotice(L"Created " + name);
+    // A name typed over it since, or a box opened for another video, is
+    // another playlist's.
+    if (embyNewPlaylist_ && embyNewPlaylist_->itemId == sent.itemId &&
+        cleanVideoSetName(embyNewPlaylist_->name.text) == sent.name) {
+        embyCancelNewPlaylist();
+    }
+    showNotice(L"Created " + sent.name);
     embyListsChanged();
     embyRefreshPlaylistPage({});
 }

@@ -1406,13 +1406,16 @@ inline bool takesPlaylist(const Item& item) { return isPlayableVideo(item) && si
 // How many playlists a menu lists; more than these are left to Emby's own
 // clients.
 inline constexpr int kMaximumPlaylistChoices = 200;
+// How many are asked for: whether one of a name is there is looked up among
+// all of them.
+inline constexpr int kMaximumPlaylistsListed = 2000;
 
 // The playlists the account sees, by name.
 inline std::string playlistsPath(const std::string& userId) {
     ItemsQuery query;
     query.includeTypes = "Playlist";
     query.recursive = true;
-    query.limit = kMaximumPlaylistChoices;
+    query.limit = kMaximumPlaylistsListed;
     return itemsPath(userId, query);
 }
 
