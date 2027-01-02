@@ -966,6 +966,9 @@ private:
         bool resolving{};
         bool started{};
         bool lastPaused{};
+        // The tracks its reports name: those the server's reply named,
+        // those the viewer picked since, and what the last Progress said.
+        emby::TrackChoice namedTracks, viewerTracks, toldTracks;
         std::uint64_t serial{};
         // A step to the server's neighbour asked for and not yet answered
         // (embyOpenAdjacent): one request an item, which the presses made,
@@ -1972,6 +1975,7 @@ private:
     // else the server's neighbour. `atEnd`: the video's end asks, not a
     // key.
     void embyOpenAdjacent(std::size_t pane, int step, bool selectTarget = true, bool atEnd = false);
+    emby::TrackChoice embyTracksToReport(std::size_t pane) const;
     std::optional<emby::Report> embyReportForPane(std::size_t pane) const;
     void embyReport(std::size_t pane, const char* kind, const std::string& eventName = {});
     // At exit: drops what is queued on emby_ and not yet sent, then queues
@@ -2242,7 +2246,9 @@ private:
     void showLayoutMenu();
     void chooseLayout(LayoutMode mode);
     void chooseSeekMode(SeekMode mode);
-    void selectAudioTrack(std::size_t pane, int streamIndex);
+    // `byViewer`: picked for this video, not found by the sound's language;
+    // an Emby video's reports name it.
+    void selectAudioTrack(std::size_t pane, int streamIndex, bool byViewer = true);
     void retireSource(std::size_t pane);
     // No source hands its sound to the output any more.
     void silenceAllSources();

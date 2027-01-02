@@ -250,6 +250,8 @@ inline long long itemNumber(const std::string& id) {
 struct MediaStream {
     int index{-1};
     std::string type, codec, language, displayTitle;
+    // An external subtitle's server-side filename, when Emby provides it.
+    std::string path;
     // The stream's own title; for a subtitle file beside the video, what
     // its name adds to the video's ("chs", "unibig5"), which is often all
     // that says its language.
@@ -264,6 +266,9 @@ struct MediaSource {
     std::int64_t runTimeTicks{};
     int defaultAudioStreamIndex{-1};
     int defaultSubtitleStreamIndex{-1};
+    // The subtitle named is -1, none at all, where a reply that names
+    // nothing leaves the key out.
+    bool subtitlesOff{};
     std::vector<MediaStream> streams;
     // This version's own chapters, where the server names them here.
     std::vector<Chapter> chapters;
@@ -1662,10 +1667,69 @@ inline std::string playingPath() { return "/Sessions/Playing"; }
 inline std::string progressPath() { return "/Sessions/Playing/Progress"; }
 inline std::string stoppedPath() { return "/Sessions/Playing/Stopped"; }
 
+// The streams of a video a report names, as the server numbers them: -1 for
+// subtitles turned off, nothing where there is nothing to say.
+struct TrackChoice {
+    std::optional<int> audio, subtitle;
+    friend bool operator==(const TrackChoice&, const TrackChoice&) = default;
+};
+
+// What the server itself named for the version played.
+inline TrackChoice namedTracks(const MediaSource& source) {
+    TrackChoice named;
+    if (source.defaultAudioStreamIndex >= 0) named.audio = source.defaultAudioStreamIndex;
+    if (source.defaultSubtitleStreamIndex >= 0) named.subtitle = source.defaultSubtitleStreamIndex;
+    else if (source.subtitlesOff) named.subtitle = -1;
+    return named;
+}
+
+// What a report says: what the server named, until the viewer picks one of
+// the streams it lists. An account that remembers its tracks keeps what it
+// is told for the item, and forgets it when told nothing; a track QuadDeck
+// chose by itself is therefore never told as the viewer's.
+inline TrackChoice reportedTracks(const TrackChoice& named, const TrackChoice& viewer,
+                                  const std::vector<MediaStream>& streams) {
+    const auto listed = [&](const char* type, int index) {
+        return std::any_of(streams.begin(), streams.end(), [&](const MediaStream& stream) {
+            // Sound is read from the file alone, by the file's own numbers.
+            return stream.index == index && stream.type == type && (stream.type != "Audio" || !stream.isExternal);
+        });
+    };
+    TrackChoice told = named;
+    if (viewer.audio && listed("Audio", *viewer.audio)) told.audio = viewer.audio;
+    if (viewer.subtitle && (*viewer.subtitle == -1 || listed("Subtitle", *viewer.subtitle))) {
+        told.subtitle = viewer.subtitle;
+    }
+    return told;
+}
+
+// The same streams in a newer list of the video's: a file put beside it
+// moves the numbers of the others there, which are known by their paths. One
+// the newer list has not is no longer named.
+inline TrackChoice renumberedTracks(TrackChoice tracks, const std::vector<MediaStream>& before,
+                                    const std::vector<MediaStream>& after) {
+    const auto renumber = [&](std::optional<int>& index, const char* type) {
+        if (!index) return;
+        const auto was = std::find_if(before.begin(), before.end(), [&](const MediaStream& stream) {
+            return stream.index == *index && stream.type == type;
+        });
+        if (was == before.end() || !was->isExternal) return;
+        const auto now = std::find_if(after.begin(), after.end(), [&](const MediaStream& stream) {
+            return stream.isExternal && stream.type == type && !stream.path.empty() && stream.path == was->path;
+        });
+        if (now == after.end()) index.reset();
+        else index = now->index;
+    };
+    renumber(tracks.audio, "Audio");
+    renumber(tracks.subtitle, "Subtitle");
+    return tracks;
+}
+
 struct Report {
     std::string itemId, mediaSourceId, playSessionId, eventName;
     std::int64_t positionTicks{};
     bool paused{};
+    TrackChoice tracks;
 };
 
 inline std::string reportBody(const Report& report) {
@@ -1677,6 +1741,8 @@ inline std::string reportBody(const Report& report) {
     body["IsPaused"] = report.paused;
     body["PlayMethod"] = "DirectPlay";
     body["CanSeek"] = true;
+    if (report.tracks.audio) body["AudioStreamIndex"] = *report.tracks.audio;
+    if (report.tracks.subtitle) body["SubtitleStreamIndex"] = *report.tracks.subtitle;
     if (!report.eventName.empty()) body["EventName"] = report.eventName;
     return body.dump();
 }
@@ -2022,6 +2088,7 @@ inline MediaStream streamFromJson(const json& j) {
     stream.language = str(j, "Language");
     stream.displayTitle = str(j, "DisplayTitle");
     stream.title = str(j, "Title");
+    stream.path = str(j, "Path");
     stream.isExternal = flag(j, "IsExternal");
     stream.isDefault = flag(j, "IsDefault");
     stream.isForced = flag(j, "IsForced");
@@ -2323,6 +2390,7 @@ inline std::optional<PlaybackInfo> parsePlaybackInfo(const std::string& text) {
                 static_cast<int>(detail::integer(entry, "DefaultAudioStreamIndex", -1));
             source.defaultSubtitleStreamIndex =
                 static_cast<int>(detail::integer(entry, "DefaultSubtitleStreamIndex", -1));
+            source.subtitlesOff = detail::integer(entry, "DefaultSubtitleStreamIndex", 0) == -1;
             if (const auto streams = entry.find("MediaStreams"); streams != entry.end() && streams->is_array()) {
                 for (const auto& stream : *streams) {
                     if (stream.is_object()) source.streams.push_back(detail::streamFromJson(stream));

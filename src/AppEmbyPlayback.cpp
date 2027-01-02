@@ -432,6 +432,7 @@ void App::embyStartResolved(std::size_t pane, const emby::Item& item, const emby
     state.mediaSourceId = source->id;
     state.playSessionId = info.playSessionId;
     state.streams = source->streams;
+    state.namedTracks = state.toldTracks = emby::namedTracks(*source);
     if (source->runTimeTicks > 0) state.runTimeTicks = source->runTimeTicks;
     // The version played has the last word on its chapters, where it names any.
     if (!source->chapters.empty()) {

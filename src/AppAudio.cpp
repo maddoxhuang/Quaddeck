@@ -359,7 +359,7 @@ void App::setAudioLanguage(AudioLanguage language) {
         }
         const int chosen = chooseAudioTrack(candidates, wanted);
         if (chosen >= 0 && tracks[static_cast<std::size_t>(chosen)].streamIndex != paneAudioTrack(pane)) {
-            selectAudioTrack(pane, tracks[static_cast<std::size_t>(chosen)].streamIndex);
+            selectAudioTrack(pane, tracks[static_cast<std::size_t>(chosen)].streamIndex, false);
         }
     }
     showNotice(std::wstring(L"Audio language: ") + audioLanguageLabel(language));

@@ -532,6 +532,15 @@ void App::embyFailure(const EmbyClient::Response& response) {
 // ---------------------------------------------------------------------------
 // Reports
 
+emby::TrackChoice App::embyTracksToReport(std::size_t pane) const {
+    const auto& state = *embyPanes_[pane];
+    auto viewer = state.viewerTracks;
+    // A track the source gave up, or the sound's language took the place
+    // of, is not the one playing.
+    if (viewer.audio && sources_[pane] && sources_[pane]->requestedAudioTrack() != *viewer.audio) viewer.audio.reset();
+    return emby::reportedTracks(state.namedTracks, viewer, state.streams);
+}
+
 std::optional<emby::Report> App::embyReportForPane(std::size_t pane) const {
     if (!embyPaneAccountMatches(pane)) return std::nullopt;
     const auto& state = *embyPanes_[pane];
@@ -544,6 +553,7 @@ std::optional<emby::Report> App::embyReportForPane(std::size_t pane) const {
     report.playSessionId = state.playSessionId;
     report.positionTicks = emby::ticksFromSeconds(currentSourceTime(pane));
     report.paused = !clock_.isPlaying() || sourcePaused_[pane];
+    report.tracks = embyTracksToReport(pane);
     return report;
 }
 
@@ -561,6 +571,7 @@ void App::embyReport(std::size_t pane, const char* kind, const std::string& even
     emby_.request("POST", path, emby::reportBody(report), {});
     state.lastReport = std::chrono::steady_clock::now();
     state.lastPaused = report.paused;
+    if (what == "progress") state.toldTracks = report.tracks;
     if (what == "playing") state.started = true;
     if (stopped) state.started = false;
     // What the list says of this video -- how far it was watched, when it
@@ -602,6 +613,11 @@ void App::embyTick() {
         }
         if (paused != slot->lastPaused) {
             embyReport(pane, "progress", paused ? "Pause" : "Unpause");
+            continue;
+        }
+        if (const auto tracks = embyTracksToReport(pane); tracks != slot->toldTracks) {
+            embyReport(pane, "progress",
+                       tracks.audio != slot->toldTracks.audio ? "AudioTrackChange" : "SubtitleTrackChange");
             continue;
         }
         if (now - slot->lastReport >= kEmbyProgressInterval) embyReport(pane, "progress", "TimeUpdate");
@@ -696,7 +712,7 @@ void App::embySubtitleRead(std::size_t pane, int streamIndex, bool ass, Subtitle
     subtitles_[pane] = std::move(read.track);
 }
 
-void App::selectAudioTrack(std::size_t pane, int streamIndex) {
+void App::selectAudioTrack(std::size_t pane, int streamIndex, bool byViewer) {
     if (pane >= sources_.size()) return;
     if (!sources_[pane]) {
         // The video is being opened again -- an Emby item asked of the
@@ -705,6 +721,7 @@ void App::selectAudioTrack(std::size_t pane, int streamIndex) {
         // the one it is given starts on the track (startSourceStream).
         if (paths_[pane].empty() || streamIndex < 0) return;
         audioTrackChoices_[pane] = streamIndex;
+        if (byViewer && embyPanes_[pane]) embyPanes_[pane]->viewerTracks.audio = streamIndex;
         appendDiagnostic("Audio track requested: stream " + std::to_string(streamIndex) + " pane=" +
                          std::to_string(pane + 1) + ", for the source it opens with");
         showNotice(L"Audio track " + std::to_wstring(streamIndex));
@@ -712,6 +729,7 @@ void App::selectAudioTrack(std::size_t pane, int streamIndex) {
     }
     sources_[pane]->setAudioTrack(streamIndex);
     audioTrackChoices_[pane] = streamIndex;
+    if (byViewer && embyPanes_[pane]) embyPanes_[pane]->viewerTracks.audio = streamIndex;
     std::wstring label = L"Audio track " + std::to_wstring(streamIndex);
     const auto tracks = sources_[pane]->audioTracks();
     for (std::size_t index = 0; index < tracks.size(); ++index) {

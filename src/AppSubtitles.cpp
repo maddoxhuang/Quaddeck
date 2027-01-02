@@ -349,6 +349,14 @@ void App::chooseSubtitleOption(std::size_t pane, const std::wstring& key) {
 void App::selectSubtitle(std::size_t pane, const SubtitleSelection& selection, bool byViewer) {
     if (pane >= sources_.size()) return;
     if (byViewer) subtitleChosenByViewer_[pane] = true;
+    if (byViewer && embyPanes_[pane]) {
+        // For the reports: the server's stream, or none at all. A file of
+        // this computer's is nothing the server has a number for.
+        auto& told = embyPanes_[pane]->viewerTracks.subtitle;
+        if (selection.kind == SubtitleKind::None) told = -1;
+        else if (selection.kind == SubtitleKind::File) told.reset();
+        else told = selection.stream;
+    }
     // The Subtitles menu has no switch of its own: a subtitle picked from it
     // or stepped to is one the viewer wants to see.
     if (byViewer && selection.kind != SubtitleKind::None && !subtitlesShownFor(subtitleSettings_, pane)) {
