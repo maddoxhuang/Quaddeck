@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/maddoxhuang/Quaddeck/v2.0.1/assets/QuadDeck.png" width="80" height="80" alt="">
+  <img src="https://raw.githubusercontent.com/maddoxhuang/Quaddeck/v2.1.0/assets/QuadDeck.png" width="80" height="80" alt="">
 </p>
 <h1 align="center">QuadDeck</h1>
 <p align="center">
@@ -8,15 +8,15 @@
 </p>
 <p align="center">
   <a href="https://github.com/maddoxhuang/Quaddeck/actions/workflows/windows-build.yml"><img src="https://github.com/maddoxhuang/Quaddeck/actions/workflows/windows-build.yml/badge.svg?branch=main" alt="Windows Build status"></a>
-  <a href="CHANGELOG.md#201-2026-12-31"><img src="https://img.shields.io/badge/version-2.0.1-0891b2" alt="Version 2.0.1"></a>
+  <a href="CHANGELOG.md#210-2027-01-02"><img src="https://img.shields.io/badge/version-2.1.0-0891b2" alt="Version 2.1.0"></a>
   <a href="#start-playing"><img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4" alt="Windows 10 / 11 x64"></a>
   <a href="#build-from-source"><img src="https://img.shields.io/badge/C%2B%2B-20-00599c" alt="C++20"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-16a34a" alt="GPL-3.0 licence"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/maddoxhuang/Quaddeck/releases/download/v2.0.1/QuadDeck-2.0.1-win-x64.zip"><strong>Download for Windows x64</strong></a>
-  · <a href="https://github.com/maddoxhuang/Quaddeck/releases/download/v2.0.1/SHA256SUMS.txt">SHA-256</a>
-  · <a href="https://github.com/maddoxhuang/Quaddeck/releases/tag/v2.0.1">Release notes</a>
+  <a href="https://github.com/maddoxhuang/Quaddeck/releases/download/v2.1.0/QuadDeck-2.1.0-win-x64.zip"><strong>Download for Windows x64</strong></a>
+  · <a href="https://github.com/maddoxhuang/Quaddeck/releases/download/v2.1.0/SHA256SUMS.txt">SHA-256</a>
+  · <a href="https://github.com/maddoxhuang/Quaddeck/releases/tag/v2.1.0">Release notes</a>
 </p>
 
 ![QuadDeck showing four videos in a grid. The second pane is selected in yellow and four coloured tracks share the Linked timeline.](https://github.com/maddoxhuang/Quaddeck/releases/download/v2.0.0/QuadDeck-2.0.0-preview.png)
@@ -34,10 +34,10 @@ QuadDeck runs on **Windows 10 and 11 x64** with the [Microsoft Visual C++ v14 x6
 <details>
 <summary>Verify the download in PowerShell</summary>
 
-In the folder containing the ZIP, run the following command and compare the hash with the entry in [SHA256SUMS.txt](https://github.com/maddoxhuang/Quaddeck/releases/download/v2.0.1/SHA256SUMS.txt).
+In the folder containing the ZIP, run the following command and compare the hash with the entry in [SHA256SUMS.txt](https://github.com/maddoxhuang/Quaddeck/releases/download/v2.1.0/SHA256SUMS.txt).
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\QuadDeck-2.0.1-win-x64.zip
+Get-FileHash -Algorithm SHA256 .\QuadDeck-2.1.0-win-x64.zip
 ```
 
 </details>
@@ -67,7 +67,7 @@ Click a picture or choose its number on the bottom bar. Moving the pointer over 
 | Hear two sources together | **Controls** | Enable both audio outputs and adjust their levels separately. |
 | Reopen a group later | **Ctrl+S**, then **Ctrl+O** | Save the videos and arrangement as a set. Playing a set starts the videos from the beginning. |
 
-**Controls** puts each video on its own row. From there you can pause it, change its audio track, choose subtitles, adjust speed or switch between Fit, Fill and Stretch. Enable **F5 → Audio → Sound follows Solo** to hear only the angle you're inspecting. Returning to the grid restores the previous mix.
+**Controls** puts each video on its own row. From there you can pause it, change its audio track, choose subtitles, adjust speed or switch between Fit, Smart fill, Fill and Stretch. **Smart fill** enlarges the picture until the pane is full, but never cuts more than a tenth of its width or height. Enable **F5 → Audio → Sound follows Solo** to hear only the angle you're inspecting. Returning to the grid restores the previous mix.
 
 ## Browse files and Emby
 
@@ -77,7 +77,11 @@ Click a picture or choose its number on the bottom bar. Moving the pointer over 
 
 **Emby.** Press **Ctrl+E** to sign in and **Ctrl+F** to search. Browse the library beside the video or expand it to fill the window. QuadDeck plays the original media directly, so the connection needs to sustain the source bitrate. Selecting the video already playing from another list adopts that queue without restarting the video.
 
-The **Favorites** filter remembers its state separately for each folder and search scope. Changing the search words keeps the choice for that scope. On narrow cards, long titles scroll after a short pause. Point at a video in the Emby list to add it, or to close it if it is already open.
+The **Favorites** filter remembers its state separately for each folder and search scope. Changing the search words keeps the choice for that scope. **In progress** lists the half-watched videos of the library or folder you are in. **Sort** can also go by play count, resolution, bitrate or frame rate, and a long list sorted by name has **Go to letter** at the end of that menu. On narrow cards, long titles scroll after a short pause. Point at a video in the Emby list to add it, or to close it if it is already open.
+
+Right-click a video to add it to a playlist or to a new one. On a playlist's page the same menu takes an entry out, and on **Continue watching** it removes a title without losing its position. These commands change data on your Emby server. The audio track and subtitle you pick while an Emby video plays are reported too, so an account set to remember its selections opens the video the same way next time, unless **F5 → Audio → Preferred audio language** asks for another audio track.
+
+With a server that marks them, **Skip intro**, **Skip credits** and **Skip commercials** appear over the picture at the right moment. Nothing is skipped until you click.
 
 Videos added one at a time from a folder or Emby start in **Independent** mode. Each keeps its own queue. Switch to **Linked** and seek once to align them by elapsed time. For example, a seek to ten minutes positions both a short clip and a long one ten minutes in, before offsets.
 
@@ -87,6 +91,7 @@ Choose a text subtitle track and press **Alt+E**. The list follows the current l
 
 - SRT, WebVTT, ASS and SSA text can be browsed. Embedded tracks populate as the video plays.
 - Embedded picture subtitles can be displayed, but have no text to list.
+- Missed a line with subtitles off? Step back with `←`. They appear until about three seconds past where you were. **F5 → Subtitles → Show after skipping back** turns this off.
 - To find videos with external subtitles, enable **F5 → General → Filter by external subtitles**, then choose **External subs** in the folder or Emby toolbar.
 
 ## Keyboard shortcuts
@@ -116,7 +121,7 @@ QuadDeck uses FFmpeg and Direct3D 11. **F5 → Video** shows the active renderer
 
 Back up `%LOCALAPPDATA%\QuadDeck\settings.qconfig`, `videosets.qsets` in the same folder and any visual presets. Portable copies run by the same Windows user share these files.
 
-Version 2.0.1 uses the same settings format as 2.0.0. Both read 1.8 settings and write **QCONFIG 34**. Version 1.8 cannot read the newer settings. Video sets remain **QSETS 1** and presets remain **QSTYLE 4**. The former global Favorites filter starts off in each folder so you can choose where to use it.
+Version 2.1.0 uses the same settings format as 2.0.0 and 2.0.1. All three read 1.8 settings and write **QCONFIG 34**. Version 1.8 cannot read the newer settings. Video sets remain **QSETS 1** and presets remain **QSTYLE 4**. The former global Favorites filter starts off in each folder so you can choose where to use it.
 
 See the [changelog](CHANGELOG.md) for the full release history.
 
@@ -128,7 +133,7 @@ Install Git, CMake 3.24 or later, and Visual Studio 2022 Build Tools with **Desk
 powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 ```
 
-The script sets up or reuses `%USERPROFILE%\vcpkg` and produces `dist\QuadDeck\QuadDeck.exe` and `dist\QuadDeck-2.0.1-win-x64.zip`.
+The script sets up or reuses `%USERPROFILE%\vcpkg` and produces `dist\QuadDeck\QuadDeck.exe` and `dist\QuadDeck-2.1.0-win-x64.zip`.
 
 ## Help and credits
 

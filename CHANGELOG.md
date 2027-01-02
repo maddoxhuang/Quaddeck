@@ -2,6 +2,51 @@
 
 Public releases start at 1.0.0. See [README.md](README.md) for current usage and upgrade instructions.
 
+## 2.1.0 (2027-01-02)
+
+Emby lists gain four new orders, a filter for what is half watched and a way to jump to a letter. Playlists can be edited from the browser, and the audio track and subtitle you pick are reported to the server, which can remember them. Subtitles can come back for a moment after a step back, and **Smart fill** sits between Fit and Fill.
+
+### Emby lists
+
+- **Sort** adds **Play count**, **Resolution**, **Bitrate** and **Frame rate**, the most first. Choosing one again reverses it. Equal titles stay in name order.
+- Sorted by size, **Added**, **Released**, **Played**, play count, resolution, bitrate or frame rate, each video shows that value beside its length. Nothing is shown where the server has no value.
+- Search results sorted by **Released** or **Played** now follow those dates. They used to fall back to the name.
+- **In progress** lists the half-watched videos of the open library or folder, including its subfolders. It applies to the page and is not saved. In a TV library **Filter** is hidden while it is on, because the server cannot match episodes by their show's genre, tag or studio.
+- Libraries, folders, playlists and favorites sorted by name have **Go to letter** at the end of **Sort** once they hold more than 30 entries. Digits and signs share one key, and Chinese characters, kana and Hangul have a line each. Folders and videos listed apart are counted apart, and where both are long the menu offers **Go to folder** and **Go to video**.
+
+### Continue watching and playlists
+
+- With more than 12 titles in **Continue watching**, **Show all** opens the whole list. The server sets its order, so it has no Sort.
+- Right-click a title there and choose **Remove from Continue watching**. Its position is kept, and playing it again brings it back.
+- Right-click a video and choose **Add to playlist** to add it to an existing playlist or to a new one. A video the playlist already holds is not added twice. If the server gives no clear answer when a playlist is created, QuadDeck checks whether it exists before sending the request again.
+- On a playlist's page, **Remove from this playlist** takes out one entry. The video itself stays on the server, and the entry playing continues. A video added later joins what is playing once the playlist is shown again in the same order.
+- These commands change data on your Emby server.
+
+### Emby playback
+
+- The audio track and subtitle you choose are reported to the server, including **Off**. With an Emby account set to remember its selections, the video opens the same way next time in any client. In QuadDeck, a language chosen under **F5 → Audio → Preferred audio language** still comes before the remembered audio track. Tracks QuadDeck picks by language, subtitle files loaded from your computer and lines hidden with the subtitle key are not reported.
+- The server's own default tracks are reported as well, so that it does not forget an earlier choice. It may then remember those defaults, and a later change of the account's languages does not reach videos already opened.
+- **Skip credits** goes to the end of the credits and plays on where the server marks that end, so a scene after them is not lost. Otherwise it ends the video as before. End marks need Emby 4.11.
+- **Skip commercials** appears during a commercial break the server has read from an `.edl` file, which needs Emby 4.11. Nothing is skipped without a click. `.edl` files beside local videos are not read.
+- The information page names Dolby Vision with its profile, HDR10+, HDR10, HLG, Dolby Atmos and DTS:X where the server reports them. This describes the file, not the player's output.
+
+### Picture and subtitles
+
+- **Smart fill** enlarges the picture until it fills its pane or a tenth of its width or height is cut. It works for local and Emby videos.
+- Zoom moves in steps of 5% up to 150%, then 25%. Turn the wheel over **Zoom** in the bar's view menu to adjust it. After a step from the right-click menu, the same key stays under the pointer for the next one.
+- After a step back of up to a minute, subtitles that are off appear until about three seconds past where you were. Your subtitle choice does not change. Turn this off with **F5 → Subtitles → Show after skipping back**.
+- **Chapters** opens at the chapter playing. Other long submenus open at the chosen line.
+
+### Fixes
+
+- A specially made file with an extremely long sound frame could close the player with every video in it. Now only that video's sound stops, and the reason is written to `QuadDeck.log`.
+- After an Emby sort that local folders do not have, such as **Released**, the folder list no longer turns to reverse name order.
+- A sort key no longer reloads a show's seasons or a season's episodes, which keep the server's order.
+
+### Compatibility
+
+- Settings, video sets and visual presets keep the formats of 2.0.1: **QCONFIG 34**, **QSETS 1** and **QSTYLE 4**. Version 2.0.1 shows a video saved with Smart fill as Fit, and a folder saved with one of the new orders by Updated.
+
 ## 2.0.1 (2026-12-31)
 
 NVIDIA frame generation and denoising can now fetch the files they need from the settings window. The settings pages share one layout, and the bottom bar's menus are easier to read.
