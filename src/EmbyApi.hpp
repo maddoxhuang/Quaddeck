@@ -109,6 +109,11 @@ struct Item {
     int unplayedCount{-1};
     int width{};
     int height{};
+    // What the orders by them go by where this client puts a list in order
+    // itself (sortItems); 0 unless the request named the field (sortFields).
+    int playCount{};
+    std::int64_t bitrate{};  // the whole file's, in bits a second
+    double frameRate{};
     std::string dateCreated, premiereDate, primaryImageTag;
     std::int64_t size{};  // bytes, with Fields=Size; 0 for a folder
     // The file's path on the server, with Fields=Path: what finds a video
@@ -156,8 +161,11 @@ struct Item {
 // just found among the files of that date, years back, so Added does not
 // bring what is new to the front. New keys go at the end; the index is
 // what settings.qconfig holds.
-enum class SortKey { Name, DateAdded, Release, Runtime, Random, LastPlayed, Size, Updated };
-inline constexpr int kSortKeyCount = 8;
+enum class SortKey {
+    Name, DateAdded, Release, Runtime, Random, LastPlayed, Size, Updated,
+    PlayCount, Resolution, Bitrate, FrameRate
+};
+inline constexpr int kSortKeyCount = 12;
 
 inline SortKey sortKeyFromIndex(int index) {
     return static_cast<SortKey>(std::clamp(index, 0, kSortKeyCount - 1));
@@ -172,16 +180,24 @@ inline const wchar_t* sortKeyName(SortKey key) {
     case SortKey::LastPlayed: return L"Played";
     case SortKey::Size: return L"Size";
     case SortKey::Updated: return L"Updated";
+    case SortKey::PlayCount: return L"Play count";
+    case SortKey::Resolution: return L"Resolution";
+    case SortKey::Bitrate: return L"Bitrate";
+    case SortKey::FrameRate: return L"Frame rate";
     default: return L"Name";
     }
 }
 
-// The server's names (an Emby 4.11 answered 200 to each; "FileSize" and
-// "DateAdded" are a 500). DateLastSaved orders by when the server last
-// wrote the item, alone and behind IsFolder; the date itself is not in
-// its replies.
+// The server's names (an Emby 4.11 answered 200 to each; "FileSize",
+// "DateAdded" and "VideoBitRate" are a 500). DateLastSaved orders by when
+// the server last wrote the item, alone and behind IsFolder; the date
+// itself is not in its replies.
 inline const char* sortByValue(SortKey key) {
     switch (key) {
+    case SortKey::PlayCount: return "PlayCount";
+    case SortKey::Resolution: return "Resolution";
+    case SortKey::Bitrate: return "TotalBitrate";
+    case SortKey::FrameRate: return "Framerate";
     case SortKey::Updated: return "DateLastSaved";
     case SortKey::DateAdded: return "DateCreated";
     case SortKey::Release: return "PremiereDate";
@@ -193,10 +209,30 @@ inline const char* sortByValue(SortKey key) {
     }
 }
 
-// Newest, longest, latest and largest first read naturally; names A to Z.
+// The orders in which many items are equal -- never played, or all of one
+// resolution: the name decides among those, A to Z both ways round.
+inline bool sortTiesByName(SortKey key) {
+    return key == SortKey::PlayCount || key == SortKey::Resolution || key == SortKey::Bitrate ||
+           key == SortKey::FrameRate;
+}
+
+// Newest, longest, latest, largest and most first read naturally; names A
+// to Z.
 inline bool sortDescendsByDefault(SortKey key) {
     return key == SortKey::DateAdded || key == SortKey::Release || key == SortKey::Runtime ||
-           key == SortKey::LastPlayed || key == SortKey::Size || key == SortKey::Updated;
+           key == SortKey::LastPlayed || key == SortKey::Size || key == SortKey::Updated || sortTiesByName(key);
+}
+
+// What a list has to be asked for, beyond the browser's own fields, before
+// sortItems can put it in this order.
+inline const char* sortFields(SortKey key) {
+    switch (key) {
+    case SortKey::PlayCount: return ",UserDataPlayCount";
+    case SortKey::Resolution: return ",Width,Height";
+    case SortKey::Bitrate: return ",Bitrate";
+    case SortKey::FrameRate: return ",AverageFrameRate,RealFrameRate";
+    default: return "";
+    }
 }
 
 // The number the server gave an item, -1 for an id that is not one. The
@@ -491,9 +527,9 @@ struct ItemsQuery {
     int limit{300};
 };
 
-// Folders first, then the chosen order; the server takes one order per
-// sort field as a comma list. Random cannot be combined and never has
-// folders first. An unknown SortBy is a 500 from the server, so only the
+// Folders first, then the chosen order, and the name among those equal in
+// it (sortTiesByName); the server takes one order per sort field as a comma
+// list. Random cannot be combined and never has folders first. An unknown SortBy is a 500 from the server, so only the
 // names sortByValue knows are ever sent.
 inline void applySort(ItemsQuery& query, SortKey key, bool descending, bool foldersFirst) {
     const char* order = descending ? "Descending" : "Ascending";
@@ -508,6 +544,10 @@ inline void applySort(ItemsQuery& query, SortKey key, bool descending, bool fold
     } else {
         query.sortBy = sortByValue(key);
         query.sortOrder = order;
+    }
+    if (sortTiesByName(key)) {
+        query.sortBy += ",SortName";
+        query.sortOrder += ",Ascending";
     }
 }
 
@@ -1856,6 +1896,15 @@ inline Item itemFromJson(const json& j) {
     item.runTimeTicks = integer(j, "RunTimeTicks");
     item.width = static_cast<int>(integer(j, "Width"));
     item.height = static_cast<int>(integer(j, "Height"));
+    item.bitrate = std::max<std::int64_t>(0, integer(j, "Bitrate"));
+    for (const char* rate : {"AverageFrameRate", "RealFrameRate"}) {
+        const auto value = j.find(rate);
+        if (value == j.end() || !value->is_number()) continue;
+        if (const double frames = value->get<double>(); std::isfinite(frames) && frames > 0.0) {
+            item.frameRate = frames;
+            break;
+        }
+    }
     item.dateCreated = str(j, "DateCreated");
     item.premiereDate = str(j, "PremiereDate");
     if (const auto size = j.find("Size"); size != j.end() && size->is_number()) {
@@ -1882,6 +1931,7 @@ inline Item itemFromJson(const json& j) {
         item.played = flag(*user, "Played");
         item.favorite = flag(*user, "IsFavorite");
         item.unplayedCount = static_cast<int>(integer(*user, "UnplayedItemCount", -1));
+        item.playCount = nonnegativeInt(*user, "PlayCount", 0);
     }
     itemDetailsFromJson(item, j);
     return item;
@@ -2277,10 +2327,16 @@ inline void sortItems(std::vector<Item>& items, SortKey key, bool descending) {
         for (auto& c : wide) c = static_cast<wchar_t>(std::towlower(c));
         return wide;
     };
+    const auto compared = [](auto left, auto right) { return left < right ? -1 : left > right ? 1 : 0; };
+    const auto pixels = [](const Item& item) { return static_cast<long long>(item.width) * item.height; };
     std::stable_sort(items.begin(), items.end(), [&](const Item& a, const Item& b) {
         if (a.isFolder != b.isFolder) return a.isFolder;
         int order = 0;
         switch (key) {
+        case SortKey::PlayCount: order = compared(a.playCount, b.playCount); break;
+        case SortKey::Resolution: order = compared(pixels(a), pixels(b)); break;
+        case SortKey::Bitrate: order = compared(a.bitrate, b.bitrate); break;
+        case SortKey::FrameRate: order = compared(a.frameRate, b.frameRate); break;
         case SortKey::DateAdded: order = a.dateCreated.compare(b.dateCreated); break;
         case SortKey::Release: order = a.premiereDate.compare(b.premiereDate); break;
         case SortKey::Runtime: order = a.runTimeTicks < b.runTimeTicks ? -1 : a.runTimeTicks > b.runTimeTicks ? 1 : 0; break;
@@ -2292,7 +2348,10 @@ inline void sortItems(std::vector<Item>& items, SortKey key, bool descending) {
         }
         default: order = lower(a.name).compare(lower(b.name)); break;
         }
-        if (order == 0) order = lower(a.name).compare(lower(b.name));
+        if (order == 0) {
+            order = lower(a.name).compare(lower(b.name));
+            if (sortTiesByName(key)) return order < 0;
+        }
         return descending ? order > 0 : order < 0;
     });
 }

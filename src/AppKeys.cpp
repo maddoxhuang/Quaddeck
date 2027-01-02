@@ -16,8 +16,9 @@ using namespace app_internal;
 namespace {
 
 // The list orders on keys, both ways round: a key does the order, and the
-// sort drop-down names the key beside the order.
-constexpr std::array<std::pair<KeyAction, emby::SortKey>, emby::kSortKeyCount> kSortKeys{{
+// sort drop-down names the key beside the order. The later orders -- play
+// count, resolution, bitrate and frame rate -- have none.
+constexpr std::array<std::pair<KeyAction, emby::SortKey>, 8> kSortKeys{{
     {KeyAction::SortName, emby::SortKey::Name},
     {KeyAction::SortSize, emby::SortKey::Size},
     {KeyAction::SortDate, emby::SortKey::DateAdded},

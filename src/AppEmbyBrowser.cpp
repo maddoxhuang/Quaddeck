@@ -896,7 +896,10 @@ std::string App::embySearchPath(const std::string& parentId, const std::string& 
     return emby::itemsPath(emby_.session().userId,
                            emby::searchQuery(parentId, term,
                                              emby::arrangementFilters(embyBrowser_.unplayed, embyListsFavoritesOnly()),
-                                             kEmbySearchPerLibrary, kEmbyListFields));
+                                             kEmbySearchPerLibrary,
+                                             // The merged results are put in order here.
+                                             std::string(kEmbyListFields) +
+                                                 emby::sortFields(emby::sortKeyFromIndex(embyBrowser_.sort))));
 }
 
 void App::embyToolbarAction(int part) {

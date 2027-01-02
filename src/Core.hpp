@@ -97,7 +97,9 @@ struct VideoEnhancementStatus {
 // saved with QCONFIG, not with a visual preset.
 struct EmbyBrowserPrefs {
     int view{2};         // 0 list, 1 posters, 2 thumbnails
-    int sort{0};         // emby::SortKey: 0 name, 1 added, 2 released, 3 length, 4 random, 5 played, 6 size, 7 updated
+    // emby::SortKey: 0 name, 1 added, 2 released, 3 length, 4 random, 5 played,
+    // 6 size, 7 updated, 8 play count, 9 resolution, 10 bitrate, 11 frame rate
+    int sort{0};
     bool descending{};
     bool unplayed{};
     bool flat{};         // every video under a folder, subfolders flattened
@@ -120,7 +122,7 @@ inline constexpr float kEmbyDockWidthMost = 16000.0F;
 
 inline EmbyBrowserPrefs clampEmbyBrowserPrefs(EmbyBrowserPrefs value) {
     value.view = std::clamp(value.view, 0, 2);
-    value.sort = std::clamp(value.sort, 0, 7);
+    value.sort = std::clamp(value.sort, 0, 11);
     value.dockWidth = std::isfinite(value.dockWidth) && value.dockWidth > 0.0F
         ? std::min(std::round(value.dockWidth), kEmbyDockWidthMost) : 0.0F;
     return value;

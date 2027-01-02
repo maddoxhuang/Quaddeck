@@ -348,7 +348,8 @@ inline bool writeAppSettings(std::wostream& output, const AppSettings& state) {
     // order that decides which is forgotten survives a save.
     output << L"foldersorts " << state.ownFolderSorts << L' ' << state.folderSorts.entries.size() << L'\n';
     for (const auto& entry : state.folderSorts.entries) {
-        output << L"foldersort " << utf8ToWideText(entry.key) << L' ' << entry.sort.sort << L' '
+        output << L"foldersort " << utf8ToWideText(entry.key) << L' '
+               << std::min(entry.sort.sort, kFolderSortKeysIn34 - 1) << L' '
                << entry.sort.descending << L' ' << entry.sort.ownOrder << L'\n';
     }
     output << L"folderflats " << state.folderFlats.keys.size() << L'\n';
@@ -365,6 +366,12 @@ inline bool writeAppSettings(std::wostream& output, const AppSettings& state) {
     for (const auto& key : state.embyFavoriteFilters) {
         if (!validFolderSortKey(key) || key.front() != 'e') return false;
         output << L"embyfavoritefilter " << utf8ToWideText(key) << L'\n';
+    }
+    // The folders in an order an older QCONFIG 34 build does not know: it
+    // has them by the last one it does know, which their `foldersort` says.
+    for (const auto& entry : state.folderSorts.entries) {
+        if (entry.sort.sort < kFolderSortKeysIn34) continue;
+        output << L"foldersortkey " << utf8ToWideText(entry.key) << L' ' << entry.sort.sort << L'\n';
     }
     return output.good();
 }
@@ -621,7 +628,10 @@ inline bool readAppSettings(std::wistream& input, AppSettings& state) {
             sorts.entries.push_back(std::move(entry));
         }
         // A key, a sort or a folder twice that this build would not write.
-        if (!validateFolderSorts(sorts)) return false;
+        if (!validateFolderSorts(sorts) ||
+            std::any_of(sorts.entries.begin(), sorts.entries.end(), [](const FolderSortEntry& entry) {
+                return entry.sort.sort >= kFolderSortKeysIn34;
+            })) return false;
         state.folderSorts = std::move(sorts);
     }
     // Older files predate each folder's own All videos: none kept, so every
@@ -670,6 +680,15 @@ inline bool readAppSettings(std::wistream& input, AppSettings& state) {
                 if (!(fields >> name) || !(fields >> std::ws).eof()) continue;
                 const auto filter = wideToUtf8Text(name);
                 if (validFolderSortKey(filter) && filter.front() == 'e') state.embyFavoriteFilters.insert(filter);
+            } else if (key == L"foldersortkey") {
+                std::wstring name;
+                int sort{};
+                if (!(fields >> name >> sort) || !(fields >> std::ws).eof()) continue;
+                if (sort < kFolderSortKeysIn34 || sort >= kFolderSortKeyCount) continue;
+                const auto folder = wideToUtf8Text(name);
+                for (auto& entry : state.folderSorts.entries) {
+                    if (entry.key == folder) entry.sort.sort = sort;
+                }
             }
         }
     }

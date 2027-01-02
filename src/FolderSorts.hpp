@@ -21,7 +21,11 @@ namespace quaddeck {
 // chosen.
 inline constexpr std::size_t kMaxFolderSorts = 1000;
 // emby::kSortKeyCount, the range of EmbyBrowserPrefs::sort.
-inline constexpr int kFolderSortKeyCount = 8;
+inline constexpr int kFolderSortKeyCount = 12;
+// The orders the first QCONFIG 34 builds know. They refuse a file whose
+// `foldersort` line names a later one, so such an order has a line of its
+// own after the style, which they do not read.
+inline constexpr int kFolderSortKeysIn34 = 8;
 
 struct FolderSort {
     int sort{};          // an emby::SortKey, as EmbyBrowserPrefs::sort
