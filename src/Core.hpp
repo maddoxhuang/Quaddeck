@@ -1069,7 +1069,8 @@ inline float storedPixelAspect(int width, int height, float aspect) {
 // outputHeight in the picture's stored proportions, each of its pixels
 // `pixelAspect` wide; the viewport and the part of the texture sampled
 // stretch it to its shape on screen. Fit draws the picture's display shape
-// fitted inside the cell; Fill and Stretch draw into the whole cell, Fill
+// fitted inside the cell, Smart fill the part of its larger one that the cell
+// holds; Fill and Stretch draw into the whole cell, Fill
 // sampling the centre of the texture that has the cell's shape. A zoom then
 // samples the centre 1/zoom of that. Square pixels give exactly what the
 // stored proportions alone gave.

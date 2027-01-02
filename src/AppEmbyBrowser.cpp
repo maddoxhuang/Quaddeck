@@ -512,7 +512,13 @@ std::vector<PanelRow> App::buildEmbyRows(float clientWidth, std::vector<PanelLis
         rows.back().value = embyListCountText();
         rows.back().selected = embyShownView();
         rows.back().columnNames = !tiles && !narrowList;
-        if (const auto order = embyShownOrder(); order && rows.back().columnNames) {
+        // Nothing of a list of series or folders alone stands in the
+        // order's column; one still on its way may have videos.
+        if (const auto order = embyShownOrder();
+            order && rows.back().columnNames &&
+            (embyItems_.empty() || std::any_of(embyItems_.begin(), embyItems_.end(), [](const emby::Item& entry) {
+                return entryKind(entry) != PanelEntryKind::Folder;
+            }))) {
             rows.back().orderName = emby::sortKeyName(*order);
         }
         rows.back().buttonsOn = {false, false, arrange && embyBrowser_.unplayed,
@@ -3512,6 +3518,9 @@ void App::embyPlayedArrived(std::uint64_t account, const std::string& itemId, co
     // season's episodes -- and a list of the unplayed alone are the
     // server's to say: the list shown is asked again in place.
     embyWantRefresh();
+    // A search is not, being several requests merged: its titles' marks are,
+    // and with them the plays and the date it may show each by.
+    if (!embyPages_.empty() && embyPages_.back().kind == EmbyPage::Kind::Search) embyAskHeldTitles();
 }
 
 void App::embyApplyPlayed(const std::string& itemId, bool played) {

@@ -328,6 +328,9 @@ void App::applyPaneOffset(std::size_t pane, double seconds) {
         sourcePausedTimes_[pane] =
             sourceTime(clock_.position(), 0.0, seconds, playbackRates_[pane]);
     }
+    // The video is moved against the others, not gone back in: subtitles
+    // shown after a step back stay until where that was made.
+    skipBackSubtitles_[pane].seen = currentSourceTime(pane);
 }
 
 void App::setPaneOffset(std::size_t pane, double seconds) {
@@ -355,6 +358,7 @@ void App::moveBrowserPaneOffset(std::size_t pane, double seconds) {
     else seekPaneTo(pane, currentSourceTime(pane) + change);
     // seekPaneTo forgets the alignment, which still holds with the offset.
     browserSeekAligned_ = aligned;
+    skipBackSubtitles_[pane].seen = currentSourceTime(pane);  // as applyPaneOffset has it
 }
 
 // One browser video at the aligned time plus its offset under the current

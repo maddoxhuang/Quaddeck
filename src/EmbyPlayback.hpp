@@ -167,13 +167,54 @@ inline void reorderQueue(PlaybackQueue& queue, Order&& order) {
     queue.cursor = playing ? playback_detail::findEntry(queue.items, entry, occurrence) : -1;
 }
 
+namespace playback_detail {
+
+// Whether `fresh` has every entry of `held`, in the order held or, where it
+// may be another, in any.
+inline bool holdsEntries(const std::vector<Item>& fresh, const std::vector<Item>& held, bool anyOrder) {
+    if (!anyOrder) {
+        std::size_t kept = 0;
+        for (const auto& item : fresh) {
+            if (kept < held.size() && sameEntry(held[kept], item)) ++kept;
+        }
+        return kept == held.size();
+    }
+    using Key = std::pair<std::string, std::string>;
+    std::vector<Key> heldKeys, freshKeys;
+    heldKeys.reserve(held.size());
+    freshKeys.reserve(fresh.size());
+    for (const auto& item : held) heldKeys.emplace_back(item.id, item.playlistItemId);
+    for (const auto& item : fresh) freshKeys.emplace_back(item.id, item.playlistItemId);
+    std::sort(heldKeys.begin(), heldKeys.end());
+    std::sort(freshKeys.begin(), freshKeys.end());
+    return std::includes(freshKeys.begin(), freshKeys.end(), heldKeys.begin(), heldKeys.end());
+}
+
+}  // namespace playback_detail
+
 // A shorter or differently ordered reply must not change what Next means.
 // Explicit sorting can opt into reordering, still on the same page and
-// retaining every old entry (including repeated playlist entries).
+// retaining every old entry (including repeated playlist entries), but for
+// the one playing that was taken out of the playlist: no reply has it, and
+// it stays behind the entry it came after.
 inline bool adoptQueue(PlaybackQueue& queue, const std::vector<Item>& list, const std::string& itemId,
                        const std::string& page, bool allowReorder = false) {
     if (itemId.empty() || (!queue.items.empty() && queue.page != page)) return false;
     PlaybackQueue fresh = takeQueue(list, -1, page);
+    if (queue.cursorTakenOut && queue.cursor >= 0 && queueIndex(queue, itemId) == queue.cursor) {
+        auto others = queue.items;
+        const Item playing = others[static_cast<std::size_t>(queue.cursor)];
+        others.erase(others.begin() + queue.cursor);
+        if (!playback_detail::holdsEntries(fresh.items, others, allowReorder)) return false;
+        const int before = queue.cursor - 1;
+        fresh.cursor = before < 0 ? 0
+            : playback_detail::findEntry(fresh.items, others[static_cast<std::size_t>(before)],
+                                         playback_detail::occurrenceAt(others, before)) + 1;
+        fresh.items.insert(fresh.items.begin() + fresh.cursor, playing);
+        fresh.cursorTakenOut = true;
+        queue = std::move(fresh);
+        return true;
+    }
     if (fresh.items.size() < queue.items.size()) return false;
 
     const int playing = queueIndex(queue, itemId);
@@ -185,23 +226,7 @@ inline bool adoptQueue(PlaybackQueue& queue, const std::vector<Item>& list, cons
     }
     if (fresh.cursor < 0) return false;
 
-    if (allowReorder) {
-        using Key = std::pair<std::string, std::string>;
-        std::vector<Key> heldKeys, freshKeys;
-        heldKeys.reserve(queue.items.size());
-        freshKeys.reserve(fresh.items.size());
-        for (const auto& item : queue.items) heldKeys.emplace_back(item.id, item.playlistItemId);
-        for (const auto& item : fresh.items) freshKeys.emplace_back(item.id, item.playlistItemId);
-        std::sort(heldKeys.begin(), heldKeys.end());
-        std::sort(freshKeys.begin(), freshKeys.end());
-        if (!std::includes(freshKeys.begin(), freshKeys.end(), heldKeys.begin(), heldKeys.end())) return false;
-    } else {
-        std::size_t kept = 0;
-        for (const auto& item : fresh.items) {
-            if (kept < queue.items.size() && playback_detail::sameEntry(queue.items[kept], item)) ++kept;
-        }
-        if (kept != queue.items.size()) return false;
-    }
+    if (!playback_detail::holdsEntries(fresh.items, queue.items, allowReorder)) return false;
     queue = std::move(fresh);
     return true;
 }

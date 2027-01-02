@@ -115,7 +115,7 @@ inline char titleLetter(std::string_view sortName) {
     // Signs: also general and CJK punctuation, symbols and emoji.
     if (code < 0xC0 || within(0x2000, 0x2E7F) || within(0x3000, 0x303F) || code == 0x30FB ||
         within(0x1F000, 0x1FFFF)) return '#';
-    if (code < 0x250) return 0;
+    if (code < 0x250 || within(0x1E00, 0x1EFF)) return 0;
     if (within(0x3040, 0x30FF) || within(0x31F0, 0x31FF) || within(0xFF61, 0xFF9F)) return 'k';
     if (within(0x2E80, 0x2FFF) || within(0x3400, 0x9FFF) || within(0xF900, 0xFAFF) || within(0x20000, 0x3FFFF)) return 'h';
     if (within(0x1100, 0x11FF) || within(0x3130, 0x318F) || within(0xAC00, 0xD7FF)) return 'g';
@@ -1063,20 +1063,22 @@ inline std::string itemsByIdPath(const std::string& userId, const std::vector<st
            std::to_string(std::max<std::size_t>(1, ids.size()));
 }
 
-// Those items with the account's marks, nothing else: a list shown as it
-// was left takes what this client changed meanwhile without being asked
-// for again (takeUserData).
+// Those items with the account's marks, and what the orders by plays and by
+// the last play go by, nothing else: a list shown as it was left takes what
+// this client changed meanwhile without being asked for again
+// (takeUserData).
 inline std::string userDataByIdPath(const std::string& userId, const std::vector<std::string>& ids) {
     std::string list;
     for (const auto& id : ids) list += (list.empty() ? "" : ",") + id;
-    return "/Users/" + urlEncode(userId) + "/Items?Ids=" + urlEncode(list) + "&EnableImages=false&Limit=" +
+    return "/Users/" + urlEncode(userId) + "/Items?Ids=" + urlEncode(list) + "&Fields=" +
+           urlEncode("UserDataPlayCount,UserDataLastPlayedDate") + "&EnableImages=false&Limit=" +
            std::to_string(std::max<std::size_t>(1, ids.size()));
 }
 
 // What the account's marks say of an item -- played, favorite, how far
-// it was watched, a series' or a season's unplayed count -- taken from
-// `fresh` into every entry of `items` with its id; nothing else of an
-// entry changes, nor the order. True if any entry changed.
+// it was watched, how often and when last, a series' or a season's unplayed
+// count -- taken from `fresh` into every entry of `items` with its id;
+// nothing else of an entry changes, nor the order. True if any entry changed.
 inline bool takeUserData(std::vector<Item>& items, const std::vector<Item>& fresh) {
     std::unordered_map<std::string_view, const Item*> byId;
     for (const auto& now : fresh) byId.emplace(now.id, &now);
@@ -1086,13 +1088,16 @@ inline bool takeUserData(std::vector<Item>& items, const std::vector<Item>& fres
         if (found == byId.end()) continue;
         const Item& now = *found->second;
         if (entry.played != now.played || entry.favorite != now.favorite ||
-            entry.positionTicks != now.positionTicks || entry.unplayedCount != now.unplayedCount) {
+            entry.positionTicks != now.positionTicks || entry.unplayedCount != now.unplayedCount ||
+            entry.playCount != now.playCount || entry.lastPlayedDate != now.lastPlayedDate) {
             changed = true;
         }
         entry.played = now.played;
         entry.favorite = now.favorite;
         entry.positionTicks = now.positionTicks;
         entry.unplayedCount = now.unplayedCount;
+        entry.playCount = now.playCount;
+        entry.lastPlayedDate = now.lastPlayedDate;
     }
     return changed;
 }

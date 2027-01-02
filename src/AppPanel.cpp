@@ -1758,16 +1758,17 @@ void App::panelMenuKey(WPARAM key) {
         // Walking a card closes the submenus past it.
         closePanelSubmenus(depth);
         int& line = open.highlightedAt(depth);
-        line = key == VK_UP ? panelMenuStep(items, line, -1)
-             : key == VK_DOWN ? panelMenuStep(items, line, 1)
+        line = key == VK_UP ? panelMenuRowStep(open.layoutAt(depth), items, line, -1)
+             : key == VK_DOWN ? panelMenuRowStep(open.layoutAt(depth), items, line, 1)
              : key == VK_HOME ? panelMenuStep(items, -1, 1)
              : panelMenuStep(items, -1, -1);
         break;
     }
-    // Along a row of segments; into a submenu and out of it.
+    // Along a row of segments; into a submenu and out of it, which is where
+    // Left goes from the start of a row in one.
     case VK_LEFT:
     case VK_RIGHT:
-        if (onSegment) {
+        if (onSegment && !(key == VK_LEFT && depth > 0 && panelMenuRowBegins(items, lit))) {
             const int next = panelMenuStep(items, lit, key == VK_LEFT ? -1 : 1);
             if (next >= 0 && items[static_cast<std::size_t>(next)].kind == PanelMenuItemKind::Segment) {
                 open.highlightedAt(depth) = next;

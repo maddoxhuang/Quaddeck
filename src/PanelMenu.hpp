@@ -570,6 +570,59 @@ inline int panelMenuStep(const std::vector<PanelMenuItem>& items, int from, int 
     return -1;
 }
 
+// The row of segments item `index` is one of: its first, and the one past
+// its last.
+inline std::pair<int, int> panelMenuSegmentRow(const std::vector<PanelMenuItem>& items, int index) {
+    const auto segment = [&](int at) {
+        return at >= 0 && at < static_cast<int>(items.size()) &&
+               items[static_cast<std::size_t>(at)].kind == PanelMenuItemKind::Segment;
+    };
+    int first = index;
+    int last = index + 1;
+    while (segment(first - 1)) --first;
+    while (segment(last)) ++last;
+    return {first, last};
+}
+
+// Whether `index` is the first of its row that can be chosen: Left goes on
+// from it out of a submenu, not to the row before.
+inline bool panelMenuRowBegins(const std::vector<PanelMenuItem>& items, int index) {
+    for (int at = panelMenuSegmentRow(items, index).first; at < index; ++at) {
+        if (panelMenuSelectable(items[static_cast<std::size_t>(at)])) return false;
+    }
+    return true;
+}
+
+// Where Up and Down go: as panelMenuStep, but in a card with several rows of
+// segments, as the letters', from one of them to the nearest that can be
+// chosen in the next such row, and past the rows to the line beyond.
+inline int panelMenuRowStep(const PanelMenuLayout& layout, const std::vector<PanelMenuItem>& items, int from,
+                            int direction) {
+    const int count = static_cast<int>(items.size());
+    const auto segment = [&](int at) {
+        return at >= 0 && at < count && items[static_cast<std::size_t>(at)].kind == PanelMenuItemKind::Segment;
+    };
+    const int plain = panelMenuStep(items, from, direction);
+    if (!segment(from) || layout.items.size() != items.size()) return plain;
+    const auto own = panelMenuSegmentRow(items, from);
+    bool several = false;
+    for (int at = 0; at < count; ++at) several = several || (segment(at) && (at < own.first || at >= own.second));
+    if (!several) return plain;
+    const int next = panelMenuStep(items, direction < 0 ? own.first : own.second - 1, direction);
+    if (!segment(next)) return next;
+    const auto away = [&](int at) {
+        const OverlayRect& box = layout.items[static_cast<std::size_t>(at)];
+        const OverlayRect& start = layout.items[static_cast<std::size_t>(from)];
+        return std::abs(box.x + box.width * 0.5F - (start.x + start.width * 0.5F));
+    };
+    const auto row = panelMenuSegmentRow(items, next);
+    int nearest = next;
+    for (int at = row.first; at < row.second; ++at) {
+        if (panelMenuSelectable(items[static_cast<std::size_t>(at)]) && away(at) < away(nearest)) nearest = at;
+    }
+    return nearest;
+}
+
 // The line a submenu's card too tall for its room opens at: its ticked
 // option, as the chapter playing is. -1 where every line shows, or none is
 // ticked: it opens at its top.

@@ -2821,8 +2821,8 @@ private:
     // out (secondFieldDue): of an interlaced one the renderer then shows
     // the second field.
     PaneArray<bool> shownSecondField_{};
-    // Fit, Fill or Stretch and the zoom: each pane's while it shares the
-    // window, and one for whichever video is alone in it (shownView).
+    // The view mode and the zoom: each pane's while it shares the window,
+    // and one for whichever video is alone in it (shownView).
     PaneArray<PaneView> paneViews_{};
     PaneView aloneView_{};
     bool masterLoopEnabled_{};

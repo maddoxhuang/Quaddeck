@@ -2835,6 +2835,19 @@ void App::reopenZoomRow(std::size_t pane, WindowMenuAnchor anchor, unsigned pres
         if (!laid.view.contains(x, y) || !laid.items[static_cast<std::size_t>(index)].contains(x, y)) {
             menuAgain();
             reopenSubmenuOf(pressed);
+            if (!panelMenu_) return;
+            // The menu may be a line shorter than it was, another video
+            // having failed to open meanwhile: a second press on its way is
+            // for none of what lies under the pointer then.
+            const auto under = [&](const PanelMenuLayout& card, const std::vector<PanelMenuItem>& lines) {
+                for (std::size_t i = 0; i < lines.size(); ++i) {
+                    if (lines[i].command == pressed) return card.view.contains(x, y) && card.items[i].contains(x, y);
+                }
+                return false;
+            };
+            if (panelMenu_->submenus.empty() || !under(panelMenu_->layoutAt(1), panelMenu_->itemsAt(1))) {
+                panelMenu_->movedAt = GetTickCount64();
+            }
             return;
         }
     }

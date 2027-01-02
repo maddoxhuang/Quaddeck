@@ -772,6 +772,8 @@ void App::embySubtitleRead(std::size_t pane, int streamIndex, bool ass, Subtitle
                                                              : L"The subtitle stream has no lines");
         return;
     }
+    // One refused before reads now, and is lent again.
+    embyPanes_[pane]->subtitlesRefused.erase(streamIndex);
     appendDiagnostic("Emby: subtitle stream " + std::to_string(streamIndex) + " loaded as " +
                      (ass ? "ASS, " : "SRT, ") + std::to_string(read.track->cues.size()) + " cues");
     subtitles_[pane] = std::move(read.track);

@@ -356,15 +356,20 @@ void App::embyPlaylistFoundMade() {
         made = made || (sent.before && std::find(sent.before->begin(), sent.before->end(), listed.id) == sent.before->end());
     }
     if (!made) {
-        if (named ? !sent.before : !embyPlaylistsWhole_) {
-            const bool typed = embyNewPlaylist_ && cleanVideoSetName(embyNewPlaylist_->name.text) == sent.name;
+        // Enter is spoken of only where it does what is said of it: in the
+        // box on show, with that name still in it.
+        const bool typed = embyNewPlaylistShown() && cleanVideoSetName(embyNewPlaylist_->name.text) == sent.name;
+        const bool perhaps = named && !sent.before;
+        if (perhaps || !embyPlaylistsWhole_) {
             if (!typed) embyPlaylistDoubted_ = sent.name;
-            showNotice(playlistDoubt(sent.name, named) + (typed ? L"; Enter creates another" : L""));
+            showNotice(playlistDoubt(sent.name, perhaps) + (typed ? L"; Enter creates another" : L""));
             return;
         }
         // Given up meanwhile: there is nothing to send again.
         if (!embyNewPlaylist_) return;
-        showNotice(L"Emby lists no playlist named " + sent.name + L"; Enter tries again");
+        // An older one of the name may be listed.
+        const std::wstring none = (named ? L"Emby did not create " : L"Emby lists no playlist named ") + sent.name;
+        showNotice(none + (typed && embyNewPlaylist_->itemId == sent.itemId ? L"; Enter tries again" : L""));
         return;
     }
     appendDiagnostic("Emby: a playlist that got no answer was created");
